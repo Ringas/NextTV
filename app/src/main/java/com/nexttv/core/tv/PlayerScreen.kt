@@ -45,9 +45,16 @@ import kotlinx.coroutines.*
 import kotlinx.coroutines.flow.first
 import kotlin.math.roundToInt
 
-private val ASPECT_NAMES=listOf("原始","裁切","拉伸")
-internal fun aspectName(mode:Int)=when(mode.coerceIn(0,3)){ASPECT_MODE_AUTO->"智能";else->ASPECT_NAMES[mode.coerceIn(0,2)]}
-private fun aspectSummary(mode:Int,resolved:Int)=if(mode.coerceIn(0,3)==ASPECT_MODE_AUTO)"智能（${aspectName(resolved)}）"else aspectName(mode)
+private val ASPECT_NAMES=mapOf(
+ ASPECT_ORIGINAL to "原始",
+ ASPECT_FILL to "填充",
+ ASPECT_CROP to "裁剪",
+ ASPECT_4_3 to "4:3",
+ ASPECT_16_9 to "16:9",
+ ASPECT_2_35 to "2.35:1"
+)
+internal fun aspectName(mode:Int)=ASPECT_NAMES[mode.coerceIn(0,ASPECT_MAX)] ?: "原始"
+private fun aspectSummary(mode:Int)=aspectName(mode)
 
 @Composable fun PlayerScreen(initial:Channel,onClose:(Channel)->Unit,onHome:((Channel)->Unit)?=null,onLaunchReady:(()->Unit)?=null){
  val context=LocalContext.current;val scope=rememberCoroutineScope();val app=App.get()
@@ -253,9 +260,10 @@ private fun aspectSummary(mode:Int,resolved:Int)=if(mode.coerceIn(0,3)==ASPECT_M
    else->{val digit=key.digit;if(digit!=null){if(!key.repeated){digits=appendChannelDigit(digits,digit,digitCapacity);digitGeneration++};true}else false}
   }
  }.focusable()){
-  val resolvedAspect=engine.resolvedAspect
-  PlaybackVideoSurface(engine.player,resolvedAspect,keepFrame,retained)
-  retained.bitmap?.takeIf{keepFrame}?.let{frame->androidx.compose.foundation.Image(frame.asImageBitmap(),null,Modifier.fillMaxSize().graphicsLayer{alpha=frameOpacity.value}.background(Color.Black),contentScale=playbackContentScale(resolvedAspect))}
+  PlaybackVideoFrame(engine.aspect,engine.videoAspect){
+   PlaybackVideoSurface(engine.player,engine.aspect,keepFrame,retained)
+   retained.bitmap?.takeIf{keepFrame}?.let{frame->androidx.compose.foundation.Image(frame.asImageBitmap(),null,Modifier.fillMaxSize().graphicsLayer{alpha=frameOpacity.value}.background(Color.Black),contentScale=playbackContentScale(engine.aspect))}
+  }
   if(videoTransitionNeedsCover(keepFrame,retained.bitmap!=null,engine.surfaceHasFrame,engine.rendered))Box(Modifier.fillMaxSize().graphicsLayer{alpha=revealOpacity.value}.background(Color.Black))
   Box(Modifier.fillMaxSize().pointerInput(Unit){awaitPointerEventScope{var secondaryHeld=false;while(true){val event=awaitPointerEvent(PointerEventPass.Initial);if(event.type==PointerEventType.Press&&event.buttons.isSecondaryPressed){secondaryHeld=true;showBars(true)};if(secondaryHeld){event.changes.forEach{it.consume()};if(event.type==PointerEventType.Release)secondaryHeld=false};if(actionsVisible&&(event.type==PointerEventType.Press||event.type==PointerEventType.Scroll))deadline=System.currentTimeMillis()+InteractionStyle.actionsMillis}}}.pointerInput(side,bars){detectTapGestures(onLongPress={showBars(true)},onTap={if(side||actionsVisible)dismissOverlays()else openSide()})})
   if(onLaunchReady==null&&engine.loading&&!(engine.quietRecovery&&(engine.surfaceHasFrame||retained.bitmap!=null))&&engine.error.isBlank())Column(Modifier.align(Alignment.Center).padding(horizontal=36.dp,vertical=24.dp),horizontalAlignment=Alignment.CenterHorizontally){if(app.prefs.reduceMotion)AppText("◌",fontSize=InteractionStyle.title,color=androidx.compose.ui.graphics.Color.White)else androidx.compose.material3.CircularProgressIndicator(Modifier.size(42.dp),color=NextTvStyle.Accent);AppText("正在连接…",shadow=androidx.compose.ui.graphics.Shadow(Color.Black,androidx.compose.ui.geometry.Offset(0f,1f),4f),fontSize=InteractionStyle.body,color=androidx.compose.ui.graphics.Color.White,modifier=Modifier.padding(top=12.dp))}
@@ -290,12 +298,14 @@ private fun aspectSummary(mode:Int,resolved:Int)=if(mode.coerceIn(0,3)==ASPECT_M
   "线路选择"->RouteChoiceDialog(engine,onDismiss={dismissOverlays()}){id->val changed=engine.chooseRoute(id.toInt());dismissOverlays();if(changed){showBars(false);notice=engine.routeLabel}}
   "音轨选择"->{val tracks=engine.audioChoices();ChoiceDialog("音轨选择",listOf(ChoiceOption("auto","自动","自动选择可用音轨"))+tracks.map{ChoiceOption(it.id,it.label,it.detail,it.supported)},if(engine.automaticAudio)"auto"else tracks.firstOrNull{it.selected}?.id,onDismiss={dismissOverlays()},uniformRows=true){id->if(id=="auto")engine.selectAutomaticAudio()else tracks.firstOrNull{it.id==id}?.let{engine.selectAudio(it.group,it.index)};dismissOverlays()}}
   "画面比例"->ChoiceDialog("画面比例",listOf(
-   ChoiceOption("3","智能","自动选择原始或裁切，永不拉伸，当前：${aspectName(engine.autoAspect)}"),
-   ChoiceOption("0","原始","按片源比例完整显示，不裁不拉伸，必要时留黑边"),
-   ChoiceOption("1","裁切","按片源比例铺满，必要时居中裁掉超出部分，不变形"),
-   ChoiceOption("2","拉伸","强制拉伸铺满，比例不同时画面会变形")
-  ),engine.aspect.toString(),onDismiss={dismissOverlays()},width=520.dp,singleLineDetails=true){id->
-   engine.chooseAspect(id.toInt());dismissOverlays();showBars(false);notice=aspectSummary(engine.aspect,engine.resolvedAspect)
+   ChoiceOption("0","原始"),
+   ChoiceOption("2","填充"),
+   ChoiceOption("1","裁剪"),
+   ChoiceOption("3","4:3"),
+   ChoiceOption("4","16:9"),
+   ChoiceOption("5","2.35:1")
+  ),engine.aspect.toString(),onDismiss={dismissOverlays()},width=400.dp,compactRows=true){id->
+   engine.chooseAspect(id.toInt());dismissOverlays();showBars(false);notice=aspectName(engine.aspect)
   }
  }
 }
@@ -373,7 +383,7 @@ private fun aspectSummary(mode:Int,resolved:Int)=if(mode.coerceIn(0,3)==ASPECT_M
      val favorite=app.prefs.isFavorite(c)
      actions.forEachIndexed{i,id->key(id){
       val label=when(id){"解码"->"解码方式";"线路"->engine.routeLabel;"播放暂停"->if(playing)"暂停"else"继续播放";"收藏"->if(favorite)"取消收藏"else"添加收藏";"画面比例"->"画面比例";"返回直播"->"返回直播";else->id}
-      val description=when(id){"解码"->"解码方式";"线路"->"当前 ${engine.routeLabel}，共 ${engine.visibleRouteCount} 条";"播放暂停"->if(playing)"暂停播放"else"继续播放";"收藏"->if(favorite)"取消收藏"else"添加收藏";"画面比例"->"当前${aspectSummary(engine.aspect,engine.resolvedAspect)}，点按设置";"返回直播"->"返回直播";else->id}
+      val description=when(id){"解码"->"解码方式";"线路"->"当前 ${engine.routeLabel}，共 ${engine.visibleRouteCount} 条";"播放暂停"->if(playing)"暂停播放"else"继续播放";"收藏"->if(favorite)"取消收藏"else"添加收藏";"画面比例"->"当前${aspectSummary(engine.aspect)}，点按设置";"返回直播"->"返回直播";else->id}
       val buttonRequest=if(i==0)action else remember(id){FocusRequester()}
       QuickActionButton(label,description,Modifier.focusRequester(buttonRequest).focusEdges(up=engine.replay==null,down=true,left=i==0,right=i==actions.lastIndex).focusProperties{up=if(engine.replay!=null)replaySeek else FocusRequester.Cancel;down=FocusRequester.Cancel;if(i==0)left=FocusRequester.Cancel;if(i==actions.lastIndex)right=FocusRequester.Cancel},onFocus={replayActionReturn[0]=buttonRequest},onClick={onAction(id)})
      }}

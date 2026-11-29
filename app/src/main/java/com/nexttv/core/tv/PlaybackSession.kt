@@ -54,20 +54,12 @@ class PlaybackSession(private val context:Context,initial:Channel,private val sc
  var ready by mutableStateOf(false);private set
  var rendered by mutableStateOf(false);private set
  var tuneSerial by mutableIntStateOf(0);private set
- var aspect by mutableIntStateOf(initialAspect.coerceIn(0,3));private set
+ var aspect by mutableIntStateOf(initialAspect.coerceIn(0,ASPECT_MAX));private set
  /** Source display aspect from Media3; 0 until the first video size is known. */
  var videoAspect by mutableFloatStateOf(0f);private set
- private val screenAspect get()=run{
-  val m=context.resources.displayMetrics
-  if(m.heightPixels>0)m.widthPixels.toFloat()/m.heightPixels else 0f
- }
- /** What auto would pick for the current source, independent of the selected manual mode. */
- val autoAspect get()=resolveAspectMode(ASPECT_MODE_AUTO,videoAspect,screenAspect)
- /** The resize policy that actually reaches PlayerView (auto -> FIT or ZOOM). */
- val resolvedAspect get()=resolveAspectMode(aspect,videoAspect,screenAspect)
  /** Remembers the chosen policy per line so other channels/routes keep their own. */
  fun chooseAspect(mode:Int){
-  val value=mode.coerceIn(0,3)
+  val value=mode.coerceIn(0,ASPECT_MAX)
   aspect=value
   app.prefs.setRouteAspect(aspectKey(current,routeIndex),value)
  }
