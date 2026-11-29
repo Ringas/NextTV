@@ -23,6 +23,7 @@ import javax.crypto.spec.GCMParameterSpec
 internal class SecretStore(@Suppress("UNUSED_PARAMETER") context: Context) {
     private val alias = "nexttv_prefs_v1"
     private val prefix = "enc:v1:"
+    private var cachedKey: SecretKey? = null
 
     fun isEncrypted(value: String): Boolean = value.startsWith(prefix)
 
@@ -86,18 +87,22 @@ internal class SecretStore(@Suppress("UNUSED_PARAMETER") context: Context) {
 
     @Synchronized
     private fun key(): SecretKey {
+        cachedKey?.let { return it }
         val store = KeyStore.getInstance(ANDROID_KEYSTORE).apply { load(null) }
-        (store.getKey(alias, null) as? SecretKey)?.let { return it }
-        val generator = KeyGenerator.getInstance(KeyProperties.KEY_ALGORITHM_AES, ANDROID_KEYSTORE)
-        generator.init(
-            KeyGenParameterSpec.Builder(alias, KeyProperties.PURPOSE_ENCRYPT or KeyProperties.PURPOSE_DECRYPT)
-                .setBlockModes(KeyProperties.BLOCK_MODE_GCM)
-                .setEncryptionPaddings(KeyProperties.ENCRYPTION_PADDING_NONE)
-                .setKeySize(256)
-                .setRandomizedEncryptionRequired(true)
-                .build()
-        )
-        return generator.generateKey()
+        val key = (store.getKey(alias, null) as? SecretKey) ?: run {
+            val generator = KeyGenerator.getInstance(KeyProperties.KEY_ALGORITHM_AES, ANDROID_KEYSTORE)
+            generator.init(
+                KeyGenParameterSpec.Builder(alias, KeyProperties.PURPOSE_ENCRYPT or KeyProperties.PURPOSE_DECRYPT)
+                    .setBlockModes(KeyProperties.BLOCK_MODE_GCM)
+                    .setEncryptionPaddings(KeyProperties.ENCRYPTION_PADDING_NONE)
+                    .setKeySize(256)
+                    .setRandomizedEncryptionRequired(true)
+                    .build()
+            )
+            generator.generateKey()
+        }
+        cachedKey = key
+        return key
     }
 
     internal companion object {

@@ -62,11 +62,19 @@ internal object RouteHealth {
         synchronized(lock) {
             store = prefs
             entries.clear()
-            prefs.getStringSet(HIDDEN_KEY, emptySet()).orEmpty().forEach { encoded ->
-                decode(encoded)?.takeIf(hashKey::matches)?.let { entries[it] = Entry(Status.UNAVAILABLE, 2, 0L, 0L) }
+            val stored = prefs.getStringSet(HIDDEN_KEY, emptySet()).orEmpty()
+            var rewrite = false
+            stored.forEach { encoded ->
+                val decoded = decode(encoded)
+                if (decoded == null || !hashKey.matches(decoded)) {
+                    rewrite = true
+                } else {
+                    entries[decoded] = Entry(Status.UNAVAILABLE, 2, 0L, 0L)
+                }
             }
             // Rewriting drops pre-hash keys that could still contain raw credentials.
-            persist()
+            // A clean store stays untouched; this used to write on every cold start.
+            if (rewrite) persist()
             if (entries.isNotEmpty()) revision++
         }
     }

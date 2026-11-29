@@ -5,6 +5,7 @@ import android.graphics.LinearGradient
 import android.graphics.Paint
 import android.graphics.Shader
 import android.graphics.Typeface
+import android.os.Build
 import android.text.TextPaint
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.LinearOutSlowInEasing
@@ -74,7 +75,10 @@ internal fun StartupContent(onExit: () -> Unit) {
         }
     }
 
-    val canExit = homeReady && elapsed.floatValue >= MIN_HOLD_END
+    // Read the clock through a derived boolean: the raw frame value changes every
+    // vsync, and reading it directly here would recompose the whole cover plus
+    // HomeScreen for the entire hold even after every animation has finished.
+    val canExit by remember { derivedStateOf { homeReady && elapsed.floatValue >= MIN_HOLD_END } }
     LaunchedEffect(canExit) {
         if (!canExit) return@LaunchedEffect
         exit.animateTo(
@@ -100,7 +104,7 @@ internal fun StartupContent(onExit: () -> Unit) {
                 live = live,
                 light = app.prefs.lightGlass,
                 reduceMotion = app.prefs.reduceMotion,
-                elapsed = elapsed.floatValue,
+                elapsed = elapsed,
                 exitAlpha = exit.value,
             )
         }
@@ -112,7 +116,7 @@ internal fun StartupCover(
     live: Boolean,
     light: Boolean,
     reduceMotion: Boolean,
-    elapsed: Float,
+    elapsed: State<Float>,
     exitAlpha: Float,
 ) {
     val lightCover = light && !live
@@ -120,9 +124,12 @@ internal fun StartupCover(
     val highlight = if (lightCover) Color(0xFF4F78AA) else Color(0xFFBBD9FF)
     val background = if (live) Modifier.background(Color.Black) else Modifier.background(NextTvStyle.Home)
     val density = LocalDensity.current
-    val logoIn = ((elapsed - LOGO_START) / (LOGO_END - LOGO_START)).coerceIn(0f, 1f)
-    val wordIn = ((elapsed - WORD_START) / (WORD_END - WORD_START)).coerceIn(0f, 1f)
-    val sweep = ((elapsed - SWEEP_START) / (SWEEP_END - SWEEP_START)).coerceIn(0f, 1f)
+    // These values are read inside graphicsLayer/drawBehind. Keeping the raw
+    // clock out of composition means a finished intro stops invalidating the
+    // cover and the home behind it until the exit fade starts.
+    val logoIn by remember { derivedStateOf { ((elapsed.value - LOGO_START) / (LOGO_END - LOGO_START)).coerceIn(0f, 1f) } }
+    val wordIn by remember { derivedStateOf { ((elapsed.value - WORD_START) / (WORD_END - WORD_START)).coerceIn(0f, 1f) } }
+    val sweep by remember { derivedStateOf { ((elapsed.value - SWEEP_START) / (SWEEP_END - SWEEP_START)).coerceIn(0f, 1f) } }
     val motionScale = AppMotionScale.scaleFactor
     val sweepActive = !reduceMotion && motionScale > 0f
 
@@ -140,9 +147,8 @@ internal fun StartupCover(
         val markWidth = markHeight * (108f / 112f)
         val wordSize = (maxHeight.value * .052f).sp
         val gap = maxHeight * .012f
-        val wordRise = with(density) { (1f - wordIn) * wordSize.toPx() * .23f }
-        val wordBlur = if (reduceMotion) 0.dp else with(density) { ((1f - wordIn) * 4.2f).toDp() }
-        val logoBlur = if (reduceMotion) 0.dp else with(density) { ((1f - logoIn) * 4.5f).toDp() }
+        val wordBlur = if (Build.VERSION.SDK_INT >= 31 && !reduceMotion) with(density) { ((1f - wordIn) * 4.2f).toDp() } else 0.dp
+        val logoBlur = if (Build.VERSION.SDK_INT >= 31 && !reduceMotion) with(density) { ((1f - logoIn) * 4.5f).toDp() } else 0.dp
 
         Column(horizontalAlignment = Alignment.CenterHorizontally) {
             Image(
@@ -151,9 +157,10 @@ internal fun StartupCover(
                 contentScale = ContentScale.Fit,
                 modifier = Modifier.width(markWidth).height(markHeight)
                     .graphicsLayer {
-                        alpha = logoIn
-                        scaleX = .92f + .08f * logoIn
-                        scaleY = .92f + .08f * logoIn
+                        val value = logoIn
+                        alpha = value
+                        scaleX = .92f + .08f * value
+                        scaleY = .92f + .08f * value
                     }
                     .blur(logoBlur),
             )
@@ -163,9 +170,8 @@ internal fun StartupCover(
                 highlight = highlight,
                 reduceMotion = reduceMotion,
                 wordSize = wordSize,
-                alpha = wordIn,
-                rise = wordRise,
-                sweep = if (sweepActive) sweep else 0f,
+                elapsed = elapsed,
+                sweepActive = sweepActive,
                 blurRadius = wordBlur,
             )
         }
@@ -178,9 +184,8 @@ private fun StartupWordmark(
     highlight: Color,
     reduceMotion: Boolean,
     wordSize: TextUnit,
-    alpha: Float,
-    rise: Float,
-    sweep: Float,
+    elapsed: State<Float>,
+    sweepActive: Boolean,
     blurRadius: Dp,
 ) {
     val context = LocalContext.current
@@ -199,21 +204,26 @@ private fun StartupWordmark(
     val textWidth = remember(paint) { paint.measureText("Next TV") }
     val width = with(density) { textWidth.toDp() }
     val height = with(density) { (paint.descent() - paint.ascent()).toDp() }
+    val wordSizePx = with(density) { wordSize.toPx() }
+    val wordIn by remember { derivedStateOf { ((elapsed.value - WORD_START) / (WORD_END - WORD_START)).coerceIn(0f, 1f) } }
+    val sweep by remember { derivedStateOf { ((elapsed.value - SWEEP_START) / (SWEEP_END - SWEEP_START)).coerceIn(0f, 1f) } }
 
     Box(
         Modifier.width(width).height(height).semantics { contentDescription = "Next TV" }
             .graphicsLayer {
-                this.alpha = alpha
-                translationY = rise
+                val value = wordIn
+                alpha = value
+                translationY = (1f - value) * wordSizePx * .23f
             }
             .blur(blurRadius)
             .drawBehind {
                 val text = "Next TV"
                 paint.color = ink.toArgb()
                 paint.shader = null
-                if (sweep > 0f && !reduceMotion) {
+                val sweepValue = if (sweepActive) sweep else 0f
+                if (sweepValue > 0f && !reduceMotion) {
                     val band = textWidth * .19f
-                    val center = (sweep * 1.45f - .22f) * textWidth
+                    val center = (sweepValue * 1.45f - .22f) * textWidth
                     paint.shader = LinearGradient(
                         center - band, 0f, center + band, 0f,
                         intArrayOf(ink.toArgb(), highlight.copy(alpha = .72f).toArgb(), ink.toArgb()),
