@@ -25,7 +25,27 @@ import androidx.media3.ui.PlayerView
  * 0 = FIT   keep source aspect, letterbox inside the player
  * 1 = ZOOM  keep source aspect, fill the player and crop the overflow
  * 2 = FILL  stretch to the player bounds, allowed to change source aspect
+ * 3 = AUTO  resolved to FIT or ZOOM from the current source, never FILL
  */
+internal const val ASPECT_MODE_AUTO=3
+private const val ASPECT_MATCH_TOLERANCE=0.02f
+private const val ASPECT_AUTO_CROP_LIMIT=0.08f
+
+/**
+ * Resolves the four user-facing modes. Auto keeps the source undistorted:
+ * matching aspects use FIT, small overflows use ZOOM to drop tiny black bars,
+ * and large mismatches (4:3 on 16:9) keep FIT instead of losing a quarter of
+ * the picture. Unknown source size stays FIT until the first video frame arrives.
+ */
+internal fun resolveAspectMode(mode:Int, sourceAspect:Float, screenAspect:Float):Int{
+ if(mode!=ASPECT_MODE_AUTO)return mode.coerceIn(0,2)
+ if(sourceAspect<=0f||screenAspect<=0f)return 0
+ val ratio=sourceAspect/screenAspect
+ if(kotlin.math.abs(ratio-1f)<=ASPECT_MATCH_TOLERANCE)return 0
+ val visible=if(ratio>1f)1f/ratio else ratio
+ return if(1f-visible<=ASPECT_AUTO_CROP_LIMIT)1 else 0
+}
+
 internal fun playerResizeMode(aspect: Int): Int = when (aspect) {
  1 -> AspectRatioFrameLayout.RESIZE_MODE_ZOOM
  2 -> AspectRatioFrameLayout.RESIZE_MODE_FILL

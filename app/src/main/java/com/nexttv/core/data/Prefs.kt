@@ -100,11 +100,12 @@ class Prefs(context: Context) {
         get() = sp.getInt("player_aspect", 0).coerceIn(0, 2)
         set(value) = sp.edit { putInt("player_aspect", value.coerceIn(0, 2)) }
 
-    /** Per-route aspect, keyed by a salted route hash; changing one line never affects another. */
+    /** Per-route aspect, keyed by a salted route hash; changing one line never affects another.
+     *  0 fit, 1 crop/zoom, 2 stretch, 3 auto (fit/zoom only, never stretch). */
     fun routeAspect(key:String):Int =
-        sp.getInt(routeAspectKey(key), playerAspect).coerceIn(0,2)
+        sp.getInt(routeAspectKey(key), playerAspect).coerceIn(0,3)
     fun setRouteAspect(key:String, value:Int){
-        sp.edit { putInt(routeAspectKey(key), value.coerceIn(0,2)) }
+        sp.edit { putInt(routeAspectKey(key), value.coerceIn(0,3)) }
     }
     private fun routeAspectKey(key:String)="route_aspect_$key"
 

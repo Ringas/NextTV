@@ -46,8 +46,8 @@ import kotlinx.coroutines.flow.first
 import kotlin.math.roundToInt
 
 private val ASPECT_NAMES=listOf("画面适应","画面裁切","画面拉伸")
-internal fun aspectName(mode:Int)=ASPECT_NAMES[mode.coerceIn(0,2)]
-private fun nextAspectName(mode:Int)=aspectName((mode.coerceIn(0,2)+1)%3)
+internal fun aspectName(mode:Int)=when(mode.coerceIn(0,3)){ASPECT_MODE_AUTO->"智能适应";else->ASPECT_NAMES[mode.coerceIn(0,2)]}
+private fun aspectSummary(mode:Int,resolved:Int)=if(mode.coerceIn(0,3)==ASPECT_MODE_AUTO)"智能适应（${aspectName(resolved)}）"else aspectName(mode)
 
 @Composable fun PlayerScreen(initial:Channel,onClose:(Channel)->Unit,onHome:((Channel)->Unit)?=null,onLaunchReady:(()->Unit)?=null){
  val context=LocalContext.current;val scope=rememberCoroutineScope();val app=App.get()
@@ -147,7 +147,7 @@ private fun nextAspectName(mode:Int)=aspectName((mode.coerceIn(0,2)+1)%3)
    dialog="播放详情"
   }
   "音轨"->if(engine.audioChoices().isEmpty())notice="暂无可选音轨"else dialog="音轨选择"
-  "画面适配"->{notice=aspectName(engine.cycleAspect())}
+  "画面比例"->dialog="画面比例"
   "主页"->(onHome?:onClose)(engine.current)
   "播放暂停"->{notice=if(engine.player.togglePlaybackIntent())"继续播放"else"已暂停"}
   "收藏"->{notice=if(app.prefs.toggleFavorite(engine.current))"已添加收藏"else"已取消收藏"}
@@ -253,8 +253,9 @@ private fun nextAspectName(mode:Int)=aspectName((mode.coerceIn(0,2)+1)%3)
    else->{val digit=key.digit;if(digit!=null){if(!key.repeated){digits=appendChannelDigit(digits,digit,digitCapacity);digitGeneration++};true}else false}
   }
  }.focusable()){
-  PlaybackVideoSurface(engine.player,engine.aspect,keepFrame,retained)
-  retained.bitmap?.takeIf{keepFrame}?.let{frame->androidx.compose.foundation.Image(frame.asImageBitmap(),null,Modifier.fillMaxSize().graphicsLayer{alpha=frameOpacity.value}.background(Color.Black),contentScale=playbackContentScale(engine.aspect))}
+  val resolvedAspect=engine.resolvedAspect
+  PlaybackVideoSurface(engine.player,resolvedAspect,keepFrame,retained)
+  retained.bitmap?.takeIf{keepFrame}?.let{frame->androidx.compose.foundation.Image(frame.asImageBitmap(),null,Modifier.fillMaxSize().graphicsLayer{alpha=frameOpacity.value}.background(Color.Black),contentScale=playbackContentScale(resolvedAspect))}
   if(videoTransitionNeedsCover(keepFrame,retained.bitmap!=null,engine.surfaceHasFrame,engine.rendered))Box(Modifier.fillMaxSize().graphicsLayer{alpha=revealOpacity.value}.background(Color.Black))
   Box(Modifier.fillMaxSize().pointerInput(Unit){awaitPointerEventScope{var secondaryHeld=false;while(true){val event=awaitPointerEvent(PointerEventPass.Initial);if(event.type==PointerEventType.Press&&event.buttons.isSecondaryPressed){secondaryHeld=true;showBars(true)};if(secondaryHeld){event.changes.forEach{it.consume()};if(event.type==PointerEventType.Release)secondaryHeld=false};if(actionsVisible&&(event.type==PointerEventType.Press||event.type==PointerEventType.Scroll))deadline=System.currentTimeMillis()+InteractionStyle.actionsMillis}}}.pointerInput(side,bars){detectTapGestures(onLongPress={showBars(true)},onTap={if(side||actionsVisible)dismissOverlays()else openSide()})})
   if(onLaunchReady==null&&engine.loading&&!(engine.quietRecovery&&(engine.surfaceHasFrame||retained.bitmap!=null))&&engine.error.isBlank())Column(Modifier.align(Alignment.Center).padding(horizontal=36.dp,vertical=24.dp),horizontalAlignment=Alignment.CenterHorizontally){if(app.prefs.reduceMotion)AppText("◌",fontSize=InteractionStyle.title,color=androidx.compose.ui.graphics.Color.White)else androidx.compose.material3.CircularProgressIndicator(Modifier.size(42.dp),color=NextTvStyle.Accent);AppText("正在连接…",shadow=androidx.compose.ui.graphics.Shadow(Color.Black,androidx.compose.ui.geometry.Offset(0f,1f),4f),fontSize=InteractionStyle.body,color=androidx.compose.ui.graphics.Color.White,modifier=Modifier.padding(top=12.dp))}
@@ -288,6 +289,14 @@ private fun nextAspectName(mode:Int)=aspectName((mode.coerceIn(0,2)+1)%3)
   "解码选择"->ChoiceDialog("解码方式",listOf(ChoiceOption("auto","自动",engine.decoderAutomaticDescription))+engine.decoderChoices().map{ChoiceOption(it.id,it.label,it.detail,it.enabled)},engine.selectedDecoderId,onDismiss={dismissOverlays()},uniformRows=true){id->val changed=engine.selectDecoder(id);dismissOverlays();if(changed)showBars(false)}
   "线路选择"->RouteChoiceDialog(engine,onDismiss={dismissOverlays()}){id->val changed=engine.chooseRoute(id.toInt());dismissOverlays();if(changed){showBars(false);notice=engine.routeLabel}}
   "音轨选择"->{val tracks=engine.audioChoices();ChoiceDialog("音轨选择",listOf(ChoiceOption("auto","自动","自动选择可用音轨"))+tracks.map{ChoiceOption(it.id,it.label,it.detail,it.supported)},if(engine.automaticAudio)"auto"else tracks.firstOrNull{it.selected}?.id,onDismiss={dismissOverlays()},uniformRows=true){id->if(id=="auto")engine.selectAutomaticAudio()else tracks.firstOrNull{it.id==id}?.let{engine.selectAudio(it.group,it.index)};dismissOverlays()}}
+  "画面比例"->ChoiceDialog("画面比例",listOf(
+   ChoiceOption("3","智能适应","根据片源与屏幕比例自动选择，当前将使用${aspectName(engine.autoAspect)}"),
+   ChoiceOption("0","画面适应","保持原始比例，完整显示，必要时留黑边"),
+   ChoiceOption("1","画面裁切","保持原始比例，铺满屏幕并裁掉多余边缘"),
+   ChoiceOption("2","画面拉伸","铺满屏幕，但会改变原始比例")
+  ),engine.aspect.toString(),onDismiss={dismissOverlays()},width=520.dp,singleLineDetails=true){id->
+   engine.chooseAspect(id.toInt());dismissOverlays();showBars(false);notice=aspectSummary(engine.aspect,engine.resolvedAspect)
+  }
  }
 }
 
@@ -359,12 +368,12 @@ private fun nextAspectName(mode:Int)=aspectName((mode.coerceIn(0,2)+1)%3)
     Row(Modifier.fillMaxWidth()
      .onGloballyPositioned{activity.quickActionsPointerRegion=it.boundsInWindow()}
      .horizontalScroll(rememberScrollState(),flingBehavior=appFlingBehavior()).padding(vertical=4.dp),horizontalArrangement=Arrangement.spacedBy(7.dp)){
-     val actions=buildList{if(engine.replay!=null){add("播放暂停");add("返回直播")}else if(engine.visibleRouteCount>1)add("线路");add("音轨");add("画面适配");add("收藏");add("解码");add("详情");add("主页")}
+     val actions=buildList{if(engine.replay!=null){add("播放暂停");add("返回直播")}else if(engine.visibleRouteCount>1)add("线路");add("音轨");add("画面比例");add("收藏");add("解码");add("详情");add("主页")}
      val playing=engine.player.playWhenReady
      val favorite=app.prefs.isFavorite(c)
      actions.forEachIndexed{i,id->key(id){
-      val label=when(id){"解码"->"解码方式";"线路"->engine.routeLabel;"播放暂停"->if(playing)"暂停"else"继续播放";"收藏"->if(favorite)"取消收藏"else"添加收藏";"画面适配"->aspectName(engine.aspect);"返回直播"->"返回直播";else->id}
-      val description=when(id){"解码"->"解码方式";"线路"->"当前 ${engine.routeLabel}，共 ${engine.visibleRouteCount} 条";"播放暂停"->if(playing)"暂停播放"else"继续播放";"收藏"->if(favorite)"取消收藏"else"添加收藏";"画面适配"->"当前${aspectName(engine.aspect)}，按下切换${nextAspectName(engine.aspect)}";"返回直播"->"返回直播";else->id}
+      val label=when(id){"解码"->"解码方式";"线路"->engine.routeLabel;"播放暂停"->if(playing)"暂停"else"继续播放";"收藏"->if(favorite)"取消收藏"else"添加收藏";"画面比例"->"画面比例";"返回直播"->"返回直播";else->id}
+      val description=when(id){"解码"->"解码方式";"线路"->"当前 ${engine.routeLabel}，共 ${engine.visibleRouteCount} 条";"播放暂停"->if(playing)"暂停播放"else"继续播放";"收藏"->if(favorite)"取消收藏"else"添加收藏";"画面比例"->"当前${aspectSummary(engine.aspect,engine.resolvedAspect)}，点按设置";"返回直播"->"返回直播";else->id}
       val buttonRequest=if(i==0)action else remember(id){FocusRequester()}
       QuickActionButton(label,description,Modifier.focusRequester(buttonRequest).focusEdges(up=engine.replay==null,down=true,left=i==0,right=i==actions.lastIndex).focusProperties{up=if(engine.replay!=null)replaySeek else FocusRequester.Cancel;down=FocusRequester.Cancel;if(i==0)left=FocusRequester.Cancel;if(i==actions.lastIndex)right=FocusRequester.Cancel},onFocus={replayActionReturn[0]=buttonRequest},onClick={onAction(id)})
      }}
