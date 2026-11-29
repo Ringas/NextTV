@@ -94,6 +94,7 @@ import com.nexttv.observeGridDraws
  val gridInput=remember{GridInputBookkeeping()}
  var cardInput by ui.cardInput
  var menuChannel by ui.menuChannel
+ var menuBackUp by remember{mutableStateOf(false)}
  var dialog by ui.dialog
  var firstFrameReady by ui.firstFrameReady
  val nav=remember{List(3){FocusRequester()}};val first=remember{FocusRequester()}
@@ -335,6 +336,12 @@ import com.nexttv.observeGridDraws
  }.onPreviewKeyEvent{e->
  if(!cacheReady)return@onPreviewKeyEvent true
  val key=TvKey(e.nativeKeyEvent)
+ // The focused menu action is a Compose focus node; its native BACK would first
+ // move focus back to the card and swallow the press. Close the menu here instead.
+ if(key.action==InputAction.BACK){
+  if(key.down){menuBackUp=false;if(menuChannel!=null){menuBackUp=true;homeBack();return@onPreviewKeyEvent true}}
+  else if(menuBackUp){menuBackUp=false;return@onPreviewKeyEvent true}
+ }
  if(key.tab&&key.down){gridInput.job?.cancel();gridInput.target=null}
  if(playing==null&&!sources&&dialog.isBlank()&&gridInput.entering&&key.down&&key.action==InputAction.DOWN)return@onPreviewKeyEvent true
  val digit=key.digit

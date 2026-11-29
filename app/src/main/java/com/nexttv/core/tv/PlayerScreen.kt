@@ -45,6 +45,10 @@ import kotlinx.coroutines.*
 import kotlinx.coroutines.flow.first
 import kotlin.math.roundToInt
 
+private val ASPECT_NAMES=listOf("画面适应","画面裁切","画面拉伸")
+internal fun aspectName(mode:Int)=ASPECT_NAMES[mode.coerceIn(0,2)]
+private fun nextAspectName(mode:Int)=aspectName((mode.coerceIn(0,2)+1)%3)
+
 @Composable fun PlayerScreen(initial:Channel,onClose:(Channel)->Unit,onHome:((Channel)->Unit)?=null,onLaunchReady:(()->Unit)?=null){
  val context=LocalContext.current;val scope=rememberCoroutineScope();val app=App.get()
  val engine=remember{PlaybackSession(context,initial,scope,app.prefs.playerAspect)}
@@ -131,7 +135,7 @@ import kotlin.math.roundToInt
  var consumeOkUp by remember{mutableStateOf(false)}
  var longOk by remember{mutableStateOf(false)}
  fun cancelPendingDigits(){digits="";digitGeneration++}
- fun showBars(focus:Boolean=false){cancelPendingDigits();side=false;bars=true;actionsVisible=focus;deadline=System.currentTimeMillis()+if(focus)InteractionStyle.actionsMillis else InteractionStyle.infoMillis;if(focus)requestActions++}
+ fun showBars(focus:Boolean=false){cancelPendingDigits();side=false;bars=true;actionsVisible=focus;if(focus){consumeOkUp=false;longOk=false};deadline=System.currentTimeMillis()+if(focus)InteractionStyle.actionsMillis else InteractionStyle.infoMillis;if(focus)requestActions++}
  fun hideBars(){bars=false;actionsVisible=false;actionFocused=false;runCatching{root.requestFocus()}}
  fun openSide(){cancelPendingDigits();browserController.move=null;browserController.pending=0;bars=false;actionsVisible=false;actionFocused=false;group=engine.current.groupName;sideGeneration++;side=true}
  fun perform(action:String){cancelPendingDigits();when(action){
@@ -143,7 +147,7 @@ import kotlin.math.roundToInt
    dialog="播放详情"
   }
   "音轨"->if(engine.audioChoices().isEmpty())notice="暂无可选音轨"else dialog="音轨选择"
-  "画面适配"->{engine.aspect=(engine.aspect+1)%3;app.prefs.playerAspect=engine.aspect;notice=listOf("画面适应","画面裁切","画面拉伸")[engine.aspect]}
+  "画面适配"->{notice=aspectName(engine.cycleAspect())}
   "主页"->(onHome?:onClose)(engine.current)
   "播放暂停"->{notice=if(engine.player.togglePlaybackIntent())"继续播放"else"已暂停"}
   "收藏"->{notice=if(app.prefs.toggleFavorite(engine.current))"已添加收藏"else"已取消收藏"}
@@ -220,6 +224,9 @@ import kotlin.math.roundToInt
  Box(Modifier.fillMaxSize().background(Color.Black).focusRequester(root).onPreviewKeyEvent { event->
   val key=TvKey(event.nativeKeyEvent)
   if(dialog.isNotBlank())return@onPreviewKeyEvent false
+  // A focused quick action owns CONFIRM; otherwise the root's "OK opens channel list"
+  // fallback would swallow every action press.
+  if(actionsVisible&&key.action==InputAction.CONFIRM)return@onPreviewKeyEvent false
   if(key.up&&consumeOkUp&&key.action==InputAction.CONFIRM){consumeOkUp=false;if(!longOk)openSide();longOk=false;return@onPreviewKeyEvent true}
   if(!key.down){if(key.action==InputAction.LEFT||key.action==InputAction.RIGHT||key.action==InputAction.SEEK_FORWARD||key.action==InputAction.SEEK_BACKWARD)replayHold[0]=0;return@onPreviewKeyEvent false}
   if(key.action==InputAction.BACK){back();return@onPreviewKeyEvent true}
@@ -254,7 +261,7 @@ import kotlin.math.roundToInt
   if(engine.error.isNotBlank())AppText(engine.error,textAlign=androidx.compose.ui.text.style.TextAlign.Center,color=NextTvStyle.Error,fontSize=InteractionStyle.body,modifier=Modifier.align(Alignment.Center).padding(horizontal=32.dp).widthIn(max=620.dp).readingSurface(RoundedCornerShape(InteractionStyle.panelRadius)).padding(horizontal=28.dp,vertical=22.dp))
   if(bars&&dialog!="播放详情"){
   Box(Modifier.align(Alignment.BottomCenter).fillMaxWidth().height((LocalConfiguration.current.screenHeightDp*.42f).dp).playerScrim())
-  PlayerBottomBar(engine,tick,actionsVisible,actionFocus,onActionFocus={actionFocused=it},onAction={perform(it)},modifier=Modifier.align(Alignment.BottomCenter).onSizeChanged{bottomPanelHeight=it.height})
+  PlayerBottomBar(engine,tick,actionsVisible,actionFocus,onActionFocus={actionFocused=it;if(it){consumeOkUp=false;longOk=false}},onAction={perform(it)},modifier=Modifier.align(Alignment.BottomCenter).onSizeChanged{bottomPanelHeight=it.height})
  }
   val clockMode=app.prefs.playerClockMode
   // A clock the viewer explicitly turned on is not an action overlay: information
@@ -356,8 +363,8 @@ import kotlin.math.roundToInt
      val playing=engine.player.playWhenReady
      val favorite=app.prefs.isFavorite(c)
      actions.forEachIndexed{i,id->key(id){
-      val label=when(id){"解码"->"解码方式";"线路"->engine.routeLabel;"播放暂停"->if(playing)"暂停"else"继续播放";"收藏"->if(favorite)"取消收藏"else"添加收藏";"画面适配"->"画面适配";"返回直播"->"返回直播";else->id}
-      val description=when(id){"解码"->"解码方式";"线路"->"当前 ${engine.routeLabel}，共 ${engine.visibleRouteCount} 条";"播放暂停"->if(playing)"暂停播放"else"继续播放";"收藏"->if(favorite)"取消收藏"else"添加收藏";"画面适配"->listOf("画面适应","画面裁切","画面拉伸")[engine.aspect];"返回直播"->"返回直播";else->id}
+      val label=when(id){"解码"->"解码方式";"线路"->engine.routeLabel;"播放暂停"->if(playing)"暂停"else"继续播放";"收藏"->if(favorite)"取消收藏"else"添加收藏";"画面适配"->aspectName(engine.aspect);"返回直播"->"返回直播";else->id}
+      val description=when(id){"解码"->"解码方式";"线路"->"当前 ${engine.routeLabel}，共 ${engine.visibleRouteCount} 条";"播放暂停"->if(playing)"暂停播放"else"继续播放";"收藏"->if(favorite)"取消收藏"else"添加收藏";"画面适配"->"当前${aspectName(engine.aspect)}，按下切换${nextAspectName(engine.aspect)}";"返回直播"->"返回直播";else->id}
       val buttonRequest=if(i==0)action else remember(id){FocusRequester()}
       QuickActionButton(label,description,Modifier.focusRequester(buttonRequest).focusEdges(up=engine.replay==null,down=true,left=i==0,right=i==actions.lastIndex).focusProperties{up=if(engine.replay!=null)replaySeek else FocusRequester.Cancel;down=FocusRequester.Cancel;if(i==0)left=FocusRequester.Cancel;if(i==actions.lastIndex)right=FocusRequester.Cancel},onFocus={replayActionReturn[0]=buttonRequest},onClick={onAction(id)})
      }}
