@@ -97,7 +97,7 @@ class DesignScreenshots {
         prefs.lightGlass = false
         try {
             shoot("09-startup-dark") {
-                StartupCover(live = false, light = false, reduceMotion = false, elapsed = 2.60f, exitAlpha = 0f)
+                StartupCover(live = false, light = false, reduceMotion = false, elapsed = remember { mutableFloatStateOf(2.60f) }, exitAlpha = 0f)
             }
         } finally {
             prefs.lightGlass = previous
@@ -110,7 +110,7 @@ class DesignScreenshots {
         prefs.lightGlass = false
         try {
             shoot("09b-startup-sweep") {
-                StartupCover(live = false, light = false, reduceMotion = false, elapsed = 1.30f, exitAlpha = 0f)
+                StartupCover(live = false, light = false, reduceMotion = false, elapsed = remember { mutableFloatStateOf(1.30f) }, exitAlpha = 0f)
             }
         } finally {
             prefs.lightGlass = previous
@@ -123,7 +123,7 @@ class DesignScreenshots {
         prefs.lightGlass = true
         try {
             shoot("10-startup-light") {
-                StartupCover(live = false, light = true, reduceMotion = false, elapsed = 2.60f, exitAlpha = 0f)
+                StartupCover(live = false, light = true, reduceMotion = false, elapsed = remember { mutableFloatStateOf(2.60f) }, exitAlpha = 0f)
             }
         } finally {
             prefs.lightGlass = previous
@@ -241,7 +241,7 @@ class DesignScreenshots {
         prefs.lightGlass = false
         try {
             shoot("09-startup-dark-4k") {
-                StartupCover(live = false, light = false, reduceMotion = false, elapsed = 2.60f, exitAlpha = 0f)
+                StartupCover(live = false, light = false, reduceMotion = false, elapsed = remember { mutableFloatStateOf(2.60f) }, exitAlpha = 0f)
             }
         } finally {
             prefs.lightGlass = previous

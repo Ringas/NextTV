@@ -46,8 +46,21 @@ class Prefs(context: Context) {
         set(value){previewsState=value;sp.edit { putBoolean("channel_previews",value) }}
     init {
         sp.registerOnSharedPreferenceChangeListener(motionListener)
-        migrateAspectModel()
         syncSplashNightMode(lightGlassState)
+    }
+
+    /**
+     * Old model: 3 was 智能, which resolved to FIT or ZOOM. New model: 3 is 4:3.
+     * Migrate once so an existing "smart" route never silently becomes a fixed
+     * 4:3 frame. The App runs this on its IO worker before the first cache load,
+     * so a large preference set never delays first paint.
+     */
+    fun migrateAspectModel(){
+        if(sp.getBoolean("aspect_model_v2", false))return
+        val editor=sp.edit()
+        sp.all.forEach{(key,value)->if(key.startsWith("route_aspect_")&&value is Int&&value==3)editor.putInt(key,0)}
+        if(sp.getInt("player_aspect",-1)==3)editor.putInt("player_aspect",0)
+        editor.putBoolean("aspect_model_v2",true).apply()
     }
 
     /**
@@ -112,19 +125,6 @@ class Prefs(context: Context) {
         sp.edit { putInt(routeAspectKey(key), value.coerceIn(0,5)) }
     }
     private fun routeAspectKey(key:String)="route_aspect_$key"
-
-    /**
-     * Old model: 3 was 智能, which resolved to FIT or ZOOM. New model: 3 is 4:3.
-     * Migrate once so an existing "smart" route never silently becomes a fixed
-     * 4:3 frame. Explicit 0/1/2 choices keep their old original/crop/fill meaning.
-     */
-    private fun migrateAspectModel(){
-        if(sp.getBoolean("aspect_model_v2", false))return
-        val editor=sp.edit()
-        sp.all.forEach{(key,value)->if(key.startsWith("route_aspect_")&&value is Int&&value==3)editor.putInt(key,0)}
-        if(sp.getInt("player_aspect",-1)==3)editor.putInt("player_aspect",0)
-        editor.putBoolean("aspect_model_v2",true).apply()
-    }
 
     /** 上次选中的分组（空串表示"全部"） */
     var selectedGroup by textSetting("selected_group", "")

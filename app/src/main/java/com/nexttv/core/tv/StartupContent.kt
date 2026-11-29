@@ -45,8 +45,11 @@ import androidx.compose.ui.unit.sp
 import androidx.core.content.res.ResourcesCompat
 import com.nexttv.R
 import com.nexttv.core.App
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
 
+/** Let the logo cover own the very first frames; the home is composed behind it afterwards. */
+private const val HOME_COMPOSE_DELAY_MS = 950L
 private const val LOGO_START = .12f
 private const val LOGO_END = .58f
 private const val WORD_START = .34f
@@ -61,10 +64,21 @@ internal fun StartupContent(onExit: () -> Unit) {
     val app = App.get()
     val liveRequested = remember { app.prefs.startLive }
     var homeReady by remember { mutableStateOf(false) }
+    var homeActive by remember { mutableStateOf(false) }
     var coverActive by remember { mutableStateOf(true) }
     val elapsed = remember { mutableFloatStateOf(0f) }
     val exit = remember { Animatable(0f) }
     val markReady = remember { { homeReady = true } }
+
+    // The cover is cheap: a background, one bitmap and one wordmark. Composing
+    // HomeScreen in the same first pass used to make the logo wait for the full
+    // channel grid, focus graph and lazy layout. Paint the cover first, then
+    // mount the home behind it once the intro is fully visible.
+    LaunchedEffect(Unit) {
+        withFrameNanos { }
+        delay(HOME_COMPOSE_DELAY_MS)
+        homeActive = true
+    }
 
     LaunchedEffect(Unit) {
         val start = withFrameNanos { it }
@@ -93,7 +107,7 @@ internal fun StartupContent(onExit: () -> Unit) {
 
     val live = liveRequested && (!app.cacheReady || app.channels.displayChannels.isNotEmpty())
     Box(Modifier.fillMaxSize()) {
-        if (app.cacheReady || !liveRequested) {
+        if (homeActive && (app.cacheReady || !liveRequested)) {
             val visibility = if (coverActive) Modifier.clearAndSetSemantics {} else Modifier
             Box(Modifier.fillMaxSize().then(visibility)) {
                 HomeScreen(onExit, onLaunchReady = markReady.takeIf { coverActive })

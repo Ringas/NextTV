@@ -86,7 +86,7 @@ baselineProfile { automaticGenerationDuringBuild = false }
 dependencies {
  add("baselineProfile",project(":baselineprofile"))
  implementation("androidx.tv:tv-material:1.1.0")
- coreLibraryDesugaring("com.android.tools:desugar_jdk_libs:2.1.4")
+ coreLibraryDesugaring("com.android.tools:desugar_jdk_libs_minimal:2.1.4")
  implementation("com.googlecode.soundlibs:jlayer:1.0.1.4")
  implementation("com.google.zxing:core:3.5.3")
  testImplementation("junit:junit:4.13.2")
