@@ -95,6 +95,11 @@ class Prefs(context: Context) {
     /** 0 hidden, 1 always, 2 hourly, 3 half-hourly. Default is hidden per TV viewing preference. */
     var playerClockMode by intSetting("player_clock_mode", 0)
 
+    /** 0 fit, 1 crop/zoom, 2 stretch. Persisted so the player policy survives channel changes. */
+    var playerAspect:Int
+        get() = sp.getInt("player_aspect", 0).coerceIn(0, 2)
+        set(value) = sp.edit { putInt("player_aspect", value.coerceIn(0, 2)) }
+
     /** 上次选中的分组（空串表示"全部"） */
     var selectedGroup by textSetting("selected_group", "")
 

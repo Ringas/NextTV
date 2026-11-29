@@ -47,7 +47,7 @@ import kotlin.math.roundToInt
 
 @Composable fun PlayerScreen(initial:Channel,onClose:(Channel)->Unit,onHome:((Channel)->Unit)?=null,onLaunchReady:(()->Unit)?=null){
  val context=LocalContext.current;val scope=rememberCoroutineScope();val app=App.get()
- val engine=remember{PlaybackSession(context,initial,scope)}
+ val engine=remember{PlaybackSession(context,initial,scope,app.prefs.playerAspect)}
  val keepFrame=app.prefs.keepLastFrame||engine.quietRecovery
  val launchReady=engine.rendered||engine.error.isNotBlank()||
   (engine.ready&&engine.player.currentTracks.isTypeSelected(C.TRACK_TYPE_AUDIO)&&
@@ -143,7 +143,7 @@ import kotlin.math.roundToInt
    dialog="播放详情"
   }
   "音轨"->if(engine.audioChoices().isEmpty())notice="暂无可选音轨"else dialog="音轨选择"
-  "画面适配"->{engine.aspect=(engine.aspect+1)%3;notice=listOf("适应画面","裁切填充","拉伸全屏")[engine.aspect]}
+  "画面适配"->{engine.aspect=(engine.aspect+1)%3;app.prefs.playerAspect=engine.aspect;notice=listOf("画面适应","画面裁切","画面拉伸")[engine.aspect]}
   "主页"->(onHome?:onClose)(engine.current)
   "播放暂停"->{notice=if(engine.player.togglePlaybackIntent())"继续播放"else"已暂停"}
   "收藏"->{notice=if(app.prefs.toggleFavorite(engine.current))"已添加收藏"else"已取消收藏"}
@@ -281,7 +281,6 @@ import kotlin.math.roundToInt
   "解码选择"->ChoiceDialog("解码方式",listOf(ChoiceOption("auto","自动",engine.decoderAutomaticDescription))+engine.decoderChoices().map{ChoiceOption(it.id,it.label,it.detail,it.enabled)},engine.selectedDecoderId,onDismiss={dismissOverlays()},uniformRows=true){id->val changed=engine.selectDecoder(id);dismissOverlays();if(changed)showBars(false)}
   "线路选择"->RouteChoiceDialog(engine,onDismiss={dismissOverlays()}){id->val changed=engine.chooseRoute(id.toInt());dismissOverlays();if(changed){showBars(false);notice=engine.routeLabel}}
   "音轨选择"->{val tracks=engine.audioChoices();ChoiceDialog("音轨选择",listOf(ChoiceOption("auto","自动","自动选择可用音轨"))+tracks.map{ChoiceOption(it.id,it.label,it.detail,it.supported)},if(engine.automaticAudio)"auto"else tracks.firstOrNull{it.selected}?.id,onDismiss={dismissOverlays()},uniformRows=true){id->if(id=="auto")engine.selectAutomaticAudio()else tracks.firstOrNull{it.id==id}?.let{engine.selectAudio(it.group,it.index)};dismissOverlays()}}
-  "画面适配"->ChoiceDialog("画面适配",listOf(ChoiceOption("0","适应画面","保持原始比例，完整显示画面"),ChoiceOption("1","裁切填充","保持比例填满屏幕，可能裁去边缘"),ChoiceOption("2","拉伸全屏","填满屏幕，可能改变画面比例")),engine.aspect.toString(),onDismiss={dismissOverlays()}){id->engine.aspect=id.toInt();dismissOverlays()}
  }
 }
 
@@ -358,7 +357,7 @@ import kotlin.math.roundToInt
      val favorite=app.prefs.isFavorite(c)
      actions.forEachIndexed{i,id->key(id){
       val label=when(id){"解码"->"解码方式";"线路"->engine.routeLabel;"播放暂停"->if(playing)"暂停"else"继续播放";"收藏"->if(favorite)"取消收藏"else"添加收藏";"画面适配"->"画面适配";"返回直播"->"返回直播";else->id}
-      val description=when(id){"解码"->"解码方式";"线路"->"当前 ${engine.routeLabel}，共 ${engine.visibleRouteCount} 条";"播放暂停"->if(playing)"暂停播放"else"继续播放";"收藏"->if(favorite)"取消收藏"else"添加收藏";"画面适配"->listOf("画面适应","画面填充","画面拉伸")[engine.aspect];"返回直播"->"返回直播";else->id}
+      val description=when(id){"解码"->"解码方式";"线路"->"当前 ${engine.routeLabel}，共 ${engine.visibleRouteCount} 条";"播放暂停"->if(playing)"暂停播放"else"继续播放";"收藏"->if(favorite)"取消收藏"else"添加收藏";"画面适配"->listOf("画面适应","画面裁切","画面拉伸")[engine.aspect];"返回直播"->"返回直播";else->id}
       val buttonRequest=if(i==0)action else remember(id){FocusRequester()}
       QuickActionButton(label,description,Modifier.focusRequester(buttonRequest).focusEdges(up=engine.replay==null,down=true,left=i==0,right=i==actions.lastIndex).focusProperties{up=if(engine.replay!=null)replaySeek else FocusRequester.Cancel;down=FocusRequester.Cancel;if(i==0)left=FocusRequester.Cancel;if(i==actions.lastIndex)right=FocusRequester.Cancel},onFocus={replayActionReturn[0]=buttonRequest},onClick={onAction(id)})
      }}
