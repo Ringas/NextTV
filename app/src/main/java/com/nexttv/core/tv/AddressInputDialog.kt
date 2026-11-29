@@ -42,16 +42,21 @@ import kotlinx.coroutines.*
   finally{server?.close()}
  }
  val confirmFocus=remember{FocusRequester()}
- TvDialog(title,onDismiss,width=620.dp,keyboardSession=if(editing)1 else 0,onKeyboardDismiss={editing=false}){
+ TvDialog(if(editing) "" else title,onDismiss,width=620.dp,keyboardSession=if(editing)1 else 0,onKeyboardDismiss={editing=false}){
   val keyboard=LocalSoftwareKeyboardController.current
   val input=remember{FocusRequester()}
   val inputView=LocalView.current;val inWindowModal=LocalInWindowModal.current
   LaunchedEffect(Unit){awaitModalFocusWindow(inputView,inWindowModal);input.requestFocus()}
   LaunchedEffect(editing){if(editing){withFrameNanos{};input.requestFocus();keyboard?.show()}}
+  val field:@Composable (Modifier)->Unit={m->
+   TvInputField(draft,{draft=it;error=""},fieldLabel,m.heightIn(min=78.dp).focusRequester(input).onFocusChanged{if(!it.isFocused)editing=false}.focusProperties{up=FocusRequester.Cancel;down=confirmFocus;next=confirmFocus;previous=confirmFocus}.onPreviewKeyEvent{e->if(!editing&&TvInput.action(e.nativeKeyEvent.keyCode)==InputAction.DOWN&&e.nativeKeyEvent.action==android.view.KeyEvent.ACTION_DOWN){confirmFocus.requestFocus();true}else if(TvInput.confirm(e.nativeKeyEvent.keyCode,includeSpace=!editing)&&e.nativeKeyEvent.action==android.view.KeyEvent.ACTION_DOWN){editing=true;true}else false}.pointerInput(Unit){awaitEachGesture{awaitFirstDown(requireUnconsumed=false);editing=true;waitForUpOrCancellation()}},singleLine=true,readOnly=!editing,keyboardOptions=androidx.compose.foundation.text.KeyboardOptions(showKeyboardOnFocus=false))
+  }
+  val confirmButton:@Composable ()->Unit={
+   TvButton(confirmLabel,Modifier.focusRequester(confirmFocus).focusProperties{up=input;previous=input;next=input;down=FocusRequester.Cancel;left=FocusRequester.Cancel;right=FocusRequester.Cancel},onClick={val valid=runCatching{normalizeAddressInput(draft,kind)}.getOrNull();if(valid==null)error="请输入完整的 http:// 或 https:// 地址"else onConfirm(valid)})
+  }
   val stacked=LocalConfiguration.current.screenWidthDp<600
   val compact=LocalConfiguration.current.screenWidthDp<1000||LocalConfiguration.current.fontScale>1.1f
-  Column(Modifier.fillMaxWidth().weight(1f,false).appVerticalScroll(rememberScrollState()).padding(12.dp)){
-   val qr:@Composable ()->Unit={
+  val qr:@Composable ()->Unit={
    var bitmap by remember(address){mutableStateOf<android.graphics.Bitmap?>(null)}
    LaunchedEffect(address){if(address.startsWith("http"))bitmap=withContext(Dispatchers.Default){QrCode.render(address,480)}}
    Box(Modifier.size(if(compact)144.dp else 180.dp).clip(androidx.compose.foundation.shape.RoundedCornerShape(InteractionStyle.radius)).background(androidx.compose.ui.graphics.Color.White),contentAlignment=Alignment.Center){
@@ -59,22 +64,27 @@ import kotlinx.coroutines.*
     if(rendered!=null)Image(rendered.asImageBitmap(),"$fieldLabel 输入二维码",Modifier.fillMaxSize())
     else AppText(if(status.isBlank())"正在生成二维码…"else"请手动输入",textAlign=androidx.compose.ui.text.style.TextAlign.Center,fontSize=InteractionStyle.caption,color=NextTvStyle.QrInk)
    }
+  }
+  Column(Modifier.fillMaxWidth(),verticalArrangement=Arrangement.spacedBy(10.dp)){
+   if(!editing)Row(Modifier.fillMaxWidth(),horizontalArrangement=Arrangement.spacedBy(20.dp),verticalAlignment=Alignment.CenterVertically){
+    if(!stacked)qr()
+    Column(Modifier.weight(1f),verticalArrangement=Arrangement.spacedBy(8.dp)){
+     Row(Modifier.fillMaxWidth(),horizontalArrangement=Arrangement.Center){if(stacked)qr()}
+     AppText("使用手机扫描二维码\n或在浏览器访问地址",fontSize=InteractionStyle.body,color=NextTvStyle.Text)
+     AppText(address.ifBlank{"手机与设备连接同一网络"},fontSize=InteractionStyle.caption,color=NextTvStyle.Muted)
+    }
    }
-   val form:@Composable ()->Unit={
-   Column(Modifier.fillMaxWidth(),verticalArrangement=Arrangement.spacedBy(10.dp)){
-    AppText("使用手机扫描二维码\n或在浏览器访问地址",fontSize=InteractionStyle.body,color=NextTvStyle.Text)
-    AppText(address.ifBlank{"手机与设备连接同一网络"},fontSize=InteractionStyle.caption,color=NextTvStyle.Muted)
-    androidx.compose.material3.OutlinedTextField(draft,{draft=it;error=""},Modifier.fillMaxWidth().heightIn(min=72.dp).focusRequester(input).onFocusChanged{if(!it.isFocused)editing=false}.focusProperties{up=FocusRequester.Cancel;down=confirmFocus;next=confirmFocus;previous=confirmFocus}.onPreviewKeyEvent{e->if(!editing&&TvInput.action(e.nativeKeyEvent.keyCode)==InputAction.DOWN&&e.nativeKeyEvent.action==android.view.KeyEvent.ACTION_DOWN){confirmFocus.requestFocus();true}else if(TvInput.confirm(e.nativeKeyEvent.keyCode,includeSpace=!editing)&&e.nativeKeyEvent.action==android.view.KeyEvent.ACTION_DOWN){editing=true;true}else false}.pointerInput(Unit){awaitEachGesture{awaitFirstDown(requireUnconsumed=false);editing=true;waitForUpOrCancellation()}},singleLine=true,readOnly=!editing,keyboardOptions=androidx.compose.foundation.text.KeyboardOptions(showKeyboardOnFocus=false),shape=androidx.compose.foundation.shape.RoundedCornerShape(InteractionStyle.radius),colors=androidx.compose.material3.OutlinedTextFieldDefaults.colors(focusedBorderColor=NextTvStyle.Muted,focusedLabelColor=NextTvStyle.Text,cursorColor=NextTvStyle.Text),label={androidx.compose.material3.Text(fieldLabel)})
+   // The field keeps the same Row slot whether editing or not, so the IME relayout
+   // never remounts its focus node or drops the floating label.
+   Row(Modifier.fillMaxWidth(),horizontalArrangement=Arrangement.spacedBy(10.dp),verticalAlignment=Alignment.CenterVertically){
+    Box(Modifier.weight(1f)){field(Modifier.fillMaxWidth())}
+    confirmButton()
+   }
+   if(!editing){
     if(epg)AppText("留空保存可恢复使用订阅自带节目单",fontSize=InteractionStyle.caption,color=NextTvStyle.Muted)
     if(!epg)AppText("名称,订阅地址（中英文逗号均可，名称可省略）",fontSize=InteractionStyle.caption,color=NextTvStyle.Muted)
     AppText(error.ifBlank{status.ifBlank{"手机发送后，请在此确认$action"}},fontSize=InteractionStyle.caption,color=if(error.isBlank())NextTvStyle.Muted else NextTvStyle.Error)
-   }
-   }
-   if(stacked){Row(Modifier.fillMaxWidth(),horizontalArrangement=Arrangement.Center){qr()};Spacer(Modifier.height(12.dp));form()}
-   else Row(Modifier.fillMaxWidth(),horizontalArrangement=Arrangement.spacedBy(20.dp),verticalAlignment=Alignment.CenterVertically){qr();Box(Modifier.weight(1f)){form()}}
-  }
-  Row(Modifier.fillMaxWidth().padding(horizontal=12.dp),horizontalArrangement=Arrangement.End){
-   TvButton(confirmLabel,Modifier.focusRequester(confirmFocus).focusProperties{up=input;previous=input;next=input;down=FocusRequester.Cancel;left=FocusRequester.Cancel;right=FocusRequester.Cancel},onClick={val valid=runCatching{normalizeAddressInput(draft,kind)}.getOrNull();if(valid==null)error="请输入完整的 http:// 或 https:// 地址"else onConfirm(valid)})
+   }else if(error.isNotBlank())AppText(error,fontSize=InteractionStyle.caption,color=NextTvStyle.Error,maxLines=2)
   }
  }
 }

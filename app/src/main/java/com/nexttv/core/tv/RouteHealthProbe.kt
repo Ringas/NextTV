@@ -47,7 +47,7 @@ import kotlinx.coroutines.withContext
  */
 internal object RouteHealthProbe {
     private const val TAG = "NextTVProbe"
-    private const val STARTUP_DELAY_MS = 1_000L
+    private const val STARTUP_DELAY_MS = 3_000L
     private const val TRANSIENT_RETRY_MS = 10_000L
     private const val HIDDEN_RETRY_MS = 8_000L
     private const val HIDDEN_PASS_GAP_MS = 3_000L

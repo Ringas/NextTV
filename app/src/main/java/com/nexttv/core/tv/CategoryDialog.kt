@@ -4,7 +4,9 @@ package com.nexttv.core.tv
 
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.*
-import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyListState
+import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -29,12 +31,22 @@ internal fun CategoryDialog(
 ) {
     val selected = choices.indexOfFirst { it.id == selectedId }.takeIf { it >= 0 } ?: 0
     val requests = remember(choices) { choices.associate { it.id to FocusRequester() } }
+    // Start the list already at the remembered group: no first-frame jump from the
+    // top of the sheet to a bottom selection when the dialog is reopened.
+    val listState: LazyListState = remember(choices, selectedId) {
+        LazyListState((selected - 1).coerceAtLeast(0))
+    }
+    // While the dialog window is picking its initial focus, only the remembered row is
+    // focusable. Otherwise Android focuses the first row, the list snaps to the top and
+    // the later requestFocus drags it back down — the visible up/down shake.
+    var focusReady by remember(choices, selectedId) { mutableStateOf(false) }
     val view = LocalView.current
     val inWindowModal = LocalInWindowModal.current
-    LaunchedEffect(choices) {
+    LaunchedEffect(choices, selectedId) {
         awaitModalFocusWindow(view, inWindowModal)
         withFrameNanos {}
         requests[choices.getOrNull(selected)?.id]?.requestFocus()
+        focusReady = true
     }
     TvDialog(
         "频道分类", onDismiss, width = 410.dp,
@@ -49,18 +61,18 @@ internal fun CategoryDialog(
                 color = NextTvStyle.Muted,
             )
         }
-        Column(
-            Modifier.fillMaxWidth().heightIn(max = 320.dp)
-                .appVerticalScroll(rememberScrollState())
+        LazyColumn(
+            Modifier.fillMaxWidth().heightIn(max = 320.dp),
+            state = listState,
         ) {
-            choices.forEachIndexed { index, choice ->
+            itemsIndexed(choices, key = { _, choice -> choice.id }) { index, choice ->
                 val request = requests.getValue(choice.id)
                 TvSurface(
                     Modifier.fillMaxWidth()
                         .focusRequester(request)
                         .focusEdges(up = index == 0, down = index == choices.lastIndex)
                         .focusProperties {
-                            canFocus = true
+                            canFocus = focusReady || choice.id == selectedId
                             left = FocusRequester.Cancel
                             right = FocusRequester.Cancel
                             if (index == 0) up = FocusRequester.Cancel

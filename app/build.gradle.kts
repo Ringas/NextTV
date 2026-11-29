@@ -54,6 +54,12 @@ tasks.matching { it.name == "preReleaseBuild" }.configureEach {
     mustRunAfter(verifyReleaseVersion)
 }
 android {
+ packaging {
+  resources {
+   excludes += setOf("assets/LICENSE.txt", "assets/licenses/**", "META-INF/LICENSE*", "META-INF/androidx/**/LICENSE.txt", "META-INF/androidx.*.version", "META-INF/version-control-info.textproto")
+  }
+ }
+
  signingConfigs {
   create("Next TV") {
    if(nextTvSigningFile.exists()) {
@@ -102,10 +108,8 @@ dependencies {
  implementation("androidx.lifecycle:lifecycle-runtime-compose:2.9.4")
  implementation("androidx.compose.ui:ui")
  implementation("androidx.compose.foundation:foundation")
- implementation("androidx.compose.material3:material3")
  implementation("androidx.media3:media3-exoplayer:1.9.4")
  implementation("androidx.media3:media3-exoplayer-hls:1.9.4")
- implementation("androidx.media3:media3-ui:1.9.4")
  implementation("org.jetbrains.kotlinx:kotlinx-coroutines-android:1.10.2")
  implementation("androidx.profileinstaller:profileinstaller:1.4.1")
 }

@@ -134,7 +134,13 @@ import com.nexttv.observeGridDraws
   result.storageWarning.takeIf{it.isNotBlank()}?.let{status="订阅更新：$it"}
   onChannelsUpdated?.invoke();if(app.prefs.autoUpdateEpg) {app.epg.refresh();revision++}
  }}
- LaunchedEffect(cacheReady){if(!cacheReady)return@LaunchedEffect;app.prefs.selectedGroup="";launch{withContext(Dispatchers.IO){app.epg.loadCache()};revision++;if(app.prefs.autoUpdateOnStart)refresh()else if(app.prefs.autoUpdateEpg){app.epg.refresh();revision++}}}
+ LaunchedEffect(cacheReady){if(!cacheReady)return@LaunchedEffect;app.prefs.selectedGroup="";launch{
+  // Keep the first home frame cheap: programme cache parsing and the startup
+  // network refresh used to compete with the channel grid and first focus pass.
+  delay(1_200)
+  withContext(Dispatchers.IO){app.epg.loadCache()};revision++
+  if(app.prefs.autoUpdateOnStart){delay(1_800);refresh()}else if(app.prefs.autoUpdateEpg){delay(1_800);app.epg.refresh();revision++}
+ }}
  LaunchedEffect(playing){if(playing==null){
   val serial=gridInput.serial
   if(restoreId.isNotBlank()){
@@ -368,7 +374,7 @@ import com.nexttv.observeGridDraws
  if(playing==null&&!sources&&dialog.isBlank()&&menuChannel==null&&tab in 0..1&&digit!=null){if(key.down&&!key.repeated)channelDigits=appendChannelDigit(channelDigits,digit,digitCapacity);return@onPreviewKeyEvent true}
  if(key.down&&key.action==InputAction.LEFT&&playing==null&&restoringHome){runCatching{nav[0].requestFocus()};true}else if(key.down&&key.action==InputAction.DOWN&&navFocused&&playing==null&&!sources&&dialog.isBlank()){enterContent();true}else false}.onGloballyPositioned{firstFrameReady=true}.focusRequester(returnAnchor).focusProperties{canFocus=returningToTop}.focusable().background(NextTvStyle.Home)){
 
-  if(playing!=null){PlayerScreen(playing!!,onLaunchReady=onLaunchReady,onHome={resetCategory();playing=null;tab=0;restoringHome=true;revision++},onClose={current->if(app.prefs.startLive){onExit();return@PlayerScreen};if(tab==1)favoriteRestore.value=if(app.prefs.isFavorite(current))current.id else app.channels.displayChannels.filter{app.prefs.isFavorite(it)}.minByOrNull{kotlin.math.abs(it.number-current.number)}?.id.orEmpty() else channelRestore.value=current.id;resetCategory();restoringHome=true;playing=null;revision++});return@Box}
+  if(playing!=null){PlayerScreen(playing!!,onLaunchReady=onLaunchReady,onHome={resetCategory();channelRestore.value="";channelGrid.requestScrollToItem(0);playing=null;tab=0;restoringHome=true;revision++},onClose={current->if(app.prefs.startLive){onExit();return@PlayerScreen};val restored=if(tab==1)favoriteRestore.value.ifEmpty{app.prefs.isFavorite(current).let{if(it)current.id else app.channels.displayChannels.filter{app.prefs.isFavorite(it)}.minByOrNull{kotlin.math.abs(it.number-current.number)}?.id.orEmpty()}} else current.id;val targetGrid=if(tab==1)favoriteGrid else channelGrid;val restoreList=app.channels.channelsIn(null,tab==1,"");val restoreIndex=restoreList.indexOfFirst{it.id==restored};if(restoreIndex>=0)targetGrid.requestScrollToItem(restoreIndex);if(tab==1)favoriteRestore.value=restored else channelRestore.value=current.id;resetCategory();restoringHome=true;playing=null;revision++});return@Box}
   if(channelDigits.isNotBlank())AppText(channelDigits,Modifier.align(Alignment.TopEnd).padding(20.dp),fontSize=InteractionStyle.display,color=NextTvStyle.Text)
   val currentViewport=tvViewportScale(androidx.compose.ui.platform.LocalConfiguration.current.screenHeightDp)
   val homeTopPadding=safeInsets.vertical+58f
@@ -408,9 +414,9 @@ import com.nexttv.observeGridDraws
       }
       if(cacheReady&&all.isEmpty())item(span={GridItemSpan(columns)}){
        HomeEmptyState(
-        message=app.channels.sourceConfigError ?: homeEmptyMessage(tab,app.prefs.favorites.isEmpty(),noSources,addingSubscription,app.updatingAll,
+        message=app.channels.sourceConfigError ?: homeEmptyMessage(tab,if(tab==1)true else app.prefs.favorites.isEmpty(),noSources,addingSubscription,app.updatingAll,
          app.channels.sources.any{it.enabled},app.channels.hasLoadedChannels),
-        hint=homeEmptyHint(tab,noSources,app.prefs.favorites.isEmpty()),
+        hint=homeEmptyHint(tab,noSources,if(tab==1)true else app.prefs.favorites.isEmpty()),
         actionLabel=homeEmptyActionLabel(noSources,app.channels.sources.any{it.enabled},app.channels.hasLoadedChannels,tab),
         emptyAction=emptyAction,
         navUp=if(noSources)nav[tab]else first,

@@ -9,21 +9,44 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class ChannelSwitchPolicyTest {
+    private val all = (0 until 7).map { "c$it" }
+
     @Test fun downStaysDownAndNeverWrapsAtTheEnd() {
-        assertEquals(listOf(4, 5, 6), ChannelSwitchPolicy.directionalIndices(7, 3, 1))
-        assertTrue(ChannelSwitchPolicy.directionalIndices(7, 6, 1).isEmpty())
-        assertTrue(ChannelSwitchPolicy.directionalIndices(7, 0, -1, 3).isEmpty())
+        assertEquals(listOf("c4", "c5", "c6"), ChannelSwitchPolicy.directionalIds(all, all, "c3", 1))
+        assertTrue(ChannelSwitchPolicy.directionalIds(all, all, "c6", 1).isEmpty())
+        assertTrue(ChannelSwitchPolicy.directionalIds(all, all, "c0", -1).isEmpty())
     }
 
     @Test fun upStaysUpAndNeverWrapsAtTheStart() {
-        assertEquals(listOf(2, 1, 0), ChannelSwitchPolicy.directionalIndices(7, 3, -1))
-        assertEquals(listOf(0), ChannelSwitchPolicy.directionalIndices(7, 1, -1))
-        assertTrue(ChannelSwitchPolicy.directionalIndices(7, 0, -1).isEmpty())
+        assertEquals(listOf("c2", "c1", "c0"), ChannelSwitchPolicy.directionalIds(all, all, "c3", -1))
+        assertEquals(listOf("c0"), ChannelSwitchPolicy.directionalIds(all, all, "c1", -1))
+        assertTrue(ChannelSwitchPolicy.directionalIds(all, all, "c0", -1).isEmpty())
     }
 
-    @Test fun candidateLimitPreventsWalkingTheWholeLineup() {
-        assertEquals(3, ChannelSwitchPolicy.directionalIndices(90, 0, 1).size)
-        assertEquals(1, ChannelSwitchPolicy.directionalIndices(90, 88, 1).size)
+    @Test fun hiddenChannelAtTheHeadStillFindsTheFirstVisibleChannel() {
+        val visible = listOf("c1", "c2", "c3", "c4", "c5", "c6")
+        assertEquals(listOf("c1", "c2", "c3", "c4", "c5", "c6"),
+            ChannelSwitchPolicy.directionalIds(all, visible, "c0", 1))
+        assertTrue(ChannelSwitchPolicy.directionalIds(all, visible, "c0", -1).isEmpty())
+    }
+
+    @Test fun hiddenChannelInTheMiddleStartsAtItsTrueNeighbour() {
+        val visible = listOf("c0", "c2", "c3", "c4", "c5", "c6")
+        assertEquals(listOf("c2", "c3", "c4", "c5", "c6"),
+            ChannelSwitchPolicy.directionalIds(all, visible, "c1", 1))
+        assertEquals(listOf("c0"), ChannelSwitchPolicy.directionalIds(all, visible, "c1", -1))
+    }
+
+    @Test fun hiddenChannelAtTheTailHasNoForwardCandidate() {
+        val visible = listOf("c0", "c1", "c2", "c3", "c4", "c5")
+        assertTrue(ChannelSwitchPolicy.directionalIds(all, visible, "c6", 1).isEmpty())
+        assertEquals(listOf("c5", "c4", "c3", "c2", "c1", "c0"),
+            ChannelSwitchPolicy.directionalIds(all, visible, "c6", -1))
+    }
+
+    @Test fun fullLineupScanIsNotTruncatedToThree() {
+        assertEquals(89, ChannelSwitchPolicy.directionalIds(
+            (0 until 90).map { "c$it" }, (0 until 90).map { "c$it" }, "c0", 1).size)
     }
 
     @Test fun hardFailureCanWalkSmallLineupAndStaysBoundedOnLargeOne() {

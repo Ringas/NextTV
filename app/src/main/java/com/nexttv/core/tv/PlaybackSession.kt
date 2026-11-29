@@ -235,8 +235,8 @@ class PlaybackSession(private val context:Context,initial:Channel,private val sc
   override fun onTracksChanged(tracks:Tracks){if(valid()){
    if(foreground&&!recovering&&!offline()){
     val video=unsupportedTrackFormat(tracks,C.TRACK_TYPE_VIDEO)
-    if(video!=null){videoFailedRoutes+=routeIndex;if(!((if(replay!=null)replayRoutes()else current.playbackRoutes.indices.toList()).all{it in videoFailedRoutes}&&trySoftwareVideo(video))){failWithReason("UNSUPPORTED_VIDEO "+video.sampleMimeType,"当前设备暂无可用视频解码器",serial)};return}
-    unsupportedAudioFormat(tracks)?.let{format->if(!tryAudioDecoder(format,false)){failWithReason("UNSUPPORTED_AUDIO "+format.sampleMimeType,"当前设备暂无可用音轨解码器",serial)}}
+    if(video!=null){videoFailedRoutes+=routeIndex;if(!((if(replay!=null)replayRoutes()else current.playbackRoutes.indices.toList()).all{it in videoFailedRoutes}&&trySoftwareVideo(video))){failWithReason("UNSUPPORTED_VIDEO "+video.sampleMimeType,"当前设备暂无可用视频解码器",serial,true)};return}
+    unsupportedAudioFormat(tracks)?.let{format->if(!tryAudioDecoder(format,false)){failWithReason("UNSUPPORTED_AUDIO "+format.sampleMimeType,"当前设备暂无可用音轨解码器",serial,true)}}
    }
    if(foreground&&!recovering&&!rendered)watch(serial)
   }}
@@ -446,15 +446,14 @@ class PlaybackSession(private val context:Context,initial:Channel,private val sc
     searchPaused=AutoRecoveryPolicy.searchPaused(autoChannelHops,ordered.size)
     null
    } else {
-    val at=ordered.indexOfFirst{it.id==channel.id}
-    val nearby=ChannelSwitchPolicy.directionalIndices(ordered.size,at,direction).map(ordered::get)
+    val nearby=fallbackCandidates(channel,ordered)
     val healthy=nearby.filter{it.id!=channel.id && it.id !in exhausted &&
       (!hide || RouteHealth.isChannelAvailable(it))}
     // A warm-up failure is only a hint. It must never suppress the last
     // visibly healthy neighbour, otherwise a stale preload result turns a
     // recoverable 404 into "no channels available" without any HTTP attempt.
     val next=healthy.firstOrNull{!preloader.confirmedUnavailable(it)}?:healthy.firstOrNull()
-    android.util.Log.i("NextTVSwitch","hop at=$at dir=$direction size=${ordered.size} healthy=${healthy.map{it.name}} warmBlocked=${healthy.filter{preloader.confirmedUnavailable(it)}.map{it.name}} chosen=${next?.name}")
+    android.util.Log.w("NextTVSwitch","dir=$direction size=${ordered.size} cur=${channel.name}#${channel.number} all=${app.channels.channels.size} hidden=${app.channels.hiddenGroupChannels.size} exhausted=${exhausted.size} soft=$softChannelHops auto=$autoChannelHops definitive=$definitive candidates=${nearby.size} healthy=${healthy.size} warmBlocked=${healthy.count(preloader::confirmedUnavailable)} chosen=${next?.name}")
     next
    }
   }else null
@@ -469,14 +468,27 @@ class PlaybackSession(private val context:Context,initial:Channel,private val sc
   }
  }
  fun seekReplay(position:Long){if(replay==null)return;val duration=player.duration.takeIf{it>0}?:((replay!!.stop-replay!!.start).coerceAtLeast(1));player.seekTo(position.coerceIn(0,(duration-1000).coerceAtLeast(0)));resumePosition=player.currentPosition}
+ private fun fallbackCandidates(channel:Channel,ordered:List<Channel>):List<Channel>{
+  if(ordered.isEmpty())return emptyList()
+  val all=app.channels.channels
+  if(all.any{it.id==channel.id}){
+   val ids=ChannelSwitchPolicy.directionalIds(all.map{it.id},ordered.map{it.id},channel.id,direction)
+   return ids.mapNotNull{id->ordered.firstOrNull{it.id==id}}
+  }
+  // Last-resort for a channel removed by a source refresh: walk the visible list
+  // by its original channel number, still honouring the current direction.
+  return if(direction>0){
+   ordered.filter{it.id!=channel.id && it.number>channel.number}
+  }else{
+   ordered.filter{it.id!=channel.id && it.number<channel.number}.asReversed()
+  }
+ }
  fun zap(delta:Int) {
   val channels=app.channels.displayChannels
   if(channels.isEmpty()||delta==0)return
   direction=if(delta<0)-1 else 1
-  val index=channels.indexOfFirst{it.id==current.id}
-  val candidates=PreloadPolicy.indices(channels.size,index,direction,PreloadPolicy.MAX_CHANNELS).map(channels::get)
-  val target=candidates.firstOrNull{!preloader.confirmedUnavailable(it)}?:candidates.firstOrNull()
-   ?:channels.getOrNull(index.coerceAtLeast(0))?:channels.first()
+  val candidates=fallbackCandidates(current,channels)
+  val target=candidates.firstOrNull{!preloader.confirmedUnavailable(it)}?:candidates.firstOrNull()?:return
   tuneChannel(target)
  }
  private suspend fun warm(){

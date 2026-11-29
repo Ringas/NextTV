@@ -141,8 +141,11 @@ private fun aspectSummary(mode:Int)=aspectName(mode)
  var selectedProgram by remember{mutableStateOf<com.nexttv.core.data.Program?>(null)}
  var consumeOkUp by remember{mutableStateOf(false)}
  var longOk by remember{mutableStateOf(false)}
+ // Single OK toggles pause immediately; a second OK inside the window reverses the
+ // toggle and opens the channel list, so double-click leaves playback as it was.
+ var okTapAt by remember{mutableLongStateOf(0L)}
  fun cancelPendingDigits(){digits="";digitGeneration++}
- fun showBars(focus:Boolean=false){cancelPendingDigits();side=false;bars=true;actionsVisible=focus;if(focus){consumeOkUp=false;longOk=false};deadline=System.currentTimeMillis()+if(focus)InteractionStyle.actionsMillis else InteractionStyle.infoMillis;if(focus)requestActions++}
+ fun showBars(focus:Boolean=false){cancelPendingDigits();side=false;bars=true;actionsVisible=focus;if(focus){consumeOkUp=false;longOk=false;okTapAt=0L};deadline=System.currentTimeMillis()+if(focus)InteractionStyle.actionsMillis else InteractionStyle.infoMillis;if(focus)requestActions++}
  fun hideBars(){bars=false;actionsVisible=false;actionFocused=false;runCatching{root.requestFocus()}}
  fun openSide(){cancelPendingDigits();browserController.move=null;browserController.pending=0;bars=false;actionsVisible=false;actionFocused=false;group=engine.current.groupName;sideGeneration++;side=true}
  fun perform(action:String){cancelPendingDigits();when(action){
@@ -234,12 +237,13 @@ private fun aspectSummary(mode:Int)=aspectName(mode)
   // A focused quick action owns CONFIRM; otherwise the root's "OK opens channel list"
   // fallback would swallow every action press.
   if(actionsVisible&&key.action==InputAction.CONFIRM)return@onPreviewKeyEvent false
-  if(key.up&&consumeOkUp&&key.action==InputAction.CONFIRM){consumeOkUp=false;if(!longOk)openSide();longOk=false;return@onPreviewKeyEvent true}
+  if(key.up&&consumeOkUp&&key.action==InputAction.CONFIRM){consumeOkUp=false;if(!longOk){if(engine.replay==null){openSide()}else{val now=android.os.SystemClock.uptimeMillis();if(now-okTapAt<=350L){okTapAt=0L;engine.player.togglePlaybackIntent();notice="";openSide()}else{okTapAt=now;notice=if(engine.player.togglePlaybackIntent())"继续播放"else"已暂停"}}};longOk=false;return@onPreviewKeyEvent true}
   if(!key.down){if(key.action==InputAction.LEFT||key.action==InputAction.RIGHT||key.action==InputAction.SEEK_FORWARD||key.action==InputAction.SEEK_BACKWARD)replayHold[0]=0;return@onPreviewKeyEvent false}
+  if(key.down&&key.action!=InputAction.CONFIRM)okTapAt=0L
   if(key.action==InputAction.BACK){back();return@onPreviewKeyEvent true}
   if(key.action==InputAction.MENU){showBars(true);return@onPreviewKeyEvent true}
   if(key.action==InputAction.INFO){if(!bars)showBars(false);return@onPreviewKeyEvent true}
-  if(consumeOkUp&&key.action==InputAction.CONFIRM){if(key.repeated&&!longOk){longOk=true;showBars(true)};return@onPreviewKeyEvent true}
+  if(consumeOkUp&&key.action==InputAction.CONFIRM){if(key.repeated&&!longOk){longOk=true;okTapAt=0L;showBars(true)};return@onPreviewKeyEvent true}
   if(side){
   val horizontal=key.horizontal
   val resumed=(horizontal!=null||key.vertical)&&InteractionStyle.keyboardAfterPointer&&browserController.resumeVisible?.invoke()==true
@@ -261,12 +265,12 @@ private fun aspectSummary(mode:Int)=aspectName(mode)
   }
  }.focusable()){
   PlaybackVideoFrame(engine.aspect,engine.videoAspect){
-   PlaybackVideoSurface(engine.player,engine.aspect,keepFrame,retained)
+   PlaybackVideoSurface(engine.player,engine.aspect,engine.videoAspect,retained)
    retained.bitmap?.takeIf{keepFrame}?.let{frame->androidx.compose.foundation.Image(frame.asImageBitmap(),null,Modifier.fillMaxSize().graphicsLayer{alpha=frameOpacity.value}.background(Color.Black),contentScale=playbackContentScale(engine.aspect))}
   }
   if(videoTransitionNeedsCover(keepFrame,retained.bitmap!=null,engine.surfaceHasFrame,engine.rendered))Box(Modifier.fillMaxSize().graphicsLayer{alpha=revealOpacity.value}.background(Color.Black))
   Box(Modifier.fillMaxSize().pointerInput(Unit){awaitPointerEventScope{var secondaryHeld=false;while(true){val event=awaitPointerEvent(PointerEventPass.Initial);if(event.type==PointerEventType.Press&&event.buttons.isSecondaryPressed){secondaryHeld=true;showBars(true)};if(secondaryHeld){event.changes.forEach{it.consume()};if(event.type==PointerEventType.Release)secondaryHeld=false};if(actionsVisible&&(event.type==PointerEventType.Press||event.type==PointerEventType.Scroll))deadline=System.currentTimeMillis()+InteractionStyle.actionsMillis}}}.pointerInput(side,bars){detectTapGestures(onLongPress={showBars(true)},onTap={if(side||actionsVisible)dismissOverlays()else openSide()})})
-  if(onLaunchReady==null&&engine.loading&&!(engine.quietRecovery&&(engine.surfaceHasFrame||retained.bitmap!=null))&&engine.error.isBlank())Column(Modifier.align(Alignment.Center).padding(horizontal=36.dp,vertical=24.dp),horizontalAlignment=Alignment.CenterHorizontally){if(app.prefs.reduceMotion)AppText("◌",fontSize=InteractionStyle.title,color=androidx.compose.ui.graphics.Color.White)else androidx.compose.material3.CircularProgressIndicator(Modifier.size(42.dp),color=NextTvStyle.Accent);AppText("正在连接…",shadow=androidx.compose.ui.graphics.Shadow(Color.Black,androidx.compose.ui.geometry.Offset(0f,1f),4f),fontSize=InteractionStyle.body,color=androidx.compose.ui.graphics.Color.White,modifier=Modifier.padding(top=12.dp))}
+  if(onLaunchReady==null&&engine.loading&&!(engine.quietRecovery&&(engine.surfaceHasFrame||retained.bitmap!=null))&&engine.error.isBlank())Column(Modifier.align(Alignment.Center).padding(horizontal=36.dp,vertical=24.dp),horizontalAlignment=Alignment.CenterHorizontally){if(app.prefs.reduceMotion)AppText("◌",fontSize=InteractionStyle.title,color=androidx.compose.ui.graphics.Color.White)else TvLoadingRing(Modifier.size(42.dp));AppText("正在连接…",shadow=androidx.compose.ui.graphics.Shadow(Color.Black,androidx.compose.ui.geometry.Offset(0f,1f),4f),fontSize=InteractionStyle.body,color=androidx.compose.ui.graphics.Color.White,modifier=Modifier.padding(top=12.dp))}
   if(engine.error.isNotBlank())AppText(engine.error,textAlign=androidx.compose.ui.text.style.TextAlign.Center,color=NextTvStyle.Error,fontSize=InteractionStyle.body,modifier=Modifier.align(Alignment.Center).padding(horizontal=32.dp).widthIn(max=620.dp).readingSurface(RoundedCornerShape(InteractionStyle.panelRadius)).padding(horizontal=28.dp,vertical=22.dp))
   if(bars&&dialog!="播放详情"){
   Box(Modifier.align(Alignment.BottomCenter).fillMaxWidth().height((LocalConfiguration.current.screenHeightDp*.42f).dp).playerScrim())
@@ -378,7 +382,7 @@ private fun aspectSummary(mode:Int)=aspectName(mode)
     Row(Modifier.fillMaxWidth()
      .onGloballyPositioned{activity.quickActionsPointerRegion=it.boundsInWindow()}
      .horizontalScroll(rememberScrollState(),flingBehavior=appFlingBehavior()).padding(vertical=4.dp),horizontalArrangement=Arrangement.spacedBy(7.dp)){
-     val actions=buildList{if(engine.replay!=null){add("播放暂停");add("返回直播")}else if(engine.visibleRouteCount>1)add("线路");add("音轨");add("画幅");add("收藏");add("解码");add("详情");add("主页")}
+     val actions=buildList{if(engine.replay!=null){add("返回直播")}else if(engine.visibleRouteCount>1)add("线路");add("音轨");add("画幅");add("收藏");add("解码");add("详情");add("主页")}
      val playing=engine.player.playWhenReady
      val favorite=app.prefs.isFavorite(c)
      actions.forEachIndexed{i,id->key(id){
