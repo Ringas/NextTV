@@ -154,7 +154,7 @@ private fun aspectSummary(mode:Int)=aspectName(mode)
    dialog="播放详情"
   }
   "音轨"->if(engine.audioChoices().isEmpty())notice="暂无可选音轨"else dialog="音轨选择"
-  "画面比例"->dialog="画面比例"
+  "画幅"->dialog="画幅"
   "主页"->(onHome?:onClose)(engine.current)
   "播放暂停"->{notice=if(engine.player.togglePlaybackIntent())"继续播放"else"已暂停"}
   "收藏"->{notice=if(app.prefs.toggleFavorite(engine.current))"已添加收藏"else"已取消收藏"}
@@ -297,14 +297,14 @@ private fun aspectSummary(mode:Int)=aspectName(mode)
   "解码选择"->ChoiceDialog("解码方式",listOf(ChoiceOption("auto","自动",engine.decoderAutomaticDescription))+engine.decoderChoices().map{ChoiceOption(it.id,it.label,it.detail,it.enabled)},engine.selectedDecoderId,onDismiss={dismissOverlays()},uniformRows=true){id->val changed=engine.selectDecoder(id);dismissOverlays();if(changed)showBars(false)}
   "线路选择"->RouteChoiceDialog(engine,onDismiss={dismissOverlays()}){id->val changed=engine.chooseRoute(id.toInt());dismissOverlays();if(changed){showBars(false);notice=engine.routeLabel}}
   "音轨选择"->{val tracks=engine.audioChoices();ChoiceDialog("音轨选择",listOf(ChoiceOption("auto","自动","自动选择可用音轨"))+tracks.map{ChoiceOption(it.id,it.label,it.detail,it.supported)},if(engine.automaticAudio)"auto"else tracks.firstOrNull{it.selected}?.id,onDismiss={dismissOverlays()},uniformRows=true){id->if(id=="auto")engine.selectAutomaticAudio()else tracks.firstOrNull{it.id==id}?.let{engine.selectAudio(it.group,it.index)};dismissOverlays()}}
-  "画面比例"->ChoiceDialog("画面比例",listOf(
+  "画幅"->ChoiceDialog("画幅",listOf(
    ChoiceOption("0","原始"),
    ChoiceOption("2","填充"),
    ChoiceOption("1","裁剪"),
    ChoiceOption("3","4:3"),
    ChoiceOption("4","16:9"),
    ChoiceOption("5","2.35:1")
-  ),engine.aspect.toString(),onDismiss={dismissOverlays()},width=400.dp,compactRows=true){id->
+  ),engine.aspect.toString(),onDismiss={dismissOverlays()},uniformRows=true,adaptiveRows=true){id->
    engine.chooseAspect(id.toInt());dismissOverlays();showBars(false);notice=aspectName(engine.aspect)
   }
  }
@@ -378,12 +378,12 @@ private fun aspectSummary(mode:Int)=aspectName(mode)
     Row(Modifier.fillMaxWidth()
      .onGloballyPositioned{activity.quickActionsPointerRegion=it.boundsInWindow()}
      .horizontalScroll(rememberScrollState(),flingBehavior=appFlingBehavior()).padding(vertical=4.dp),horizontalArrangement=Arrangement.spacedBy(7.dp)){
-     val actions=buildList{if(engine.replay!=null){add("播放暂停");add("返回直播")}else if(engine.visibleRouteCount>1)add("线路");add("音轨");add("画面比例");add("收藏");add("解码");add("详情");add("主页")}
+     val actions=buildList{if(engine.replay!=null){add("播放暂停");add("返回直播")}else if(engine.visibleRouteCount>1)add("线路");add("音轨");add("画幅");add("收藏");add("解码");add("详情");add("主页")}
      val playing=engine.player.playWhenReady
      val favorite=app.prefs.isFavorite(c)
      actions.forEachIndexed{i,id->key(id){
-      val label=when(id){"解码"->"解码方式";"线路"->engine.routeLabel;"播放暂停"->if(playing)"暂停"else"继续播放";"收藏"->if(favorite)"取消收藏"else"添加收藏";"画面比例"->"画面比例";"返回直播"->"返回直播";else->id}
-      val description=when(id){"解码"->"解码方式";"线路"->"当前 ${engine.routeLabel}，共 ${engine.visibleRouteCount} 条";"播放暂停"->if(playing)"暂停播放"else"继续播放";"收藏"->if(favorite)"取消收藏"else"添加收藏";"画面比例"->"当前${aspectSummary(engine.aspect)}，点按设置";"返回直播"->"返回直播";else->id}
+      val label=when(id){"解码"->"解码方式";"线路"->engine.routeLabel;"播放暂停"->if(playing)"暂停"else"继续播放";"收藏"->if(favorite)"取消收藏"else"添加收藏";"画幅"->"画幅";"返回直播"->"返回直播";else->id}
+      val description=when(id){"解码"->"解码方式";"线路"->"当前 ${engine.routeLabel}，共 ${engine.visibleRouteCount} 条";"播放暂停"->if(playing)"暂停播放"else"继续播放";"收藏"->if(favorite)"取消收藏"else"添加收藏";"画幅"->"当前${aspectSummary(engine.aspect)}，点按设置";"返回直播"->"返回直播";else->id}
       val buttonRequest=if(i==0)action else remember(id){FocusRequester()}
       QuickActionButton(label,description,Modifier.focusRequester(buttonRequest).focusEdges(up=engine.replay==null,down=true,left=i==0,right=i==actions.lastIndex).focusProperties{up=if(engine.replay!=null)replaySeek else FocusRequester.Cancel;down=FocusRequester.Cancel;if(i==0)left=FocusRequester.Cancel;if(i==actions.lastIndex)right=FocusRequester.Cancel},onFocus={replayActionReturn[0]=buttonRequest},onClick={onAction(id)})
      }}
