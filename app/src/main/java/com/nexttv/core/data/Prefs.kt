@@ -46,6 +46,7 @@ class Prefs(context: Context) {
         set(value){previewsState=value;sp.edit { putBoolean("channel_previews",value) }}
     init {
         sp.registerOnSharedPreferenceChangeListener(motionListener)
+        migrateAspectModel()
         syncSplashNightMode(lightGlassState)
     }
 
@@ -95,20 +96,35 @@ class Prefs(context: Context) {
     /** 0 hidden, 1 always, 2 hourly, 3 half-hourly. Default is hidden per TV viewing preference. */
     var playerClockMode by intSetting("player_clock_mode", 0)
 
-    /** 0 original/fit, 1 crop/zoom, 2 stretch, 3 auto. Routes never adjusted start smart. */
+    /**
+     * 0 original, 1 crop, 2 fill, 3 4:3, 4 16:9, 5 2.35:1.
+     * Values 0..2 keep the old persisted meaning; old "smart" (3) is migrated
+     * to original once by [migrateAspectModel].
+     */
     var playerAspect:Int
-        get() = sp.getInt("player_aspect", 3).coerceIn(0, 3)
-        set(value) = sp.edit { putInt("player_aspect", value.coerceIn(0, 3)) }
+        get() = sp.getInt("player_aspect", 0).coerceIn(0, 5)
+        set(value) = sp.edit { putInt("player_aspect", value.coerceIn(0, 5)) }
 
-    /** Per-route aspect, keyed by a salted route hash; changing one line never affects another.
-     *  0 original/fit, 1 crop/zoom, 2 stretch, 3 auto (fit/zoom only, never stretch).
-     *  Routes without a saved value start smart; explicit saved choices are untouched. */
+    /** Per-route aspect, keyed by a salted route hash; changing one line never affects another. */
     fun routeAspect(key:String):Int =
-        sp.getInt(routeAspectKey(key), 3).coerceIn(0,3)
+        sp.getInt(routeAspectKey(key), 0).coerceIn(0,5)
     fun setRouteAspect(key:String, value:Int){
-        sp.edit { putInt(routeAspectKey(key), value.coerceIn(0,3)) }
+        sp.edit { putInt(routeAspectKey(key), value.coerceIn(0,5)) }
     }
     private fun routeAspectKey(key:String)="route_aspect_$key"
+
+    /**
+     * Old model: 3 was 智能, which resolved to FIT or ZOOM. New model: 3 is 4:3.
+     * Migrate once so an existing "smart" route never silently becomes a fixed
+     * 4:3 frame. Explicit 0/1/2 choices keep their old original/crop/fill meaning.
+     */
+    private fun migrateAspectModel(){
+        if(sp.getBoolean("aspect_model_v2", false))return
+        val editor=sp.edit()
+        sp.all.forEach{(key,value)->if(key.startsWith("route_aspect_")&&value is Int&&value==3)editor.putInt(key,0)}
+        if(sp.getInt("player_aspect",-1)==3)editor.putInt("player_aspect",0)
+        editor.putBoolean("aspect_model_v2",true).apply()
+    }
 
     /** 上次选中的分组（空串表示"全部"） */
     var selectedGroup by textSetting("selected_group", "")
