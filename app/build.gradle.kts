@@ -67,7 +67,7 @@ android {
  }
  namespace = "com.nexttv"
  compileSdk = 35
- defaultConfig { testInstrumentationRunner = providers.gradleProperty("perfRunner").orNull ?: "com.nexttv.AuditFixInstrumentation"; applicationId = "com.nexttv"; minSdk = 23; targetSdk = 35; versionCode = nextTvVersionCode; versionName = nextTvVersionName }
+ defaultConfig { testInstrumentationRunner = providers.gradleProperty("perfRunner").orNull ?: "com.nexttv.AuditFixInstrumentation"; applicationId = "com.nexttv"; minSdk = 23; targetSdk = 35; versionCode = nextTvVersionCode; versionName = nextTvVersionName; ndk { abiFilters += listOf("armeabi-v7a", "arm64-v8a") }; resourceConfigurations += listOf("zh") }
  compileOptions { isCoreLibraryDesugaringEnabled = true; sourceCompatibility = JavaVersion.VERSION_17; targetCompatibility = JavaVersion.VERSION_17 }
  kotlinOptions { jvmTarget = "17" }
  buildFeatures { compose = true; buildConfig = true }
@@ -105,7 +105,6 @@ dependencies {
  implementation("androidx.compose.material3:material3")
  implementation("androidx.media3:media3-exoplayer:1.9.4")
  implementation("androidx.media3:media3-exoplayer-hls:1.9.4")
- implementation("androidx.media3:media3-ui-compose:1.9.4")
  implementation("androidx.media3:media3-ui:1.9.4")
  implementation("org.jetbrains.kotlinx:kotlinx-coroutines-android:1.10.2")
  implementation("androidx.profileinstaller:profileinstaller:1.4.1")

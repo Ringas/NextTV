@@ -166,9 +166,16 @@ class PlaybackSession(private val context:Context,initial:Channel,private val sc
   val historyRoute=if(decoderContext.isBlank())null else routeKey(current,routeIndex)
   val selector=androidx.media3.exoplayer.trackselection.DefaultTrackSelector(context)
   val softwareMime=decoderPreferences.videoSoftwareMime
-  if(softwareMime!=null)selector.setParameters(selector.buildUponParameters()
-   .setMaxVideoSize(1920,1080).setMaxVideoFrameRate(if(softwareMime in setOf("video/hevc","video/av01","video/x-vnd.on2.vp9"))30 else 60)
-   .setExceedVideoConstraintsIfNecessary(false))
+  // This TV renders 1080p. On multi-rendition HLS, choosing a 4K/high-bitrate
+  // variant only adds decoder and network work with no visible gain. Keep
+  // "exceed if necessary" so a single-rendition 4K source still plays.
+  val parameters=selector.buildUponParameters()
+   .setMaxVideoSize(1920,1080).setMaxVideoFrameRate(60).setMaxVideoBitrate(12_000_000)
+   .setExceedVideoConstraintsIfNecessary(true)
+  if(softwareMime!=null)parameters
+   .setMaxVideoFrameRate(30).setMaxVideoBitrate(5_000_000)
+   .setExceedVideoConstraintsIfNecessary(false)
+  selector.setParameters(parameters)
   return ExoPlayer.Builder(context,DecoderCompatibility.renderers(context,decoderPreferences.copy(discouragedVideoNames=historyRoute?.let{decoderHistory.discouraged(it)}?:emptySet())){mime->historyRoute?.let{decoderHistory.preferred(it,mime)}}).setTrackSelector(selector)
    .setAudioAttributes(AudioAttributes.Builder().setUsage(C.USAGE_MEDIA).setContentType(C.AUDIO_CONTENT_TYPE_MOVIE).build(),true)
    .setHandleAudioBecomingNoisy(true).setPlaybackLooper(preloadPool.looper).setLoadControl(preloadPool.loadControl).build()
