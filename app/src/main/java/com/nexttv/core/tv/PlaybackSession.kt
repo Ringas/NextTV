@@ -54,13 +54,25 @@ class PlaybackSession(private val context:Context,initial:Channel,private val sc
  var ready by mutableStateOf(false);private set
  var rendered by mutableStateOf(false);private set
  var tuneSerial by mutableIntStateOf(0);private set
- var aspect by mutableIntStateOf(initialAspect.coerceIn(0,2));private set
- /** Cycles the current line's resize policy and remembers it per route, not per channel. */
- fun cycleAspect():Int{
-  val next=(aspect+1)%3
-  aspect=next
-  app.prefs.setRouteAspect(aspectKey(current,routeIndex),next)
-  return next
+ var aspect by mutableIntStateOf(initialAspect.coerceIn(0,3));private set
+ /** Source display aspect from Media3; 0 until the first video size is known. */
+ var videoAspect by mutableFloatStateOf(0f);private set
+ private val screenAspect get()=run{
+  val m=context.resources.displayMetrics
+  if(m.heightPixels>0)m.widthPixels.toFloat()/m.heightPixels else 0f
+ }
+ /** What auto would pick for the current source, independent of the selected manual mode. */
+ val autoAspect get()=resolveAspectMode(ASPECT_MODE_AUTO,videoAspect,screenAspect)
+ /** The resize policy that actually reaches PlayerView (auto -> FIT or ZOOM). */
+ val resolvedAspect get()=resolveAspectMode(aspect,videoAspect,screenAspect)
+ /** Remembers the chosen policy per line so other channels/routes keep their own. */
+ fun chooseAspect(mode:Int){
+  val value=mode.coerceIn(0,3)
+  aspect=value
+  app.prefs.setRouteAspect(aspectKey(current,routeIndex),value)
+ }
+ private fun recordVideoAspect(width:Int,height:Int,ratio:Float){
+  if(width>0&&height>0)videoAspect=width*ratio.coerceAtLeast(0f)/height
  }
  var replay by mutableStateOf<Program?>(null);private set
  private val transferWindow=TransferRateWindow()
@@ -215,7 +227,8 @@ class PlaybackSession(private val context:Context,initial:Channel,private val sc
    if(ready&&rendered){stableJob?.cancel();stableJob=scope.launch{delay(30000);if(valid()&&target.isPlaying){exhausted.clear();recoveryBudget.reset();videoFailedRoutes.clear();resetAutoHopWindow();recovery.reset(routeIndex);replayRecovery.reset(replayRoutes().indexOf(routeIndex))}};if(foreground&&replay==null&&warmJob?.isActive!=true)warmJob=scope.launch{delay(500);warm()}}
    if(state==Player.STATE_ENDED){if(replay!=null)returnLive()else failWithReason("LIVE_STREAM_ENDED","直播流已结束",serial)}
   }
-  override fun onRenderedFirstFrame(){if(!valid())return;rendered=true;surfaceHasFrame=true;quietRecovery=false;currentRoute?.let(RouteHealth::markPlaybackSuccess);recoveryBudget.pause();lastVideoFormat=target.videoFormat;target.videoFormat?.let{decoderHistory.success(routeKey(current,routeIndex),it.sampleMimeType.orEmpty(),decoderName)};lastGoodRoutes[current.id]=routeKey(current,routeIndex);preloadPool.releaseBorrowed();firstFrameMs=android.os.SystemClock.elapsedRealtime()-tuneStarted;timeoutJob?.cancel();loadingJob?.cancel();loading=false;stableJob?.cancel();stableJob=scope.launch{delay(30000);if(valid()&&target.isPlaying){exhausted.clear();recoveryBudget.reset();videoFailedRoutes.clear();resetAutoHopWindow();recovery.reset(routeIndex);replayRecovery.reset(replayRoutes().indexOf(routeIndex))}};warmJob?.cancel();warmJob=scope.launch{delay(500);warm()}}
+  override fun onRenderedFirstFrame(){if(!valid())return;rendered=true;surfaceHasFrame=true;recordVideoAspect(target.videoSize.width,target.videoSize.height,target.videoSize.pixelWidthHeightRatio);quietRecovery=false;currentRoute?.let(RouteHealth::markPlaybackSuccess);recoveryBudget.pause();lastVideoFormat=target.videoFormat;target.videoFormat?.let{decoderHistory.success(routeKey(current,routeIndex),it.sampleMimeType.orEmpty(),decoderName)};lastGoodRoutes[current.id]=routeKey(current,routeIndex);preloadPool.releaseBorrowed();firstFrameMs=android.os.SystemClock.elapsedRealtime()-tuneStarted;timeoutJob?.cancel();loadingJob?.cancel();loading=false;stableJob?.cancel();stableJob=scope.launch{delay(30000);if(valid()&&target.isPlaying){exhausted.clear();recoveryBudget.reset();videoFailedRoutes.clear();resetAutoHopWindow();recovery.reset(routeIndex);replayRecovery.reset(replayRoutes().indexOf(routeIndex))}};warmJob?.cancel();warmJob=scope.launch{delay(500);warm()}}
+  override fun onVideoSizeChanged(videoSize:VideoSize){if(valid())recordVideoAspect(videoSize.width,videoSize.height,videoSize.pixelWidthHeightRatio)}
   override fun onPlayWhenReadyChanged(playWhenReady:Boolean,reason:Int){if(!valid())return
    if(!playWhenReady){timeoutJob?.cancel();recoveryBudget.pause()}
    else if(foreground&&(!ready||!rendered)){recoveryBudget.enter(current.id);watch(serial)}
@@ -344,7 +357,8 @@ class PlaybackSession(private val context:Context,initial:Channel,private val sc
   if(closed)return
   retuneJob?.cancel();requestedAutoplay=autoplay
   timeoutJob?.cancel();retryJob?.cancel();prepareJob?.cancel();stableJob?.cancel()
-  current=channel;routeIndex=index;aspect=app.prefs.routeAspect(aspectKey(channel,index));ready=false;rendered=false;tuneSerial++
+  val routeChanged=current.id!=channel.id||routeIndex!=index
+  current=channel;routeIndex=index;aspect=app.prefs.routeAspect(aspectKey(channel,index));if(routeChanged)videoAspect=0f;ready=false;rendered=false;tuneSerial++
   if(beforeRetune!=null&&foreground){
    rendered=false
    retuneJob=scope.launch(start=CoroutineStart.UNDISPATCHED){beforeRetune?.invoke();ensureActive();if(!closed&&foreground)attemptPrepared(channel,index,autoplay)}
