@@ -578,7 +578,7 @@ private fun PlayerScene() {
             ) {
                 QuickActionButton("线路 1/3", "切换线路", Modifier, {}, {})
                 QuickActionButton("音轨", "选择音轨", Modifier.focusRequester(audio), {}, {})
-                QuickActionButton("画面比例", "调整画面比例", Modifier, {}, {})
+                QuickActionButton("画幅", "调整画幅", Modifier, {}, {})
                 QuickActionButton("收藏", "添加收藏", Modifier, {}, {})
                 QuickActionButton("解码方式", "硬件解码", Modifier, {}, {})
                 QuickActionButton("详情", "节目详情", Modifier, {}, {})

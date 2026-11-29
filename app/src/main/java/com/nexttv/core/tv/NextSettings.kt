@@ -185,17 +185,14 @@ private typealias SettingsEntry = SettingsRowData
   REQUEST_PARAMETERS->NetworkRequestDialog({dismissEdit()}){ua,ref->p.defaultUserAgent=ua;p.defaultReferer=ref;changed();dismissEdit()}
   "清除缓存"->TvDialog(edit,{dismissEdit()}){
    AppText("将删除频道、节目单、播放源备份、台标缓存和线路失败记录，不会删除订阅、收藏或设置。当前占用 ${CacheStore.format(cacheBytes)}。",Modifier.weight(1f,false).appVerticalScroll(rememberScrollState()),color=NextTvStyle.Text,fontSize=InteractionStyle.body)
-   Row(horizontalArrangement=Arrangement.spacedBy(10.dp)){
-    TvButton("取消",onClick={dismissEdit()})
-    TvButton("清除",kind="danger",onClick={
-     scope.launch{
-      cacheBytes=withContext(Dispatchers.IO){CacheStore.clear(view.context)}
-      app.epg.clearMemoryCache()
-      cacheBytes=withContext(Dispatchers.IO){CacheStore.usage(view.context)}
-      changed();dismissEdit()
-     }
-    })
-   }
+   TvButton("确定",Modifier.fillMaxWidth(),kind="danger",onClick={
+    scope.launch{
+     cacheBytes=withContext(Dispatchers.IO){CacheStore.clear(view.context)}
+     app.epg.clearMemoryCache()
+     cacheBytes=withContext(Dispatchers.IO){CacheStore.usage(view.context)}
+     changed();dismissEdit()
+    }
+   })
   }
  }}
 }
