@@ -54,7 +54,14 @@ class PlaybackSession(private val context:Context,initial:Channel,private val sc
  var ready by mutableStateOf(false);private set
  var rendered by mutableStateOf(false);private set
  var tuneSerial by mutableIntStateOf(0);private set
- var aspect by mutableIntStateOf(initialAspect.coerceIn(0,2))
+ var aspect by mutableIntStateOf(initialAspect.coerceIn(0,2));private set
+ /** Cycles the current line's resize policy and remembers it per route, not per channel. */
+ fun cycleAspect():Int{
+  val next=(aspect+1)%3
+  aspect=next
+  app.prefs.setRouteAspect(aspectKey(current,routeIndex),next)
+  return next
+ }
  var replay by mutableStateOf<Program?>(null);private set
  private val transferWindow=TransferRateWindow()
  private var rateSampleAt=android.os.SystemClock.elapsedRealtime()
@@ -69,6 +76,7 @@ class PlaybackSession(private val context:Context,initial:Channel,private val sc
  private val warmSlots get()=if(app.prefs.preloadMode==3)2 else if(app.prefs.preloadMode==0)0 else 1
  private val lastGoodRoutes=mutableMapOf<String,String>()
  private fun routeKey(channel:Channel,index:Int)=channel.playbackRoutes.getOrNull(index)?.healthKey.orEmpty()
+ private fun aspectKey(channel:Channel,index:Int)=channel.playbackRoutes.getOrNull(index)?.healthKey?.takeIf{it.isNotBlank()}?:"${channel.id}#$index"
  private val softwareAttempts=mutableSetOf<String>()
  private var tuneStarted=0L
  private var firstFrameMs=0L
@@ -336,7 +344,7 @@ class PlaybackSession(private val context:Context,initial:Channel,private val sc
   if(closed)return
   retuneJob?.cancel();requestedAutoplay=autoplay
   timeoutJob?.cancel();retryJob?.cancel();prepareJob?.cancel();stableJob?.cancel()
-  current=channel;routeIndex=index;ready=false;rendered=false;tuneSerial++
+  current=channel;routeIndex=index;aspect=app.prefs.routeAspect(aspectKey(channel,index));ready=false;rendered=false;tuneSerial++
   if(beforeRetune!=null&&foreground){
    rendered=false
    retuneJob=scope.launch(start=CoroutineStart.UNDISPATCHED){beforeRetune?.invoke();ensureActive();if(!closed&&foreground)attemptPrepared(channel,index,autoplay)}

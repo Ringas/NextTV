@@ -95,10 +95,18 @@ class Prefs(context: Context) {
     /** 0 hidden, 1 always, 2 hourly, 3 half-hourly. Default is hidden per TV viewing preference. */
     var playerClockMode by intSetting("player_clock_mode", 0)
 
-    /** 0 fit, 1 crop/zoom, 2 stretch. Persisted so the player policy survives channel changes. */
+    /** 0 fit, 1 crop/zoom, 2 stretch. Legacy global default for routes never adjusted. */
     var playerAspect:Int
         get() = sp.getInt("player_aspect", 0).coerceIn(0, 2)
         set(value) = sp.edit { putInt("player_aspect", value.coerceIn(0, 2)) }
+
+    /** Per-route aspect, keyed by a salted route hash; changing one line never affects another. */
+    fun routeAspect(key:String):Int =
+        sp.getInt(routeAspectKey(key), playerAspect).coerceIn(0,2)
+    fun setRouteAspect(key:String, value:Int){
+        sp.edit { putInt(routeAspectKey(key), value.coerceIn(0,2)) }
+    }
+    private fun routeAspectKey(key:String)="route_aspect_$key"
 
     /** 上次选中的分组（空串表示"全部"） */
     var selectedGroup by textSetting("selected_group", "")
