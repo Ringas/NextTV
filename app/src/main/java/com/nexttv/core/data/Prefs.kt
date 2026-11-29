@@ -95,15 +95,16 @@ class Prefs(context: Context) {
     /** 0 hidden, 1 always, 2 hourly, 3 half-hourly. Default is hidden per TV viewing preference. */
     var playerClockMode by intSetting("player_clock_mode", 0)
 
-    /** 0 fit, 1 crop/zoom, 2 stretch. Legacy global default for routes never adjusted. */
+    /** 0 original/fit, 1 crop/zoom, 2 stretch, 3 auto. Routes never adjusted start smart. */
     var playerAspect:Int
-        get() = sp.getInt("player_aspect", 0).coerceIn(0, 2)
-        set(value) = sp.edit { putInt("player_aspect", value.coerceIn(0, 2)) }
+        get() = sp.getInt("player_aspect", 3).coerceIn(0, 3)
+        set(value) = sp.edit { putInt("player_aspect", value.coerceIn(0, 3)) }
 
     /** Per-route aspect, keyed by a salted route hash; changing one line never affects another.
-     *  0 fit, 1 crop/zoom, 2 stretch, 3 auto (fit/zoom only, never stretch). */
+     *  0 original/fit, 1 crop/zoom, 2 stretch, 3 auto (fit/zoom only, never stretch).
+     *  Routes without a saved value start smart; explicit saved choices are untouched. */
     fun routeAspect(key:String):Int =
-        sp.getInt(routeAspectKey(key), playerAspect).coerceIn(0,3)
+        sp.getInt(routeAspectKey(key), 3).coerceIn(0,3)
     fun setRouteAspect(key:String, value:Int){
         sp.edit { putInt(routeAspectKey(key), value.coerceIn(0,3)) }
     }

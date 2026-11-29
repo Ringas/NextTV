@@ -45,9 +45,9 @@ import kotlinx.coroutines.*
 import kotlinx.coroutines.flow.first
 import kotlin.math.roundToInt
 
-private val ASPECT_NAMES=listOf("画面适应","画面裁切","画面拉伸")
-internal fun aspectName(mode:Int)=when(mode.coerceIn(0,3)){ASPECT_MODE_AUTO->"智能适应";else->ASPECT_NAMES[mode.coerceIn(0,2)]}
-private fun aspectSummary(mode:Int,resolved:Int)=if(mode.coerceIn(0,3)==ASPECT_MODE_AUTO)"智能适应（${aspectName(resolved)}）"else aspectName(mode)
+private val ASPECT_NAMES=listOf("原始","裁切","拉伸")
+internal fun aspectName(mode:Int)=when(mode.coerceIn(0,3)){ASPECT_MODE_AUTO->"智能";else->ASPECT_NAMES[mode.coerceIn(0,2)]}
+private fun aspectSummary(mode:Int,resolved:Int)=if(mode.coerceIn(0,3)==ASPECT_MODE_AUTO)"智能（${aspectName(resolved)}）"else aspectName(mode)
 
 @Composable fun PlayerScreen(initial:Channel,onClose:(Channel)->Unit,onHome:((Channel)->Unit)?=null,onLaunchReady:(()->Unit)?=null){
  val context=LocalContext.current;val scope=rememberCoroutineScope();val app=App.get()
@@ -290,10 +290,10 @@ private fun aspectSummary(mode:Int,resolved:Int)=if(mode.coerceIn(0,3)==ASPECT_M
   "线路选择"->RouteChoiceDialog(engine,onDismiss={dismissOverlays()}){id->val changed=engine.chooseRoute(id.toInt());dismissOverlays();if(changed){showBars(false);notice=engine.routeLabel}}
   "音轨选择"->{val tracks=engine.audioChoices();ChoiceDialog("音轨选择",listOf(ChoiceOption("auto","自动","自动选择可用音轨"))+tracks.map{ChoiceOption(it.id,it.label,it.detail,it.supported)},if(engine.automaticAudio)"auto"else tracks.firstOrNull{it.selected}?.id,onDismiss={dismissOverlays()},uniformRows=true){id->if(id=="auto")engine.selectAutomaticAudio()else tracks.firstOrNull{it.id==id}?.let{engine.selectAudio(it.group,it.index)};dismissOverlays()}}
   "画面比例"->ChoiceDialog("画面比例",listOf(
-   ChoiceOption("3","智能适应","根据片源与屏幕比例自动选择，当前将使用${aspectName(engine.autoAspect)}"),
-   ChoiceOption("0","画面适应","保持原始比例，完整显示，必要时留黑边"),
-   ChoiceOption("1","画面裁切","保持原始比例，铺满屏幕并裁掉多余边缘"),
-   ChoiceOption("2","画面拉伸","铺满屏幕，但会改变原始比例")
+   ChoiceOption("3","智能","自动选择原始或裁切，永不拉伸，当前：${aspectName(engine.autoAspect)}"),
+   ChoiceOption("0","原始","按片源比例完整显示，不裁不拉伸，必要时留黑边"),
+   ChoiceOption("1","裁切","按片源比例铺满，必要时居中裁掉超出部分，不变形"),
+   ChoiceOption("2","拉伸","强制拉伸铺满，比例不同时画面会变形")
   ),engine.aspect.toString(),onDismiss={dismissOverlays()},width=520.dp,singleLineDetails=true){id->
    engine.chooseAspect(id.toInt());dismissOverlays();showBars(false);notice=aspectSummary(engine.aspect,engine.resolvedAspect)
   }
