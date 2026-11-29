@@ -81,6 +81,7 @@ class ChannelBrowserScreenshot {
             if (content.width <= 0 || content.height <= 0) return@onActivity
             val bitmap = Bitmap.createBitmap(content.width, content.height, Bitmap.Config.ARGB_8888)
             content.draw(Canvas(bitmap))
+            File("build/outputs/design-screens").mkdirs()
             FileOutputStream(File("build/outputs/design-screens", "08-channel-hint.png")).use {
                 bitmap.compress(Bitmap.CompressFormat.PNG, 100, it)
             }
@@ -123,6 +124,7 @@ class ChannelBrowserScreenshot {
             if (content.width <= 0 || content.height <= 0) return@onActivity
             val bitmap = Bitmap.createBitmap(content.width, content.height, Bitmap.Config.ARGB_8888)
             content.draw(Canvas(bitmap))
+            File("build/outputs/design-screens").mkdirs()
             FileOutputStream(File("build/outputs/design-screens", "08-groups-1080-mdpi.png")).use {
                 bitmap.compress(Bitmap.CompressFormat.PNG, 100, it)
             }
