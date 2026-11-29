@@ -184,8 +184,11 @@ private typealias SettingsEntry = SettingsRowData
   "时间显示"->ChoiceDialog(edit,listOf(ChoiceOption("0","隐藏","不显示右上角时间"),ChoiceOption("1","始终显示","播放时始终显示右上角时间"),ChoiceOption("2","每小时显示","每小时整点显示 ${PLAYER_CLOCK_WINDOW_MS/1000} 秒"),ChoiceOption("3","每半小时显示","每小时 00 分和 30 分显示 ${PLAYER_CLOCK_WINDOW_MS/1000} 秒")),"${p.playerClockMode}",{dismissEdit()}){p.playerClockMode=it.toInt();changed();dismissEdit()}
   REQUEST_PARAMETERS->NetworkRequestDialog({dismissEdit()}){ua,ref->p.defaultUserAgent=ua;p.defaultReferer=ref;changed();dismissEdit()}
   "清除缓存"->TvDialog(edit,{dismissEdit()}){
+   val confirm=remember{FocusRequester()}
+   var confirmFocused by remember{mutableStateOf(false)}
+   LaunchedEffect(Unit){withFrameNanos{};withFrameNanos{};runCatching{confirm.requestFocus()}}
    AppText("将删除频道、节目单、播放源备份、台标缓存和线路失败记录，不会删除订阅、收藏或设置。当前占用 ${CacheStore.format(cacheBytes)}。",Modifier.weight(1f,false).appVerticalScroll(rememberScrollState()),color=NextTvStyle.Text,fontSize=InteractionStyle.body)
-   TvButton("确定",kind="danger",onClick={
+   TvButton("确定",modifier=Modifier.focusRequester(confirm).onFocusChanged{confirmFocused=it.isFocused},selected=confirmFocused,kind="danger",onClick={
     scope.launch{
      cacheBytes=withContext(Dispatchers.IO){CacheStore.clear(view.context)}
      app.epg.clearMemoryCache()
@@ -224,20 +227,20 @@ internal fun formatWindowResolution(width:Int,height:Int):String=if(width>0&&hei
  var ua by remember{mutableStateOf(p.defaultUserAgent)};var ref by remember{mutableStateOf(p.defaultReferer)}
  val first=remember{FocusRequester()};val second=remember{FocusRequester()};val save=remember{FocusRequester()}
  var editing by remember{mutableStateOf("")}
- TvDialog(REQUEST_PARAMETERS,onDismiss,keyboardSession=if(editing.isBlank())0 else 1,onKeyboardDismiss={editing=""}){
+ TvDialog(REQUEST_PARAMETERS,onDismiss,keyboardSession=0,onKeyboardDismiss={editing=""}){
   val keyboard=LocalSoftwareKeyboardController.current
   val inputView=LocalView.current;val inWindowModal=LocalInWindowModal.current
   LaunchedEffect(Unit){awaitModalFocusWindow(inputView,inWindowModal);first.requestFocus()}
   LaunchedEffect(editing){if(editing.isNotBlank()){withFrameNanos{};(if(editing=="User-Agent")first else second).requestFocus();keyboard?.show()}}
   val field:@Composable (String,String,(String)->Unit,FocusRequester,FocusRequester?,FocusRequester)->Unit={label,value,change,request,up,down->
-   androidx.compose.material3.OutlinedTextField(value,change,Modifier.fillMaxWidth().focusRequester(request).onFocusChanged{if(!it.isFocused&&editing==label)editing=""}.focusProperties{this.up=up?:FocusRequester.Cancel;this.down=down;next=down;previous=up?:FocusRequester.Cancel}.onPreviewKeyEvent{e->
+   TvInputField(value,change,label,Modifier.fillMaxWidth().focusRequester(request).onFocusChanged{if(!it.isFocused&&editing==label)editing=""}.focusProperties{this.up=up?:FocusRequester.Cancel;this.down=down;next=down;previous=up?:FocusRequester.Cancel}.onPreviewKeyEvent{e->
     if(e.nativeKeyEvent.action!=android.view.KeyEvent.ACTION_DOWN||editing.isNotBlank())false else when(TvInput.action(e.nativeKeyEvent.keyCode)){
      InputAction.DOWN->{down.requestFocus();true}
      InputAction.UP->{up?.requestFocus();true}
      InputAction.CONFIRM->{editing=label;true}
      else->false
     }
-   }.pointerInput(label){awaitEachGesture{awaitFirstDown(requireUnconsumed=false);editing=label;waitForUpOrCancellation()}},singleLine=true,readOnly=editing!=label,colors=androidx.compose.material3.OutlinedTextFieldDefaults.colors(focusedBorderColor=NextTvStyle.Muted,focusedLabelColor=NextTvStyle.Text,cursorColor=NextTvStyle.Text),keyboardOptions=androidx.compose.foundation.text.KeyboardOptions(showKeyboardOnFocus=false),shape=RoundedCornerShape(InteractionStyle.radius),label={AppText(label,color=NextTvStyle.Text)})
+   }.pointerInput(label){awaitEachGesture{awaitFirstDown(requireUnconsumed=false);editing=label;waitForUpOrCancellation()}},singleLine=true,readOnly=editing!=label,keyboardOptions=androidx.compose.foundation.text.KeyboardOptions(showKeyboardOnFocus=false))
   }
   Column(Modifier.weight(1f,false).appVerticalScroll(rememberScrollState()),verticalArrangement=Arrangement.spacedBy(12.dp)){
    field("User-Agent",ua,{ua=it},first,null,second)
@@ -246,5 +249,3 @@ internal fun formatWindowResolution(width:Int,height:Int):String=if(width>0&&hei
   TvButton("保存",Modifier.focusRequester(save).focusEdges(down=true,left=true,right=true).focusProperties{up=second;previous=second;down=FocusRequester.Cancel;left=FocusRequester.Cancel;right=FocusRequester.Cancel;next=first},onClick={onSave(ua.trim().ifBlank{com.nexttv.core.data.Prefs.DEFAULT_UA},ref.trim())})
  }
 }
-
-/** Settings categories use a plain text rail with one selection state. */

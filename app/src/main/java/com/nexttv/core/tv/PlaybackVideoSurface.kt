@@ -19,8 +19,6 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.media3.common.Player
-import androidx.media3.ui.AspectRatioFrameLayout
-import androidx.media3.ui.PlayerView
 
 /**
  * Six display choices. Values 0..2 keep the old persisted meaning so existing
@@ -55,12 +53,12 @@ internal fun playbackFrameAspect(aspect:Int, sourceAspect:Float):Float = when(as
 }
 
 internal fun playerResizeMode(aspect: Int): Int = when (aspect.coerceIn(0,ASPECT_MAX)) {
- ASPECT_ORIGINAL -> AspectRatioFrameLayout.RESIZE_MODE_FIT
- ASPECT_FILL -> AspectRatioFrameLayout.RESIZE_MODE_FILL
- else -> AspectRatioFrameLayout.RESIZE_MODE_ZOOM
+ ASPECT_ORIGINAL -> AspectRatioVideoLayout.RESIZE_FIT
+ ASPECT_FILL -> AspectRatioVideoLayout.RESIZE_FILL
+ else -> AspectRatioVideoLayout.RESIZE_ZOOM
 }
 
-/** Used only for the short retained-frame overlay; live video is handled by [PlayerView]. */
+/** Used only for the short retained-frame overlay; live video is handled by [AspectRatioVideoLayout]. */
 internal fun playbackContentScale(aspect: Int): ContentScale = when (aspect.coerceIn(0,ASPECT_MAX)) {
  ASPECT_ORIGINAL -> ContentScale.Fit
  ASPECT_FILL -> ContentScale.FillBounds
@@ -90,43 +88,36 @@ internal fun playbackContentScale(aspect: Int): ContentScale = when (aspect.coer
 }
 
 /**
- * Real video resize policy via PlayerView/AspectRatioFrameLayout.
+ * Real video resize policy through the lean [AspectRatioVideoLayout].
  *
- * PlayerView is sized by [PlaybackVideoFrame]; resizeMode only decides how the
- * source fills that target frame. Controls and focus stay owned by Next TV;
- * PlayerView is used as a dumb surface.
+ * The Compose frame owns the black bars; resizeMode only decides how the source
+ * fills that target frame. Keep-last-frame is handled by the retained bitmap
+ * overlay, so no PlayerView shutter is needed.
  */
 @Composable internal fun PlaybackVideoSurface(
  player: Player,
  aspect: Int,
- keepLastFrame: Boolean,
+ sourceAspect: Float,
  retained: RetainedVideoFrame,
 ) {
  val context = LocalContext.current
  val root = LocalView.current
- val playerView = remember(context) {
-  PlayerView(context).apply {
-   useController = false
-   setShutterBackgroundColor(Color.BLACK)
-   isFocusable = false
-   isFocusableInTouchMode = false
-  }
- }
- DisposableEffect(root, playerView, retained) {
-  retained.surfaceRoot = playerView
+ val videoView = remember(context) { AspectRatioVideoLayout(context) }
+ DisposableEffect(root, videoView, retained) {
+  retained.surfaceRoot = videoView
   onDispose {
-   if (retained.surfaceRoot === playerView) retained.surfaceRoot = null
-   playerView.player = null
+   if (retained.surfaceRoot === videoView) retained.surfaceRoot = null
+   videoView.attachPlayer(null)
   }
  }
  Box(Modifier.fillMaxSize().clipToBounds(), contentAlignment = Alignment.Center) {
   AndroidView(
-   factory = { playerView },
+   factory = { videoView },
    modifier = Modifier.fillMaxSize().clipToBounds(),
    update = { view ->
-    if (view.player !== player) view.player = player
-    view.setResizeMode(playerResizeMode(aspect))
-    view.setKeepContentOnPlayerReset(keepLastFrame)
+    view.attachPlayer(player)
+    view.resizeMode = playerResizeMode(aspect)
+    view.videoAspect = sourceAspect
    },
   )
  }

@@ -37,7 +37,7 @@ internal class DataPreloadPool(private val context:Context) {
  // 180 ms is enough for live TS/HLS to start; the old 400 ms gate delayed
  // every tune. The shorter 20 s ceiling also keeps two warm slots plus playback
  // from pinning the old 25 s worth of segments in RAM.
- val loadControl=DefaultLoadControl.Builder().setBufferDurationsMs(600,20000,180,400).build()
+ val loadControl=DefaultLoadControl.Builder().setBufferDurationsMs(300,20000,120,300).build()
  private val activityManager=context.getSystemService(Context.ACTIVITY_SERVICE) as android.app.ActivityManager
  private val bufferMillis=PreloadPolicy.bufferMillis(activityManager.memoryClass,activityManager.isLowRamDevice)
  private val builders=mutableMapOf<Int,DefaultPreloadManager>()

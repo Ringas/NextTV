@@ -145,6 +145,7 @@ internal val LocalSurfaceFocused=compositionLocalOf{false}
   (kind=="channelRow"||kind=="playerRow")&&(visibleFocus||selected)->NextTvStyle.RowSelected
   kind=="setting"&&visibleFocus->NextTvStyle.SettingFocus
   !enabled->NextTvStyle.DisabledSurface
+  kind=="danger"&&(visibleFocus||selected||(hovered&&InteractionStyle.pointer))->NextTvStyle.Focus
   kind=="danger"->Color.Transparent
   pressed->NextTvStyle.Pressed
   kind=="setting"&&selected->NextTvStyle.TabActive
@@ -157,7 +158,7 @@ internal val LocalSurfaceFocused=compositionLocalOf{false}
  }
  val foreground=when{
   !enabled->NextTvStyle.Disabled
-  kind=="danger"->NextTvStyle.Error
+  kind=="danger"->if(visibleFocus||selected)NextTvStyle.Ivory else NextTvStyle.Error
   kind=="category"->if(selected)NextTvStyle.Ivory else NextTvStyle.Muted
   kind=="categoryRow"->if(selected)NextTvStyle.Ivory else NextTvStyle.Muted
   kind=="date"->if(visibleFocus||selected)NextTvStyle.Ivory else NextTvStyle.Muted
@@ -205,7 +206,7 @@ internal val LocalSurfaceFocused=compositionLocalOf{false}
   }.drawWithCache{
    val outline=shape.createOutline(size,layoutDirection,this)
    val line=when(kind){"button","action","chip","danger","source"->NextTvStyle.PlayerInfoBorder;"choice"->if(selected)NextTvStyle.PlayerInfoBorder else Color.Transparent;else->Color.Transparent}
-   val ring=focusRing&&visibleFocus&&kind=="card"
+   val ring=(focusRing&&visibleFocus&&kind=="card")||(kind=="danger"&&(visibleFocus||selected))
    onDrawBehind{
     val paintedFill=if(visibleFocus)background.copy(alpha=background.alpha*(.8f+.2f*emphasis.value))else background
     drawOutline(outline,paintedFill)
@@ -239,12 +240,12 @@ internal val LocalStableDialogHost=staticCompositionLocalOf{false}
 
 /** A full-window anchor keeps every sheet centered while its actual contour changes size.
  * Only taps outside the card dismiss it; blank space inside a sheet remains inert. */
-@Composable private fun CenteredDialogContent(onDismiss:()->Unit,content:@Composable ()->Unit){
+@Composable private fun CenteredDialogContent(onDismiss:()->Unit,alignment:Alignment=Alignment.Center,content:@Composable ()->Unit){
  val latestDismiss by rememberUpdatedState(onDismiss)
  val bounds=remember{arrayOfNulls<androidx.compose.ui.geometry.Rect>(1)}
  Box(Modifier.fillMaxSize().pointerInput(Unit){detectTapGestures{point->
   if(com.nexttv.BuildConfig.DEBUG)android.util.Log.d("NextTVModal","outsideTap=$point bounds=${bounds[0]}");if(bounds[0]?.contains(point)==false)latestDismiss()
- }},contentAlignment=Alignment.Center){
+ }},contentAlignment=alignment){
   Box(Modifier.onGloballyPositioned{bounds[0]=it.boundsInRoot()}){content()}
  }
 }
@@ -276,6 +277,7 @@ internal val LocalStableDialogHost=staticCompositionLocalOf{false}
 
 @Composable fun TvDialog(title:String,onDismiss:()->Unit,onKeyboardDismiss:(()->Unit)?=null,width:Dp=520.dp,onKeyboardNavigate:((Int)->Boolean)?=null,keyboardSession:Int=0,titleScale:Float=1f,titleTrailing:(@Composable RowScope.()->Unit)?=null,content:@Composable ColumnScope.()->Unit){
  val embedded=LocalStableDialogHost.current
+ val denseSession=keyboardSession>0
  val inWindow=LocalInWindowModal.current||LocalModalController.current!=null
  val session=remember{DialogWindowSession()}
  DisposableEffect(Unit){onDispose{session.disposed=true}}
@@ -291,6 +293,7 @@ internal val LocalStableDialogHost=staticCompositionLocalOf{false}
  val body:@Composable ()->Unit={
   val keyboard=LocalSoftwareKeyboardController.current
   val focusManager=androidx.compose.ui.platform.LocalFocusManager.current
+  val dense=keyboardSession>0
   val imeVisible=WindowInsets.isImeVisible
   var imeHiding by remember{mutableStateOf(false)}
   val view=LocalView.current
@@ -338,13 +341,14 @@ internal val LocalStableDialogHost=staticCompositionLocalOf{false}
    onDispose{if(window!=null&&window.callback===callback&&original!=null)window.callback=original}
   }
   androidx.activity.compose.BackHandler{if(imeHiding){if(imeSettled)latestDismiss()else dismissAfterIme=true}else if(imeVisible){hideInput()}else latestDismiss()}
-  Column(Modifier.semantics{isTraversalGroup=true;paneTitle=title}.onPreInterceptKeyBeforeSoftKeyboard{handleKey(it.nativeKeyEvent)}.onPreviewKeyEvent{handleKey(it.nativeKeyEvent)}.width(minOf(width,(androidx.compose.ui.platform.LocalConfiguration.current.screenWidthDp.dp-48.dp).coerceAtLeast(240.dp))).heightIn(max=(androidx.compose.ui.platform.LocalConfiguration.current.screenHeightDp.dp-48.dp).coerceIn(160.dp,480.dp)).then(if(embedded)Modifier else Modifier.dialogSurface(RoundedCornerShape(InteractionStyle.panelRadius))).padding(22.dp),verticalArrangement=Arrangement.spacedBy(10.dp)){
-   Row(Modifier.fillMaxWidth(),verticalAlignment=Alignment.Top){
+  Column(Modifier.semantics{isTraversalGroup=true;paneTitle=title}.onPreInterceptKeyBeforeSoftKeyboard{handleKey(it.nativeKeyEvent)}.onPreviewKeyEvent{handleKey(it.nativeKeyEvent)}.width(minOf(width,(androidx.compose.ui.platform.LocalConfiguration.current.screenWidthDp.dp-48.dp).coerceAtLeast(240.dp))).heightIn(max=(androidx.compose.ui.platform.LocalConfiguration.current.screenHeightDp.dp-(if(dense)8.dp else 48.dp)).coerceIn(120.dp,480.dp)).then(if(embedded)Modifier else Modifier.dialogSurface(RoundedCornerShape(InteractionStyle.panelRadius))).padding(if(dense)12.dp else 22.dp),verticalArrangement=Arrangement.spacedBy(if(dense)6.dp else 10.dp)){
+   if(title.isNotBlank())Row(Modifier.fillMaxWidth(),verticalAlignment=Alignment.Top){
     AppText(title,Modifier.weight(1f).semantics{heading()},color=NextTvStyle.Text,fontSize=InteractionStyle.heading*titleScale,fontWeight=FontWeight.Bold,maxLines=2,overflow=androidx.compose.ui.text.style.TextOverflow.Ellipsis)
     titleTrailing?.invoke(this)
    }
    content()
   }
  }
- if(embedded)body()else if(LocalModalController.current!=null)AppModalContent{CenteredDialogContent({latestBackDismiss()}){body()}}else Dialog(onDismissRequest={if(session.disposed||dismissing)hostActivity?.continueBackAfterDialog()else{dismissing=true;latestOnDismiss()}},properties=androidx.compose.ui.window.DialogProperties(usePlatformDefaultWidth=false,dismissOnClickOutside=true,dismissOnBackPress=true)){CenteredDialogContent({latestBackDismiss()}){body()}}
+ val align=if(denseSession)Alignment.TopCenter else Alignment.Center
+ if(embedded)body()else if(LocalModalController.current!=null)AppModalContent{CenteredDialogContent({latestBackDismiss()},alignment=align){body()}}else Dialog(onDismissRequest={if(session.disposed||dismissing)hostActivity?.continueBackAfterDialog()else{dismissing=true;latestOnDismiss()}},properties=androidx.compose.ui.window.DialogProperties(usePlatformDefaultWidth=false,dismissOnClickOutside=true,dismissOnBackPress=true)){CenteredDialogContent({latestBackDismiss()},alignment=align){body()}}
 }

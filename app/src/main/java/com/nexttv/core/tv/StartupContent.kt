@@ -49,14 +49,14 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
 
 /** Let the logo cover own the very first frames; the home is composed behind it afterwards. */
-private const val HOME_COMPOSE_DELAY_MS = 950L
-private const val LOGO_START = .12f
-private const val LOGO_END = .58f
-private const val WORD_START = .34f
-private const val WORD_END = .92f
-private const val SWEEP_START = .90f
-private const val SWEEP_END = 1.85f
-private const val MIN_HOLD_END = 2.30f
+private const val HOME_COMPOSE_DELAY_MS = 650L
+private const val LOGO_START = .08f
+private const val LOGO_END = .42f
+private const val WORD_START = .24f
+private const val WORD_END = .68f
+private const val SWEEP_START = .66f
+private const val SWEEP_END = 1.30f
+private const val MIN_HOLD_END = 1.55f
 private const val TIMELINE_LIMIT = 4.00f
 
 @Composable
