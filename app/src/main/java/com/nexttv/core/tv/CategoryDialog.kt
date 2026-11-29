@@ -38,7 +38,6 @@ internal fun CategoryDialog(
     }
     TvDialog(
         "频道分类", onDismiss, width = 410.dp,
-        titleTrailing = { AppText("返回", Modifier.padding(start = 12.dp, top = 4.dp), fontSize = InteractionStyle.captionSmall, color = NextTvStyle.Muted) },
     ) {
         Row(
             Modifier.fillMaxWidth().padding(top = 6.dp, bottom = 10.dp),

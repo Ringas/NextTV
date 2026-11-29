@@ -32,7 +32,7 @@ class ChannelPresentationPolicyTest {
         )
     }
 
-    @Test fun hiddenMultiRouteMovesToHiddenGroupAndNormalNumbersCompact() {
+    @Test fun allRoutesDownMovesToHiddenGroupAndNormalNumbersCompact() {
         val a = channel("a", 10, 2)
         val b = channel("b", 37, 2)
         val deadMulti = channel("deadMulti", 60, 2)
@@ -46,11 +46,27 @@ class ChannelPresentationPolicyTest {
 
         assertEquals(listOf("a", "b"), result.normal.map { it.id })
         assertEquals(listOf(1, 2), result.normal.map { it.number })
-        assertEquals(listOf("deadMulti"), result.hidden.map { it.id })
-        assertEquals(ChannelRepository.GROUP_HIDDEN, result.hidden.single().group)
-        assertEquals(0, result.hidden.single().number)
+        assertEquals(listOf("deadMulti", "deadSingle"), result.hidden.map { it.id })
+        assertTrue(result.hidden.all { it.group == ChannelRepository.GROUP_HIDDEN })
+        assertTrue(result.hidden.all { it.number == 0 })
         assertTrue(result.renumbered)
-        assertFalse(result.normal.any { it.id == "deadSingle" })
+    }
+
+    @Test fun channelWithOneDeadRouteButAnotherUsableStaysNormal() {
+        // Channel-level availability is "any route usable"; one dead route alone
+        // must not move the whole channel into the hidden group.
+        val partial = channel("partial", 7, 3)
+        val result = ChannelPresentationPolicy.build(
+            channels = listOf(partial),
+            hideUnavailable = true,
+            hasDisabledSource = false,
+            isAvailable = { true },
+        )
+
+        assertEquals(listOf("partial"), result.normal.map { it.id })
+        assertEquals(listOf(7), result.normal.map { it.number })
+        assertTrue(result.hidden.isEmpty())
+        assertFalse(result.renumbered)
     }
 
     @Test fun disabledSourceCompactsNumbersEvenWhenNothingIsHidden() {
