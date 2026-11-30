@@ -11,19 +11,31 @@ object InteractionStyle {
  internal fun pointerInput(){if(com.nexttv.core.App.get().prefs.channelPreviews)lastInputAt=android.os.SystemClock.uptimeMillis();pointer=true;verticalNavigation=false;keyboardAfterPointer=false}
  const val infoMillis=5000L
  const val actionsMillis=10000L
- val focusMillis=120
- val title=30.sp
- val heading=20.sp
- val panelRadius=20.dp
- val cardRadius=18.dp
- val pillRadius=28.dp
- val pillInnerRadius=23.dp
+ val focusMillis=140
+ val title=34.sp
+ val heading=22.sp
  val subheading=16.sp
- val badgeRadius=8.dp
+ val body=16.sp
+ val caption=13.sp
+ val captionSmall=12.sp
+ val micro=10.sp
+ val displayLarge=46.sp
+ val display=24.sp
+ val displaySmall=22.sp
+ // Wall clocks are read from across a room, not at monitor distance.
+ val clock=32.sp
+ val clockLarge=38.sp
+ val panelRadius=16.dp
+ val cardRadius=12.dp
+ val controlRadius=12.dp
  val sideRadius=12.dp
- val radius=14.dp
- val body=14.sp
- val caption=12.sp
+ val radius=12.dp
+ val badgeRadius=6.dp
+ val focusLift=1.04f
+ val focusRing=2.dp
+ val navHeight=46.dp
+ val navIndicatorWidth=28.dp
+ val navIndicatorHeight=2.dp
 }
 
 internal fun homeColumnCount(widthDp:Int,grid:Boolean,heightDp:Int=Int.MAX_VALUE):Int=if(!grid)1 else if(heightDp<480&&widthDp in 600..899)3 else when{widthDp<720->2;widthDp<900->3;else->4}

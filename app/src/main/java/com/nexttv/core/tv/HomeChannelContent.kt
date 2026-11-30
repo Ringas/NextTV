@@ -13,7 +13,9 @@ import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.layout.boundsInWindow
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.unit.dp
+import com.nexttv.core.App
 import com.nexttv.core.data.Channel
+import com.nexttv.core.data.ChannelRepository
 
 @Composable
 internal fun HomeChannelTile(
@@ -54,7 +56,7 @@ internal fun HomeChannelTile(
             },
         kind = if (columns == 1) "list" else "card",
         focusReturn = request, onFocus = onFocus, onLongClick = onLongClick,
-        longClickLabel = "收藏操作", onClick = onClick,
+        longClickLabel = "收藏操作", focusRing = false, onClick = onClick,
     ) {
         ChannelCardContent(channel, caption, favorite, tab != 1, columns == 1,
             preview = previewSlot != null, previewRunning = previewRunning, previewSlot = previewSlot ?: 0)
@@ -63,7 +65,7 @@ internal fun HomeChannelTile(
             LaunchedEffect(channel.id) { withFrameNanos {}; favoriteAction.requestFocus() }
             Box(
                 Modifier.matchParentSize().onGloballyPositioned { onMenuBounds(it.boundsInWindow()) }
-                    .glassPanel(RoundedCornerShape(InteractionStyle.cardRadius)).padding(12.dp),
+                    .panelSurface(RoundedCornerShape(InteractionStyle.cardRadius)).padding(12.dp),
                 contentAlignment = Alignment.Center,
             ) {
                 TvButton(
@@ -98,8 +100,22 @@ internal fun HomeChannelDialogs(
 ) {
     when (dialog) {
         "添加订阅" -> AddressInputDialog("", epg = false, onDismiss = onDismissSubscription, onConfirm = onSubscription)
-        "分类" -> ChoiceDialog("频道分类", (listOf("") + groups).map {
-            ChoiceOption(it, it.ifBlank { "全部频道" })
-        }, selectedGroup, onDismiss = onDismissCategory, onChoose = onCategory)
+        "分类" -> {
+            val channels = App.get().channels.displayChannels
+            val hiddenChannels = App.get().channels.hiddenGroupChannels
+            CategoryDialog(
+                choices = listOf(CategoryChoice("", "全部频道", channels.size)) + groups.map { group ->
+                    CategoryChoice(
+                        group,
+                        group,
+                        if (group == ChannelRepository.GROUP_HIDDEN) hiddenChannels.size
+                        else channels.count { it.groupName == group },
+                    )
+                },
+                selectedId = selectedGroup,
+                onDismiss = onDismissCategory,
+                onChoose = onCategory,
+            )
+        }
     }
 }

@@ -11,8 +11,15 @@ import com.nexttv.core.data.*
 import kotlinx.coroutines.*
 
 /** Each attempt owns its player/listener/job. Late callbacks cannot fail or retune a newer attempt. */
-class PlaybackSession(private val context:Context,initial:Channel,private val scope:CoroutineScope){
- companion object { internal var active:PlaybackSession?=null;private set;internal var stallTimeoutMillis=25000L }
+class PlaybackSession(private val context:Context,initial:Channel,private val scope:CoroutineScope,initialAspect:Int=0){
+ companion object {
+  private var activeRef:java.lang.ref.WeakReference<PlaybackSession>?=null
+  /** 只保留弱引用：Activity 非正常销毁时不会把 Context 长期钉在静态字段上。 */
+  internal var active:PlaybackSession?
+   get()=activeRef?.get()
+   private set(value){activeRef=value?.let{java.lang.ref.WeakReference(it)}}
+  internal var stallTimeoutMillis=12000L
+ }
  val app=App.get()
  var current by mutableStateOf(initial);private set
  private val preloadPool=DataPreloadPool(context)
@@ -34,12 +41,31 @@ class PlaybackSession(private val context:Context,initial:Channel,private val sc
  val player:ExoPlayer get()=checkNotNull(activePlayer)
  var routeIndex by mutableIntStateOf(0);private set
  val routeCount get()=current.playbackRoutes.size
+ val currentRoute: ChannelRoute? get()=current.playbackRoutes.getOrNull(routeIndex)
+ /** True while the player has not produced a stable first frame; background probes yield briefly. */
+ val starting: Boolean get()=loading||!ready||!rendered
+ val visibleRouteCount get()=visibleRouteIndices().size
+ val visibleRouteIndex get()=visibleRouteIndices().indexOf(routeIndex).takeIf{it>=0}?:routeIndex.coerceIn(0,(routeCount-1).coerceAtLeast(0))
+ val routeLabel get()=if(visibleRouteCount==0)"暂无可用线路" else "线路 ${visibleRouteIndex+1}"
+ private fun visibleRouteIndices()=if(!app.prefs.hideUnavailableRoutes)current.playbackRoutes.indices.toList()else RouteHealth.availableRoutes(current.playbackRoutes).mapNotNull{r->current.playbackRoutes.indexOf(r)}
  var loading by mutableStateOf(false);private set
+ var quietRecovery by mutableStateOf(false);private set
  var error by mutableStateOf("");private set
  var ready by mutableStateOf(false);private set
  var rendered by mutableStateOf(false);private set
  var tuneSerial by mutableIntStateOf(0);private set
- var aspect by mutableIntStateOf(0)
+ var aspect by mutableIntStateOf(initialAspect.coerceIn(0,ASPECT_MAX));private set
+ /** Source display aspect from Media3; 0 until the first video size is known. */
+ var videoAspect by mutableFloatStateOf(0f);private set
+ /** Remembers the chosen policy per line so other channels/routes keep their own. */
+ fun chooseAspect(mode:Int){
+  val value=mode.coerceIn(0,ASPECT_MAX)
+  aspect=value
+  app.prefs.setRouteAspect(aspectKey(current,routeIndex),value)
+ }
+ private fun recordVideoAspect(width:Int,height:Int,ratio:Float){
+  if(width>0&&height>0)videoAspect=width*ratio.coerceAtLeast(0f)/height
+ }
  var replay by mutableStateOf<Program?>(null);private set
  private val transferWindow=TransferRateWindow()
  private var rateSampleAt=android.os.SystemClock.elapsedRealtime()
@@ -53,35 +79,39 @@ class PlaybackSession(private val context:Context,initial:Channel,private val sc
  private val preloader=PlaybackPreloader(app,resources,preloadPool,sourceFactory,::preferredRoute)
  private val warmSlots get()=if(app.prefs.preloadMode==3)2 else if(app.prefs.preloadMode==0)0 else 1
  private val lastGoodRoutes=mutableMapOf<String,String>()
- private fun routeKey(channel:Channel,index:Int)=channel.playbackRoutes.getOrNull(index)?.let{"${it.sourceId}\n${it.url}\n${it.headers.toSortedMap()}"}.orEmpty()
+ private fun routeKey(channel:Channel,index:Int)=channel.playbackRoutes.getOrNull(index)?.healthKey.orEmpty()
+ private fun aspectKey(channel:Channel,index:Int)=channel.playbackRoutes.getOrNull(index)?.healthKey?.takeIf{it.isNotBlank()}?:"${channel.id}#$index"
  private val softwareAttempts=mutableSetOf<String>()
  private var tuneStarted=0L
  private var firstFrameMs=0L
  private var decoderName=""
  private var softwareDecoder=false
  private val recentFailures=java.util.ArrayDeque<String>()
- internal var latestFailureDetail by mutableStateOf("")
-  private set
  private fun recordFailure(code:String,message:String){
   if(recentFailures.size>=16)recentFailures.removeFirst()
-  recentFailures.addLast("${current.name}[${routeIndex+1}] "+code.take(160))
-  latestFailureDetail="${com.nexttv.core.ui.Ui.displayName(current.name)} · 线路 ${routeIndex+1} · $message"
+  recentFailures.addLast("${current.name}[${visibleRouteIndex+1}] "+code.take(160))
+  currentRoute?.let{
+   RouteFailureJournal.record(routeKey(current,routeIndex),com.nexttv.core.ui.Ui.displayName(current.name),routeLabel,code,message)
+  }
  }
- private fun failWithReason(code:String,message:String,serial:Int){
+ private fun failWithReason(code:String,message:String,serial:Int,definitive:Boolean=false){
   if(closed||serial!=tuneSerial||recovering||!foreground)return
   recordFailure(code,message)
-  failed(message,serial)
+  failed(message,serial,definitive)
  }
  private var audioDecoderName=""
  internal val videoDecoderLabel get()=decoderName
  internal val audioDecoderLabel get()=audioDecoderName
  private var audioSoftwareDecoder=false
  private var warmHits=0
+ private var warmReadyHits=0
  private var warmMisses=0
- fun diagnostics()="warmSlots=$warmSlots prepared=${preloadPool.size()} readyIds=${preloadPool.readyIds()} confirmedWarmFailures=${preloader.confirmedFailureCount} hits=$warmHits misses=$warmMisses firstFrameMs=$firstFrameMs softwareAttempts=${softwareAttempts.size} decoder=$decoderName software=$softwareDecoder audioDecoder=$audioDecoderName audioSoftware=$audioSoftwareDecoder pcm=${decoderPreferences.forcePcm} audioRetries=${audioRecoveryAttempts.size} failures=${recentFailures.joinToString(" | ")}"
+ fun diagnostics()="warmSlots=$warmSlots prepared=${preloadPool.size()} deep=${preloadPool.deepCount()} shallow=${preloadPool.shallowCount()} readyIds=${preloadPool.readyIds()} confirmedWarmFailures=${preloader.confirmedFailureCount} hits=$warmHits readyHits=$warmReadyHits misses=$warmMisses firstFrameMs=$firstFrameMs softwareAttempts=${softwareAttempts.size} decoder=$decoderName software=$softwareDecoder audioDecoder=$audioDecoderName audioSoftware=$audioSoftwareDecoder pcm=${decoderPreferences.forcePcm} audioRetries=${audioRecoveryAttempts.size} failures=${recentFailures.joinToString(" | ")}"
+ internal fun currentFailureRecord(): RouteFailureRecord? = currentRoute?.let{RouteFailureJournal.get(routeKey(current,routeIndex))}
+ internal fun recentFailureRecords(limit:Int=1): List<RouteFailureRecord> = RouteFailureJournal.recent(limit)
  fun trimMemory(){warmJob?.cancel();clearWarm();preloader.clearFailures()}
  private fun clearWarm(){preloadPool.clear()}
- private var prepareJob:Job?=null;private var warmJob:Job?=null;private var retryJob:Job?=null;private var loadingJob:Job?=null;private var timeoutJob:Job?=null
+ private var prepareJob:Job?=null;private var warmJob:Job?=null;private var retryJob:Job?=null;private var loadingJob:Job?=null;private var timeoutJob:Job?=null;private var watchSerial=0
  private var stableJob:Job?=null
  private var waitingForNetwork=false
  private var networkLost=false
@@ -108,9 +138,11 @@ class PlaybackSession(private val context:Context,initial:Channel,private val sc
  }
  private fun restartCurrentRoute(autoplay:Boolean=requestedAutoplay){
   exhausted.clear();recoveryBudget.reset();videoFailedRoutes.clear()
+  resetAutoHopWindow()
   recovery.reset(routeIndex);replayRecovery.reset(replayRoutes().indexOf(routeIndex))
   attempt(current,routeIndex,autoplay)
  }
+ private fun resetAutoHopWindow(){autoChannelHops=0;softChannelHops=0;quietRecovery=false}
  private fun waitForNetwork(){
   if(waitingForNetwork)return
   waitingForNetwork=true
@@ -124,6 +156,7 @@ class PlaybackSession(private val context:Context,initial:Channel,private val sc
   clearWarm();preloadPool.releaseBorrowed();preloader.clearFailures()
  }
  private var direction=1;private var closed=false;private var recovering=false
+ private var autoChannelHops=0;private var softChannelHops=0
  private var foreground=true;private var resumeMain=false;private var resumePosition=0L;private var pendingPosition:Long?=null
  private val recovery get()=playbackRecovery.liveRoutes
  private val replayRecovery get()=playbackRecovery.replayRoutes
@@ -134,9 +167,16 @@ class PlaybackSession(private val context:Context,initial:Channel,private val sc
   val historyRoute=if(decoderContext.isBlank())null else routeKey(current,routeIndex)
   val selector=androidx.media3.exoplayer.trackselection.DefaultTrackSelector(context)
   val softwareMime=decoderPreferences.videoSoftwareMime
-  if(softwareMime!=null)selector.setParameters(selector.buildUponParameters()
-   .setMaxVideoSize(1920,1080).setMaxVideoFrameRate(if(softwareMime in setOf("video/hevc","video/av01","video/x-vnd.on2.vp9"))30 else 60)
-   .setExceedVideoConstraintsIfNecessary(false))
+  // This TV renders 1080p. On multi-rendition HLS, choosing a 4K/high-bitrate
+  // variant only adds decoder and network work with no visible gain. Keep
+  // "exceed if necessary" so a single-rendition 4K source still plays.
+  val parameters=selector.buildUponParameters()
+   .setMaxVideoSize(1920,1080).setMaxVideoFrameRate(60).setMaxVideoBitrate(12_000_000)
+   .setExceedVideoConstraintsIfNecessary(true)
+  if(softwareMime!=null)parameters
+   .setMaxVideoFrameRate(30).setMaxVideoBitrate(5_000_000)
+   .setExceedVideoConstraintsIfNecessary(false)
+  selector.setParameters(parameters)
   return ExoPlayer.Builder(context,DecoderCompatibility.renderers(context,decoderPreferences.copy(discouragedVideoNames=historyRoute?.let{decoderHistory.discouraged(it)}?:emptySet())){mime->historyRoute?.let{decoderHistory.preferred(it,mime)}}).setTrackSelector(selector)
    .setAudioAttributes(AudioAttributes.Builder().setUsage(C.USAGE_MEDIA).setContentType(C.AUDIO_CONTENT_TYPE_MOVIE).build(),true)
    .setHandleAudioBecomingNoisy(true).setPlaybackLooper(preloadPool.looper).setLoadControl(preloadPool.loadControl).build()
@@ -183,11 +223,24 @@ class PlaybackSession(private val context:Context,initial:Channel,private val sc
   private fun valid()=target===player&&!closed&&serial==tuneSerial
   override fun onPlaybackStateChanged(state:Int){if(!valid())return;ready=state==Player.STATE_READY
    if(ready){if(rendered){timeoutJob?.cancel();recoveryBudget.pause()};loadingJob?.cancel();loading=false;if(!recovering&&target.playWhenReady)error=""}
-   if(state==Player.STATE_BUFFERING){stableJob?.cancel();if(foreground&&target.playWhenReady)watch(serial)}
-   if(ready&&rendered){stableJob?.cancel();stableJob=scope.launch{delay(30000);if(valid()&&target.isPlaying){exhausted.clear();recoveryBudget.reset();videoFailedRoutes.clear();recovery.reset(routeIndex);replayRecovery.reset(replayRoutes().indexOf(routeIndex))}}}
-   if(state==Player.STATE_ENDED){if(replay!=null)returnLive()else failWithReason("LIVE_STREAM_ENDED","直播流已结束",serial)}
+   if(state==Player.STATE_BUFFERING){stableJob?.cancel();if(warmJob?.isActive==true){warmJob?.cancel();clearWarm()};if(foreground&&target.playWhenReady)watch(serial)}
+   if(ready&&rendered){stableJob?.cancel();stableJob=scope.launch{delay(30000);if(valid()&&target.isPlaying){exhausted.clear();recoveryBudget.reset();videoFailedRoutes.clear();resetAutoHopWindow();recovery.reset(routeIndex);replayRecovery.reset(replayRoutes().indexOf(routeIndex))}};if(foreground&&replay==null&&warmJob?.isActive!=true)warmJob=scope.launch{delay(150);warm()}}
+   if(state==Player.STATE_ENDED){
+    // A normal end of a live feed is not a route failure. Recording it here
+    // repeatedly poisoned recentFailures/RouteFailureJournal even after the
+    // first frame had cleared them. Keep the last frame and state the fact.
+    if(replay!=null)returnLive()else{
+     ready=false;rendered=false;loading=false
+     error="直播流已结束"
+     timeoutJob?.cancel();loadingJob?.cancel();recoveryBudget.pause()
+     // Auto-hop as before, but without recording a route failure. A normal
+     // end of a live edge is not evidence that the route is unhealthy.
+     failed("直播流已结束",serial,false)
+    }
+   }
   }
-  override fun onRenderedFirstFrame(){if(!valid())return;rendered=true;surfaceHasFrame=true;recoveryBudget.pause();lastVideoFormat=target.videoFormat;target.videoFormat?.let{decoderHistory.success(routeKey(current,routeIndex),it.sampleMimeType.orEmpty(),decoderName)};lastGoodRoutes[current.id]=routeKey(current,routeIndex);preloadPool.releaseBorrowed();firstFrameMs=android.os.SystemClock.elapsedRealtime()-tuneStarted;timeoutJob?.cancel();loadingJob?.cancel();loading=false;stableJob?.cancel();stableJob=scope.launch{delay(30000);if(valid()&&target.isPlaying){exhausted.clear();recoveryBudget.reset();videoFailedRoutes.clear();recovery.reset(routeIndex);replayRecovery.reset(replayRoutes().indexOf(routeIndex))}};warmJob?.cancel();warmJob=scope.launch{delay(500);warm()}}
+  override fun onRenderedFirstFrame(){if(!valid())return;rendered=true;surfaceHasFrame=true;recordVideoAspect(target.videoSize.width,target.videoSize.height,target.videoSize.pixelWidthHeightRatio);quietRecovery=false;currentRoute?.let(RouteHealth::markPlaybackSuccess);RouteFailureJournal.clear(routeKey(current,routeIndex));recentFailures.clear();recoveryBudget.pause();lastVideoFormat=target.videoFormat;target.videoFormat?.let{decoderHistory.success(routeKey(current,routeIndex),it.sampleMimeType.orEmpty(),decoderName)};lastGoodRoutes[current.id]=routeKey(current,routeIndex);preloadPool.releaseBorrowed();firstFrameMs=android.os.SystemClock.elapsedRealtime()-tuneStarted;timeoutJob?.cancel();loadingJob?.cancel();loading=false;stableJob?.cancel();stableJob=scope.launch{delay(30000);if(valid()&&target.isPlaying){exhausted.clear();recoveryBudget.reset();videoFailedRoutes.clear();resetAutoHopWindow();recovery.reset(routeIndex);replayRecovery.reset(replayRoutes().indexOf(routeIndex))}};warmJob?.cancel();warmJob=scope.launch{delay(150);warm()}}
+  override fun onVideoSizeChanged(videoSize:VideoSize){if(valid())recordVideoAspect(videoSize.width,videoSize.height,videoSize.pixelWidthHeightRatio)}
   override fun onPlayWhenReadyChanged(playWhenReady:Boolean,reason:Int){if(!valid())return
    if(!playWhenReady){timeoutJob?.cancel();recoveryBudget.pause()}
    else if(foreground&&(!ready||!rendered)){recoveryBudget.enter(current.id);watch(serial)}
@@ -195,15 +248,17 @@ class PlaybackSession(private val context:Context,initial:Channel,private val sc
   override fun onTracksChanged(tracks:Tracks){if(valid()){
    if(foreground&&!recovering&&!offline()){
     val video=unsupportedTrackFormat(tracks,C.TRACK_TYPE_VIDEO)
-    if(video!=null){videoFailedRoutes+=routeIndex;if(!((if(replay!=null)replayRoutes()else current.playbackRoutes.indices.toList()).all{it in videoFailedRoutes}&&trySoftwareVideo(video))){failWithReason("UNSUPPORTED_VIDEO "+video.sampleMimeType,"当前设备暂无可用视频解码器",serial)};return}
-    unsupportedAudioFormat(tracks)?.let{format->if(!tryAudioDecoder(format,false)){failWithReason("UNSUPPORTED_AUDIO "+format.sampleMimeType,"当前设备暂无可用音轨解码器",serial)}}
+    if(video!=null){videoFailedRoutes+=routeIndex;if(!((if(replay!=null)replayRoutes()else current.playbackRoutes.indices.toList()).all{it in videoFailedRoutes}&&trySoftwareVideo(video))){failWithReason("UNSUPPORTED_VIDEO "+video.sampleMimeType,"当前设备暂无可用视频解码器",serial,true)};return}
+    unsupportedAudioFormat(tracks)?.let{format->if(!tryAudioDecoder(format,false)){failWithReason("UNSUPPORTED_AUDIO "+format.sampleMimeType,"当前设备暂无可用音轨解码器",serial,true)}}
    }
+   if(foreground&&!recovering&&!rendered)watch(serial)
   }}
   override fun onPlayerError(e:PlaybackException){if(valid()){
    val http=generateSequence<Throwable>(e){it.cause}.take(8).filterIsInstance<androidx.media3.datasource.HttpDataSource.InvalidResponseCodeException>().firstOrNull()?.responseCode
    val message=playbackFailureMessage(e,e.errorCode)
    recordFailure(e.errorCodeName+(http?.let{" HTTP $it"}?:""),message)
-   if(!tryDecoderRecovery(e))failed(message,serial)
+   val definitive=isDefinitiveRouteFailure(e)
+   if(!tryDecoderRecovery(e))failed(message,serial,definitive)
   }}
  }
  init{
@@ -253,43 +308,69 @@ class PlaybackSession(private val context:Context,initial:Channel,private val sc
   }
  }
  private fun watch(serial:Int){
+  if(closed||serial!=tuneSerial||!foreground)return
+  if(rendered){recoveryBudget.reset();return}
+  if(timeoutJob?.isActive==true&&watchSerial==serial)return
   timeoutJob?.cancel()
-  if(rendered)recoveryBudget.reset()
+  watchSerial=serial
   recoveryBudget.enter(current.id)
-  val wait=minOf((stallTimeoutMillis/2).coerceAtLeast(1),12000L,recoveryBudget.remaining(stallTimeoutMillis))
-  if(foreground)timeoutJob=scope.launch{delay(wait);if(serial==tuneSerial&&foreground&&(!ready||(!rendered&&player.currentTracks.groups.any{it.type==C.TRACK_TYPE_VIDEO}))&&player.playWhenReady){
-   failWithReason("FIRST_FRAME_OR_BUFFER_TIMEOUT","等待首帧或缓冲超时",serial)
-  }}
+  timeoutJob=scope.launch{
+   val started=android.os.SystemClock.elapsedRealtime()
+   var lastDataAt=started
+   var lastBytes=synchronized(this@PlaybackSession){byteCount}
+   while(isActive&&!closed&&serial==tuneSerial&&foreground){
+    val target=activePlayer?:return@launch
+    if((ready&&rendered)||!target.playWhenReady)return@launch
+    if(ready&&runCatching{target.currentTracks.groups.none{it.type==C.TRACK_TYPE_VIDEO}}.getOrDefault(false))return@launch
+    delay(500)
+    if(!isActive||closed||serial!=tuneSerial||!foreground)return@launch
+    val now=android.os.SystemClock.elapsedRealtime()
+    val bytes=synchronized(this@PlaybackSession){byteCount}
+    if(bytes>lastBytes){lastBytes=bytes;lastDataAt=now}
+    if(runCatching{target.bufferedPosition>0}.getOrDefault(false))lastDataAt=now
+    val failure=FirstFrameWatchdogPolicy.failure(now-started,now-lastDataAt,stallTimeoutMillis)
+    if(failure!=null){failWithReason(failure.code,failure.message,serial);return@launch}
+   }
+  }
  }
  fun applyPreloadSetting(){warmJob?.cancel();clearWarm();preloader.clearFailures();warmJob=scope.launch{warm()}}
- fun playReplay(channel:Channel,program:Program):Boolean{recoveryBudget.reset();videoFailedRoutes.clear();val i=preferredReplayRoute(channel,program,System.currentTimeMillis());if(i<0)return false;resumePosition=0;pendingPosition=null;replay=program;current=channel;replayRecovery.reset(replayRoutes().indexOf(i));exhausted.clear();recovery.reset(i);attempt(channel,i);return true}
+ fun playReplay(channel:Channel,program:Program):Boolean{recoveryBudget.reset();videoFailedRoutes.clear();resetAutoHopWindow();val i=preferredReplayRoute(channel,program,System.currentTimeMillis());if(i<0)return false;resumePosition=0;pendingPosition=null;replay=program;current=channel;replayRecovery.reset(replayRoutes().indexOf(i));exhausted.clear();recovery.reset(i);attempt(channel,i);return true}
  fun returnLive(){replay=null;tune(current)}
  fun tune(channel:Channel){direction=1;tuneChannel(channel)}
- private fun tuneChannel(channel:Channel){if(closed)return;recoveryBudget.reset();videoFailedRoutes.clear();if(channel.id!=current.id){manualDecoderMode="auto";manualDecoderMime=null;lastVideoFormat=null};recentFailures.clear();if(channel.id!=current.id){softwareAttempts.clear();audioRecoveryAttempts.clear()};replay=null;pendingPosition=null;resumePosition=0;exhausted.clear()
+ private fun tuneChannel(channel:Channel){if(closed)return;recoveryBudget.reset();videoFailedRoutes.clear();resetAutoHopWindow();if(channel.id!=current.id){manualDecoderMode="auto";manualDecoderMime=null;lastVideoFormat=null};recentFailures.clear();if(channel.id!=current.id){softwareAttempts.clear();audioRecoveryAttempts.clear()};replay=null;pendingPosition=null;resumePosition=0;exhausted.clear()
   val index=preferredRoute(channel)
   recovery.reset(index);attempt(channel,index)
  }
- private fun preferredRoute(channel:Channel):Int =
-  preloadPool.routeIndex(channel.id)?.takeIf{it in channel.playbackRoutes.indices}
-   ?:channel.playbackRoutes.indices.firstOrNull{routeKey(channel,it)==lastGoodRoutes[channel.id]}
-   ?:channel.playbackRoutes.indices.firstOrNull{decoderHistory.hasSuccess(routeKey(channel,it))}
-   ?:0
+ private fun preferredRoute(channel:Channel):Int {
+  val available=if(app.prefs.hideUnavailableRoutes)channel.playbackRoutes.indices.filter{RouteHealth.isAvailable(channel.playbackRoutes[it])}else channel.playbackRoutes.indices.toList()
+  if(available.isEmpty())return 0
+  return preloadPool.routeIndex(channel.id)?.takeIf{it in available}
+   ?:available.firstOrNull{routeKey(channel,it)==lastGoodRoutes[channel.id]}
+   ?:available.firstOrNull{decoderHistory.hasSuccess(routeKey(channel,it))}
+   ?:available.first()
+ }
  fun chooseRoute(index:Int):Boolean{
   if(index !in current.playbackRoutes.indices||index==routeIndex)return false
-  recoveryBudget.reset();videoFailedRoutes.clear()
+  recoveryBudget.reset();videoFailedRoutes.clear();resetAutoHopWindow()
   if(replay!=null&&replayAddress(current.playbackRoutes[index],replay!!,System.currentTimeMillis())==null)return false
   if(replay!=null){pendingPosition=player.currentPosition.coerceAtLeast(0);replayRecovery.reset(replayRoutes().indexOf(index))};exhausted.clear();recovery.reset(index);attempt(current,index);return true
  }
  fun switchRoute(delta:Int):Boolean{
-  if(routeCount<2)return false
-  val next=(1 until routeCount).map{(routeIndex+delta*it+routeCount*it)%routeCount}.firstOrNull{replay==null||replayAddress(current.playbackRoutes[it],replay!!,System.currentTimeMillis())!=null}?:return false
-  return chooseRoute(next)
+  val visible=visibleRouteIndices()
+  if(visible.size<2)return false
+  val start=visible.indexOf(routeIndex).takeIf{it>=0}?:if(delta<0)visible.lastIndex else 0
+  for(step in 1 until visible.size){
+   val next=visible[(start+delta*step+visible.size*step)%visible.size]
+   if(replay==null||replayAddress(current.playbackRoutes[next],replay!!,System.currentTimeMillis())!=null)return chooseRoute(next)
+  }
+  return false
  }
  private fun attempt(channel:Channel,index:Int,autoplay:Boolean=true){
   if(closed)return
   retuneJob?.cancel();requestedAutoplay=autoplay
   timeoutJob?.cancel();retryJob?.cancel();prepareJob?.cancel();stableJob?.cancel()
-  current=channel;routeIndex=index;ready=false;rendered=false;tuneSerial++
+  val routeChanged=current.id!=channel.id||routeIndex!=index
+  current=channel;routeIndex=index;aspect=app.prefs.routeAspect(aspectKey(channel,index));if(routeChanged)videoAspect=0f;ready=false;rendered=false;tuneSerial++
   if(beforeRetune!=null&&foreground){
    rendered=false
    retuneJob=scope.launch(start=CoroutineStart.UNDISPATCHED){beforeRetune?.invoke();ensureActive();if(!closed&&foreground)attemptPrepared(channel,index,autoplay)}
@@ -317,7 +398,7 @@ class PlaybackSession(private val context:Context,initial:Channel,private val sc
   val cached=if(replay==null&&decoderPreferences.defaultSelection)preloadPool.take(channel.id,index)else null
   val target=makePlayer()
   activePlayer=target;surfaceHasFrame=false
-  if(cached?.ready==true)warmHits++ else warmMisses++
+  if(cached!=null){warmHits++;if(cached.ready)warmReadyHits++}else warmMisses++
   clearWarm()
   old?.release();preloadPool.releaseBorrowed();decoderName="";softwareDecoder=false;audioDecoderName="";audioSoftwareDecoder=false
   target.addAnalyticsListener(object:androidx.media3.exoplayer.analytics.AnalyticsListener {
@@ -338,11 +419,16 @@ class PlaybackSession(private val context:Context,initial:Channel,private val sc
   if(cached!=null){preloadPool.adopt(cached);target.setMediaSource(cached.source);target.prepare();target.playWhenReady=foreground&&autoplay;return}
   prepareJob=scope.launch{
    try{val media=sourceFactory.create(channel,index,replay);ensureActive();if(serial==tuneSerial&&!closed){val position=pendingPosition;pendingPosition=null;if(position!=null)target.setMediaSource(media,position)else target.setMediaSource(media);target.prepare();target.playWhenReady=foreground&&autoplay}}
-   catch(e:CancellationException){throw e}catch(e:Exception){failWithReason(e.javaClass.simpleName,playbackFailureMessage(e),serial)}
+   catch(e:CancellationException){throw e}catch(e:Exception){failWithReason(e.javaClass.simpleName,playbackFailureMessage(e),serial,isDefinitiveRouteFailure(e))}
   }
  }
- private fun failed(message:String,serial:Int){
+ private fun failed(message:String,serial:Int,definitive:Boolean=false){
   if(closed||serial!=tuneSerial||recovering||!foreground)return
+  // Both the player callback and the prepare/resolve exception path converge
+  // here. Mark the route that actually failed before the retry job advances
+  // current/routeIndex; otherwise the 404 card stays visible until the next
+  // five-minute idle sweep.
+  if(definitive)currentRoute?.let(RouteHealth::markPlaybackDefinitiveFailure)
   if(offline()){
    if(replay!=null)pendingPosition=pendingPosition?:player.currentPosition.coerceAtLeast(resumePosition)
    waitForNetwork()
@@ -350,17 +436,42 @@ class PlaybackSession(private val context:Context,initial:Channel,private val sc
   }
   stableJob?.cancel();recoveryBudget.enter(current.id)
   if(replay!=null){
-   recovering=true;loadingJob?.cancel();timeoutJob?.cancel();loading=false
+   recovering=true;quietRecovery=true;loadingJob?.cancel();timeoutJob?.cancel();loading=false
    resumePosition=player.currentPosition.coerceAtLeast(resumePosition);pendingPosition=resumePosition
    val eligible=replayRoutes();val next=if(recoveryBudget.remaining(stallTimeoutMillis)<=0)null else replayRecovery.next(eligible.size,eligible.indexOf(routeIndex))?.let{eligible[it]}
-   if(next==null){error="回放暂不可用，可在快捷菜单中返回直播\n$message";return}
+   if(next==null){quietRecovery=false;error="回放暂不可用，可在快捷菜单中返回直播\n$message";return}
    val retry=next;retryJob=scope.launch{delay(1000);if(!closed&&serial==tuneSerial&&foreground){if(offline())waitForNetwork()else attempt(current,retry)}};return
   }
-  recovering=true;ready=false;loadingJob?.cancel();timeoutJob?.cancel();loading=false
-  val nextRoute=if(recoveryBudget.remaining(stallTimeoutMillis)<=0)null else recovery.next(routeCount,routeIndex)
+  recovering=true;quietRecovery=true;ready=false;loadingJob?.cancel();timeoutJob?.cancel();loading=false
+  var nextRoute=if(recoveryBudget.remaining(stallTimeoutMillis)<=0)null else recovery.next(routeCount,routeIndex)
+  while(nextRoute!=null&&!RouteHealth.isAvailable(current.playbackRoutes[nextRoute]))nextRoute=recovery.next(routeCount,nextRoute)
   val channel=current
-  val nextChannel=if(nextRoute==null){exhausted+=channel.id;val all=app.channels.channels;val at=all.indexOfFirst{it.id==channel.id};val remaining=PreloadPolicy.indices(all.size,at,direction).map(all::get).filterNot{it.id in exhausted};remaining.firstOrNull{!preloader.confirmedUnavailable(it)}?:remaining.firstOrNull()}else null
-  if(nextRoute==null&&nextChannel==null){player.pause();error="暂无可用频道\n$message";return}
+  var searchPaused=false
+  val nextChannel=if(nextRoute==null){
+   exhausted+=channel.id
+   val hide=app.prefs.hideUnavailableRoutes
+   // Keep the failing channel at its original position. Appending it to the
+   // visible list put it last, so a forward search had no candidate after it.
+   val ordered=app.channels.displayChannels
+   if(!AutoRecoveryPolicy.canHop(autoChannelHops,softChannelHops,definitive,ordered.size)){
+    // A large lineup is capped for safety. Only claim "no channels" when the
+    // whole visible list was actually exhausted; otherwise say we paused.
+    searchPaused=AutoRecoveryPolicy.searchPaused(autoChannelHops,ordered.size)
+    null
+   } else {
+    val nearby=fallbackCandidates(channel,ordered)
+    val healthy=nearby.filter{it.id!=channel.id && it.id !in exhausted &&
+      (!hide || RouteHealth.isChannelAvailable(it))}
+    // A warm-up failure is only a hint. It must never suppress the last
+    // visibly healthy neighbour, otherwise a stale preload result turns a
+    // recoverable 404 into "no channels available" without any HTTP attempt.
+    val next=healthy.firstOrNull{!preloader.confirmedUnavailable(it)}?:healthy.firstOrNull()
+    android.util.Log.w("NextTVSwitch","dir=$direction size=${ordered.size} cur=${channel.name}#${channel.number} all=${app.channels.channels.size} hidden=${app.channels.hiddenGroupChannels.size} exhausted=${exhausted.size} soft=$softChannelHops auto=$autoChannelHops definitive=$definitive candidates=${nearby.size} healthy=${healthy.size} warmBlocked=${healthy.count(preloader::confirmedUnavailable)} chosen=${next?.name}")
+    next
+   }
+  }else null
+  if(nextChannel!=null){if(definitive)autoChannelHops++ else softChannelHops++}
+  if(nextRoute==null&&nextChannel==null){quietRecovery=false;player.pause();error=(if(searchPaused)"自动切换已暂停，可稍后重试\n" else "暂无可用频道\n")+message;return}
   retryJob=scope.launch{
    delay(if(nextRoute!=null&&routeCount==1)1000 else 300)
    if(closed||serial!=tuneSerial||!foreground)return@launch
@@ -370,19 +481,44 @@ class PlaybackSession(private val context:Context,initial:Channel,private val sc
   }
  }
  fun seekReplay(position:Long){if(replay==null)return;val duration=player.duration.takeIf{it>0}?:((replay!!.stop-replay!!.start).coerceAtLeast(1));player.seekTo(position.coerceIn(0,(duration-1000).coerceAtLeast(0)));resumePosition=player.currentPosition}
+ private fun fallbackCandidates(channel:Channel,ordered:List<Channel>):List<Channel>{
+  if(ordered.isEmpty())return emptyList()
+  val all=app.channels.channels
+  if(all.any{it.id==channel.id}){
+   val ids=ChannelSwitchPolicy.directionalIds(all.map{it.id},ordered.map{it.id},channel.id,direction)
+   return ids.mapNotNull{id->ordered.firstOrNull{it.id==id}}
+  }
+  // Last-resort for a channel removed by a source refresh: walk the visible list
+  // by its original channel number, still honouring the current direction.
+  return if(direction>0){
+   ordered.filter{it.id!=channel.id && it.number>channel.number}
+  }else{
+   ordered.filter{it.id!=channel.id && it.number<channel.number}.asReversed()
+  }
+ }
  fun zap(delta:Int) {
-  val channels=app.channels.channels
+  val channels=app.channels.displayChannels
   if(channels.isEmpty()||delta==0)return
   direction=if(delta<0)-1 else 1
-  val index=channels.indexOfFirst{it.id==current.id}
-  val candidates=PreloadPolicy.indices(channels.size,index,direction,PreloadPolicy.MAX_CHANNELS).map(channels::get)
-  val target=candidates.firstOrNull{!preloader.confirmedUnavailable(it)}?:candidates.firstOrNull()
-   ?:channels.getOrNull(index)?:channels.first()
+  val candidates=fallbackCandidates(current,channels)
+  val target=candidates.firstOrNull{!preloader.confirmedUnavailable(it)}?:candidates.firstOrNull()?:return
   tuneChannel(target)
+ }
+ /** Retry the current channel/route without leaving the player. */
+ fun retryCurrent(){
+  if(closed)return
+  error="";quietRecovery=false;recovering=false
+  if(offline()){waitForNetwork();return}
+  recoveryBudget.reset();videoFailedRoutes.clear();exhausted.clear();resetAutoHopWindow()
+  recovery.reset(routeIndex);replayRecovery.reset(replayRoutes().indexOf(routeIndex))
+  attempt(current,routeIndex,true)
  }
  private suspend fun warm(){
   val serial=tuneSerial
-  preloader.warm(current.id){serial==tuneSerial&&!closed&&foreground&&replay==null&&!offline()}
+  val direction=direction
+  preloader.warm(current.id,direction){
+   serial==tuneSerial&&!closed&&foreground&&replay==null&&!offline()&&!loading&&!recovering
+  }
  }
  data class DecoderChoice(val id:String,val label:String,val detail:String,val enabled:Boolean=true)
  val selectedDecoderId get()=manualDecoderMode
@@ -405,7 +541,7 @@ class PlaybackSession(private val context:Context,initial:Channel,private val sc
  fun setForeground(value:Boolean){if(foreground==value||closed)return;foreground=value
   if(!value){val pendingRetune=retuneJob?.isActive==true;retuneJob?.cancel();stableJob?.cancel();resumeMain=if(pendingRetune||waitingForNetwork)requestedAutoplay else player.playWhenReady;if(!pendingRetune&&replay!=null&&player.currentPosition>0)resumePosition=player.currentPosition;if(LaunchPolicy.resetOnReturn(context))player.stop()else player.pause();prepareJob?.cancel();retryJob?.cancel();recovering=false;clearWarm();preloader.clearFailures();warmJob?.cancel();timeoutJob?.cancel()}
   else if(waitingForNetwork)resumeAfterNetworkWait()
-  else{recoveryBudget.reset();if(player.playbackState==Player.STATE_IDLE||player.playerError!=null||(!ready&&!rendered)){pendingPosition=if(replay!=null)resumePosition else null;attempt(current,routeIndex,resumeMain)}else if(resumeMain){player.play();if(!ready)watch(tuneSerial);warmJob=scope.launch{delay(500);warm()}}}
+  else{recoveryBudget.reset();if(player.playbackState==Player.STATE_IDLE||player.playerError!=null||(!ready&&!rendered)){pendingPosition=if(replay!=null)resumePosition else null;attempt(current,routeIndex,resumeMain)}else if(resumeMain){player.play();if(!ready)watch(tuneSerial);warmJob=scope.launch{delay(150);warm()}}}
  }
  fun release(){retuneJob?.cancel();network.unregister(networkCallback);stableJob?.cancel();if(active===this){active=null;app.channels.onChannelsChanged=null};closed=true;rateJob?.cancel();loadingJob?.cancel();timeoutJob?.cancel();prepareJob?.cancel();warmJob?.cancel();retryJob?.cancel();player.release();clearWarm();preloadPool.release()}
 }

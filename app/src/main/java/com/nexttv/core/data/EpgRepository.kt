@@ -4,8 +4,16 @@ package com.nexttv.core.data
 
 import com.nexttv.core.io.*
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.sync.Semaphore
+import kotlinx.coroutines.sync.withPermit
 
 import androidx.compose.runtime.*
+import androidx.core.net.toUri
 import android.content.Context
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ensureActive
@@ -23,6 +31,9 @@ import java.time.ZoneId
 import java.util.Locale
 import java.util.TimeZone
 
+/** 304 是条件请求命中缓存，不是重定向；不能要求 Location。 */
+internal fun isEpgRedirect(status:Int)=status in 300..399&&status!=304
+
 /**
  * XMLTV 电子节目单。支持远程 URL 与本地文件，解析结果落盘缓存。
  */
@@ -34,13 +45,16 @@ class EpgRepository(private val context: Context, private val prefs: Prefs) {
 
     private data class Feed(val parsed:XmltvFeed,val time:Long)
     private val feeds=java.util.concurrent.ConcurrentHashMap<String,Feed>()
+    private val aggregate=EpgAggregateLimiter()
     var loaded=false;private set
     var updatedAt=0L;private set
     var lastError="";private set
     private fun sources()=com.nexttv.core.App.get().channels.sources.filter{it.enabled&&it.epgUrl.isNotBlank()}
     private fun urls()=(listOf(prefs.epgUrl)+sources().map{it.epgUrl}).filter{it.isNotBlank()}.distinct()
     private fun file(url:String):File {val name=java.security.MessageDigest.getInstance("SHA-256").digest(url.toByteArray()).joinToString(""){"%02x".format(it)};return File(context.filesDir,"epg_feeds/$name.json")}
-    private fun updateState(){lookup.clear();val activeUrls=urls().toSet();feeds.keys.retainAll(activeUrls);val active=activeUrls.mapNotNull{feeds[it]};loaded=active.any{it.parsed.programmes.isNotEmpty()};updatedAt=active.maxOfOrNull{it.time}?:0L;revision++}
+    private fun updateState(){lookup.clear();val activeUrls=urls().toSet();feeds.keys.retainAll(activeUrls);aggregate.retain(activeUrls);cleanupOrphans(activeUrls);val active=activeUrls.mapNotNull{feeds[it]};loaded=active.any{it.parsed.programmes.isNotEmpty()};updatedAt=active.maxOfOrNull{it.time}?:0L;revision++}
+    fun clearMemoryCache(){feeds.clear();lookup.clear();lookupContext="";aggregate.retain(emptySet());loaded=false;updatedAt=0L;lastError="";revision++}
+
     fun loadCache(){
         val before=feeds.toMap()
         urls().take(16).filterNot{feeds.containsKey(it)}.forEach{url->val f=file(url);if(f.exists()||File(f.path+".bak").exists())runCatching{
@@ -71,10 +85,13 @@ class EpgRepository(private val context: Context, private val prefs: Prefs) {
                                 val key=reader.nextName();chars+=key.length;if(key.length>ImportPolicy.FIELD_CHARS)throw ImportLimitException("节目字段过长");destination[key]=text()
                             };reader.endObject()}
                         else->reader.skipValue()
-                    }};reader.endObject();Feed(XmltvFeed(map,alias,names),time)
+                    }};reader.endObject()
+                    val checked=(readMeta(url)?.checkedAt?:0L).coerceAtMost(System.currentTimeMillis())
+                    Feed(XmltvFeed(map,alias,names),maxOf(time,checked))
                 }
             }
-            synchronized(feeds){checkAggregate(url,value.parsed);if((feeds[url]?.time?:0)<=value.time)feeds[url]=value}
+            if(!aggregate.admit(url,programmeCount(value.parsed),epgTextWeight(value.parsed.programmes,value.parsed.aliases,value.parsed.displayNames)))throw ImportLimitException("节目单总节目数量超过上限")
+            synchronized(feeds){if((feeds[url]?.time?:0)<=value.time)feeds[url]=value}
         }}
         if(before!=feeds||feeds.keys.any{it !in urls()}||!loaded)updateState()
     }
@@ -84,56 +101,118 @@ class EpgRepository(private val context: Context, private val prefs: Prefs) {
         if(requested.size>16){lastError="节目单来源超过16个，请减少后重试";return@withContext false}
         if(requested.isEmpty()){updateState();lastError="没有单独订阅或播放源内置节目单";return@withContext false}
         if(requested.any{!feeds.containsKey(it)})loadCache()
-        var success=false;var manualError="";var sourceError=""
-        val refreshStart=System.nanoTime()
-        for(url in requested){
-            kotlinx.coroutines.currentCoroutineContext().ensureActive()
-            val cached=feeds[url]
-            if(!force&&cached!=null&&System.currentTimeMillis()-cached.time<STALE_MS){success=true;continue}
-            try{
-                val remaining=60000-(System.nanoTime()-refreshStart)/1_000_000
-                if(remaining<=0)throw ImportLimitException("节目单刷新总耗时超过上限")
-                val job=kotlinx.coroutines.currentCoroutineContext()[Job]
-                ImportBudget("节目单",minOf(ImportPolicy.IMPORT_MS,remaining),cancelled={job?.isActive==false}).use{budget->
-                 val stream=open(url,budget)?:error("无法打开节目单")
-                 val parsed=stream.use { readXmltvFeed(budget.input(decodedInput(budget.input(it,ImportPolicy.EPG_WIRE_BYTES)),ImportPolicy.EPG_XML_BYTES), budget, ::normalize) }
-                 if(parsed.programmes.isEmpty())error("节目单为空")
-                 budget.check();checkAggregate(url,parsed)
-                 val value=Feed(parsed,System.currentTimeMillis());saveCache(url,value,budget)
-                 budget.check();feeds[url]=value;success=true
-                }
-            }catch(e:kotlinx.coroutines.CancellationException){throw e}catch(e:Exception){if(url==manual)manualError=e.message?:"单独节目单刷新失败"else sourceError=e.message?:"内置节目单刷新失败"}
+        val outcomes=coroutineScope{
+            val gate=Semaphore(EPG_CONCURRENCY)
+            requested.map{url->async{
+                gate.withPermit{refreshOne(url,manual,force)}
+            }}.awaitAll()
         }
+        val success=outcomes.any{it.ok}
+        val manualError=outcomes.firstOrNull{it.url==manual&&!it.ok}?.error.orEmpty()
+        val sourceError=outcomes.firstOrNull{it.url!=manual&&!it.ok}?.error.orEmpty()
         updateState();if(prefs.epgUrl==manual)lastError=manualError.ifBlank{if(sourceError.isNotBlank())"部分源内置节目单更新失败：$sourceError" else ""}
         success
     }}
 
-    private fun open(url: String,budget:ImportBudget): java.io.InputStream? {
+    private data class RefreshOutcome(val url:String,val ok:Boolean,val error:String)
+
+    /** 单个节目单源：独立 30 s 预算，失败只影响该源，不再被全局 60 s 排队饿死。 */
+    private suspend fun refreshOne(url:String,manual:String,force:Boolean):RefreshOutcome{
+        try{
+            val cached=feeds[url]
+            if(!force&&cached!=null&&System.currentTimeMillis()-cached.time<STALE_MS)return RefreshOutcome(url,true,"")
+            val job=currentCoroutineContext()[Job]
+            ImportBudget("节目单",ImportPolicy.IMPORT_MS,cancelled={job?.isActive==false}).use{budget->
+                val meta=readMeta(url)
+                val opened=open(url,budget,meta)?:error("无法打开节目单")
+                if(opened.notModified){
+                    val previous=cached?:error("服务器返回 304，但本地没有节目单缓存")
+                    val value=Feed(previous.parsed,System.currentTimeMillis())
+                    synchronized(feeds){feeds[url]=value}
+                    // 304 only needs a fresh validation timestamp. Rewriting the
+                    // whole EPG here would make a cache write failure fail the
+                    // refresh, so persist the tiny meta file instead; loadCache
+                    // folds its checkedAt into the feed timestamp.
+                    saveMeta(url,opened.etag,opened.lastModified)
+                    return@use
+                }
+                val stream=opened.stream?:error("无法打开节目单")
+                val parsed=stream.use { readXmltvFeed(budget.input(decodedInput(budget.input(it,ImportPolicy.EPG_WIRE_BYTES)),ImportPolicy.EPG_XML_BYTES), budget, ::normalize) }
+                if(parsed.programmes.isEmpty())error("节目单为空")
+                budget.check()
+                if(!aggregate.admit(url,programmeCount(parsed),epgTextWeight(parsed.programmes,parsed.aliases,parsed.displayNames)))throw ImportLimitException("节目单总节目数量超过上限")
+                val value=Feed(parsed,System.currentTimeMillis())
+                // Reserve first, then publish in memory; cache persistence must not reopen the cap race.
+                synchronized(feeds){feeds[url]=value}
+                saveCache(url,value,budget)
+                saveMeta(url,opened.etag,opened.lastModified)
+                budget.check()
+            }
+            return RefreshOutcome(url,true,"")
+        }catch(e:kotlinx.coroutines.CancellationException){throw e}
+        catch(e:Exception){return RefreshOutcome(url,false,e.message?:if(url==manual)"单独节目单刷新失败"else"内置节目单刷新失败")}
+    }
+
+    private data class CacheMeta(val etag:String?,val lastModified:String?,val checkedAt:Long=0L)
+    private data class OpenFeed(val stream:java.io.InputStream?,val etag:String?,val lastModified:String?,val notModified:Boolean=false)
+
+    private fun metaFile(url:String)=File(file(url).path+".meta")
+    private fun readMeta(url:String):CacheMeta? = runCatching{
+        val f=metaFile(url);if(!f.exists())return@runCatching null
+        val json=JSONObject(f.readText());CacheMeta(json.optString("etag").takeIf{it.isNotBlank()},json.optString("lastModified").takeIf{it.isNotBlank()},json.optLong("checkedAt"))
+    }.getOrNull()
+    private fun saveMeta(url:String,etag:String?,lastModified:String?){
+        if(etag.isNullOrBlank()&&lastModified.isNullOrBlank()){metaFile(url).delete();return}
+        val atomic=android.util.AtomicFile(metaFile(url));val out=atomic.startWrite()
+        try{out.write(JSONObject().put("etag",etag.orEmpty()).put("lastModified",lastModified.orEmpty()).put("checkedAt",System.currentTimeMillis()).toString().toByteArray(Charsets.UTF_8));atomic.finishWrite(out)}
+        catch(e:Exception){atomic.failWrite(out)}
+    }
+
+    private fun open(url: String,budget:ImportBudget,meta:CacheMeta?): OpenFeed? {
+        if (prefs.httpsOnly && url.startsWith("http://", true)) throw IllegalStateException("已开启仅 HTTPS，拒绝该节目单地址")
         if (url.startsWith("content://") || url.startsWith("/") || url.startsWith("file:")) {
             val u = url.removePrefix("file://")
-            return if (u.startsWith("content://")) {
-                context.contentResolver.openInputStream(android.net.Uri.parse(u))
+            return OpenFeed(if (u.startsWith("content://")) {
+                context.contentResolver.openInputStream(u.toUri())
             } else {
                 (if(url.startsWith("file:"))File(java.net.URI(url))else File(u)).inputStream()
-            }
+            }, null, null)
         }
-        val conn = URL(url).openConnection() as HttpURLConnection
-        conn.connectTimeout = 15000
-        conn.readTimeout = 30000
         val source=sources().firstOrNull{it.epgUrl==url}
-        ChannelRepository.parseHeaders(source?.headers.orEmpty()).forEach{(k,v)->conn.setRequestProperty(k,v)}
-        conn.setRequestProperty("User-Agent",source?.userAgent?.ifBlank{prefs.defaultUserAgent}?:prefs.defaultUserAgent)
-        val referer=source?.referer?.ifBlank{prefs.defaultReferer}?:prefs.defaultReferer
-        if(referer.isNotBlank())conn.setRequestProperty("Referer",referer)
-        conn.setRequestProperty("Accept-Encoding","identity")
-        budget.watch{conn.disconnect()}
-        val status = conn.responseCode
-        if (status !in 200..299) {
-            conn.disconnect()
-            throw IllegalStateException("HTTP $status")
+        var customHeaders=ChannelRepository.parseHeaders(source?.headers.orEmpty())
+        var current=URL(url)
+        repeat(5){
+            val conn=current.openConnection() as HttpURLConnection
+            conn.connectTimeout=15000
+            conn.readTimeout=30000
+            conn.instanceFollowRedirects=false
+            conn.setRequestProperty("User-Agent",source?.userAgent?.ifBlank{prefs.defaultUserAgent}?:prefs.defaultUserAgent)
+            val referer=source?.referer?.ifBlank{prefs.defaultReferer}?:prefs.defaultReferer
+            if(referer.isNotBlank())conn.setRequestProperty("Referer",referer)
+            conn.setRequestProperty("Accept-Encoding","gzip")
+            meta?.etag?.let{conn.setRequestProperty("If-None-Match",it)}
+            meta?.lastModified?.let{conn.setRequestProperty("If-Modified-Since",it)}
+            customHeaders.forEach{(k,v)->conn.setRequestProperty(k,v)}
+            budget.watch{conn.disconnect()}
+            val status=conn.responseCode
+            if(isEpgRedirect(status)){
+                val location=conn.getHeaderField("Location")?:run{conn.disconnect();throw IllegalStateException("HTTP $status 缺少重定向地址")}
+                val next=URL(current,location)
+                if(next.protocol !in setOf("http","https")){conn.disconnect();throw IllegalStateException("重定向到不支持的协议")}
+                if(current.protocol=="https"&&next.protocol!="https"){conn.disconnect();throw IllegalStateException("拒绝从 HTTPS 降级到 HTTP 的重定向")}
+                if(next.host!=current.host)customHeaders=emptyMap()
+                conn.disconnect();current=next;return@repeat
+            }
+            if(status==304){
+                val etag=conn.getHeaderField("ETag")?:meta?.etag
+                val lastModified=conn.getHeaderField("Last-Modified")?:meta?.lastModified
+                conn.disconnect();return OpenFeed(null,etag,lastModified,true)
+            }
+            if(status !in 200..299){conn.disconnect();throw IllegalStateException("HTTP $status")}
+            if((conn.getHeaderField("Content-Length")?.toLongOrNull()?:0)>ImportPolicy.EPG_WIRE_BYTES){conn.disconnect();throw ImportLimitException("节目单下载大小超过上限")}
+            return OpenFeed(object:java.io.FilterInputStream(conn.inputStream){override fun close(){try{super.close()}finally{conn.disconnect()}}},conn.getHeaderField("ETag"),conn.getHeaderField("Last-Modified"))
         }
-        if((conn.getHeaderField("Content-Length")?.toLongOrNull()?:0)>ImportPolicy.EPG_WIRE_BYTES)throw ImportLimitException("节目单下载大小超过上限")
-        return object:java.io.FilterInputStream(conn.inputStream){override fun close(){try{super.close()}finally{conn.disconnect()}}}
+        throw IllegalStateException("重定向次数过多")
     }
 
     /** 归一化：去掉分辨率后缀、空格与常见修饰，便于和 xmltv 显示名匹配 */
@@ -174,12 +253,7 @@ class EpgRepository(private val context: Context, private val prefs: Prefs) {
         return programsFor(channel).filter { it.stop > start && it.start < end }
     }
 
-    private fun checkAggregate(url:String,parsed:XmltvFeed){
-        val active=urls().toSet()
-        val all=feeds.filterKeys{it!=url&&it in active}.values.map{it.parsed}+parsed
-        if(all.sumOf{p->p.programmes.values.sumOf{it.size}}>ImportPolicy.TOTAL_PROGRAMMES)throw ImportLimitException("节目单总节目数量超过上限")
-        if(all.sumOf{p->p.programmes.values.sumOf{list->list.sumOf{it.title.length.toLong()+it.desc.length}}+p.aliases.entries.sumOf{it.key.length.toLong()+it.value.length}+p.displayNames.entries.sumOf{it.key.length.toLong()+it.value.length}}>ImportPolicy.TEXT_CHARS*2L)throw ImportLimitException("节目单总文本量超过上限")
-    }
+    private fun programmeCount(feed:XmltvFeed):Int=feed.programmes.values.sumOf{it.size}
     private fun saveCache(url:String,feed:Feed,budget:ImportBudget){
         val f=file(url);f.parentFile?.mkdirs();val atomic=android.util.AtomicFile(f);val output=atomic.startWrite()
         try{
@@ -190,12 +264,39 @@ class EpgRepository(private val context: Context, private val prefs: Prefs) {
             for((key,map) in listOf("alias" to feed.parsed.aliases,"names" to feed.parsed.displayNames)){writer.name(key).beginObject();map.forEach{(k,v)->writer.name(k).value(v)};writer.endObject()}
             writer.endObject();writer.flush();budget.check();atomic.finishWrite(output)
         }catch(e:Exception){atomic.failWrite(output);throw e}
+        trimCache(url)
+    }
+
+    private fun cleanupOrphans(activeUrls:Set<String>){
+        val dir=File(context.filesDir,"epg_feeds");if(!dir.exists())return
+        val active=activeUrls.mapTo(hashSetOf()){file(it).name}
+        dir.listFiles()?.forEach{f->
+            val normalized=f.name.removeSuffix(".bak").removeSuffix(".new").removeSuffix(".meta")
+            if(normalized !in active) f.delete()
+        }
+    }
+
+    /** Keep the feed just written, then evict the oldest files until the aggregate cap holds. */
+    private fun trimCache(keepUrl:String){
+        val dir=File(context.filesDir,"epg_feeds");if(!dir.exists())return
+        val keep=file(keepUrl).name
+        val files=dir.listFiles{it.isFile}?:return
+        var total=files.sumOf{it.length()}
+        if(total<=ImportPolicy.EPG_CACHE_TOTAL_BYTES)return
+        files.filterNot{it.name==keep||it.name=="$keep.bak"||it.name=="$keep.meta"}
+            .sortedBy{it.lastModified()}
+            .forEach{f->
+                if(total<=ImportPolicy.EPG_CACHE_TOTAL_BYTES)return@forEach
+                total-=f.length();f.delete()
+            }
     }
 
     companion object {
         private val SPACE_PATTERN=Regex("""\s+""")
         private val QUALITY_PATTERN=Regex("""1080[pi]|720[pi]|2160[pi]|480[pi]|576[pi]|4k|uhd|高清|超高清|标清|超清|高码""")
         private const val STALE_MS = 6 * 3600_000L
+        /** 同时下载/解析的节目单数量，避免 16 个源串行排队。 */
+        private const val EPG_CONCURRENCY = 3
     }
 }
 

@@ -64,7 +64,7 @@ class PlaybackRoutesInstrumentation:Instrumentation(){
    key(K.KEYCODE_BACK);await("settings next Back shows exit confirmation"){find("再按一次退出")!=null};key(K.KEYCODE_DPAD_LEFT);key(K.KEYCODE_DPAD_RIGHT)
    pass("settings scrolled Back returns page top + Settings nav; next Back prompts exit")
    click("频道");click("CCTV1综合");await("automatic alternate plays real video",35000){PlaybackSession.active?.let{it.current.id==multi.id&&it.routeIndex==1&&it.rendered}==true}
-   check(!tree().contains("画面比例"));pass("failed multi-route switches alternate and renders real video without shortcut menu")
+   check(!tree().contains("画幅"));pass("failed multi-route switches alternate and renders real video without shortcut menu")
    val engine=PlaybackSession.active!!;val audio=targetContext.getSystemService(Context.AUDIO_SERVICE)as AudioManager;val volume=audio.getStreamVolume(AudioManager.STREAM_MUSIC)
    key(K.KEYCODE_DPAD_LEFT);check(engine.routeIndex==0);key(K.KEYCODE_DPAD_RIGHT);await("manual route real video",35000){engine.routeIndex==1&&engine.rendered};check(audio.getStreamVolume(AudioManager.STREAM_MUSIC)==volume)
    pass("left/right changes route, preserves volume and cancels obsolete failed attempts")
@@ -79,7 +79,7 @@ class PlaybackRoutesInstrumentation:Instrumentation(){
    val singleBefore=hits.count{it.contains("/single ")}
    main{engine.tune(app.channels.channels.first{it.id==single.id})}
    await("single retry then next real video",40000){engine.current.id==next.id&&engine.rendered}
-   check(hits.count{it.contains("/single ")}-singleBefore==2){"single requests $hits"};check(!tree().contains("线路 ")||!tree().contains("画面比例"))
+   check(hits.count{it.contains("/single ")}-singleBefore==2){"single requests $hits"};check(!tree().contains("线路 ")||!tree().contains("画幅"))
    val serial=engine.tuneSerial;key(K.KEYCODE_DPAD_RIGHT);check(engine.tuneSerial==serial);check(find("线路 1/1")==null){"Unexpected single-route toast"};pass("single route retries once then next channel; single-route left/right has no toast or reload")
    val beforeSingle=hits.count{it.contains("/single ")}
    write(listOf(multi,good.copy(url=bad("alternate")),single,next))
@@ -89,9 +89,9 @@ class PlaybackRoutesInstrumentation:Instrumentation(){
    pass("exhausted multi-route advances, failing single retries, then next real channel renders")
    write(listOf(single));main{engine.tune(app.channels.channels.single())}
    await("bounded all-channel failure"){engine.error.isNotBlank()};val stopped=engine.tuneSerial;SystemClock.sleep(1800);check(engine.tuneSerial==stopped)
-   check(!tree().contains("画面比例"));pass("all channels exhausted stops recovery without looping or opening controls")
+   check(!tree().contains("画幅"));pass("all channels exhausted stops recovery without looping or opening controls")
    write(listOf(multi,good,single,next));main{engine.tune(app.channels.channels.first{it.id==next.id})};await("restore real video",35000){engine.rendered}
-   key(K.KEYCODE_MENU);await("explicit controls before exit"){tree().contains("画面比例")};key(K.KEYCODE_BACK);key(K.KEYCODE_BACK);await("live confirmation"){tree().contains("再按一次退出播放")};val live=Rect();find("再按一次退出播放")!!.getBoundsInScreen(live);saveShot("live-exit")
+   key(K.KEYCODE_MENU);await("explicit controls before exit"){tree().contains("画幅")};key(K.KEYCODE_BACK);key(K.KEYCODE_BACK);await("live confirmation"){tree().contains("再按一次退出播放")};val live=Rect();find("再按一次退出播放")!!.getBoundsInScreen(live);saveShot("live-exit")
    key(K.KEYCODE_BACK);await("home"){PlaybackSession.active==null};SystemClock.sleep(350);if(tree(focused()).trim()!="频道")key(K.KEYCODE_BACK);await("home top focus"){tree(focused()).trim()=="频道"};key(K.KEYCODE_BACK);await("home confirmation"){find("再按一次退出")!=null};val home=Rect();find("再按一次退出")!!.getBoundsInScreen(home)
    check(live.centerX()==home.centerX()&&live.centerY()==home.centerY()&&live.bottom==home.bottom){"Different exit anchors $live / $home"};pass("live and application exit notices share horizontal and vertical anchor")
    val content=results.joinToString("\n")+"\n${results.size} groups passed\n";File(targetContext.filesDir,"routes121-results.txt").writeText(content)
