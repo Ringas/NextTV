@@ -19,8 +19,15 @@ import kotlinx.coroutines.CompletableDeferred
 internal object PreloadActivity {
  private val active=java.util.concurrent.atomic.AtomicInteger()
  fun added(){active.incrementAndGet()}
- fun removed(){active.updateAndGet{value->if(value>0)value-1 else 0}}
- fun cleared(count:Int){active.updateAndGet{value->(value-count).coerceAtLeast(0)}}
+ fun removed(){decrement(1)}
+ fun cleared(count:Int){decrement(count)}
+ private fun decrement(count:Int){
+  while(true){
+   val current=active.get()
+   val next=(current-count).coerceAtLeast(0)
+   if(active.compareAndSet(current,next))return
+  }
+ }
  val count:Int get()=active.get()
 }
 
