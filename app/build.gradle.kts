@@ -56,7 +56,7 @@ tasks.matching { it.name == "preReleaseBuild" }.configureEach {
 android {
  packaging {
   resources {
-   excludes += setOf("assets/LICENSE.txt", "assets/licenses/**", "META-INF/LICENSE*", "META-INF/androidx/**/LICENSE.txt", "META-INF/androidx.*.version", "META-INF/version-control-info.textproto")
+   excludes += setOf("assets/LICENSE.txt", "assets/licenses/**", "META-INF/LICENSE*", "META-INF/androidx/**/LICENSE.txt", "META-INF/androidx.*.version", "META-INF/version-control-info.textproto", "junit/**", "org/junit/**", "org/hamcrest/**", "kotlin-tooling-metadata.json", "DebugProbesKt.bin")
   }
  }
 

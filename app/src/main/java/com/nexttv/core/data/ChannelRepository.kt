@@ -241,7 +241,7 @@ class ChannelRepository(private val context: Context, private val prefs: Prefs) 
             if(c.id!=id&&prefs.isFavorite(c.id)){if(!prefs.isFavorite(id))prefs.toggleFavorite(id);prefs.toggleFavorite(c.id)}
             if(prefs.lastChannelId==c.id)prefs.lastChannelId=id
             c.copy(id=id)
-        }
+        }.distinctBy{it.id}
         // Upgrade old IDs while old cached URL/name evidence is still available.
         rawChannels.forEach { old ->
             val id=M3uParser.stableChannelId(old.sourceId,old.name,old.tvgId)
@@ -345,7 +345,12 @@ class ChannelRepository(private val context: Context, private val prefs: Prefs) 
         val unavailable = staged.count { (id, file) ->
             runCatching { file.inputStream().use { cache.writeSourceCache(id, it) } }.getOrDefault(false).not()
         }
-        sources = batch.sources
+        sources = batch.sources.map { source ->
+            // A URL that parses to zero channels (HTML page, 404, unsupported
+            // manifest) must not stay enabled and masquerade as a live source.
+            if (source.enabled && source.channelCount == 0 && source.lastError.isNotBlank())
+                source.copy(enabled = false) else source
+        }
         val sourcesSaved = saveSources()
         prefs.removeFavorites(batch.expiredFavorites)
         applyChannels(batch.channels, persist = false)

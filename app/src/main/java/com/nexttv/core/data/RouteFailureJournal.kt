@@ -66,6 +66,12 @@ object RouteFailureJournal {
 
     fun get(key: String): RouteFailureRecord? = records[key]
 
+    /** A successful play clears stale history for that route only. */
+    @Synchronized
+    fun clear(key: String) {
+        if (hashKey.matches(key) && records.remove(key) != null) persist()
+    }
+
     fun recent(limit: Int = 1): List<RouteFailureRecord> =
         records.values.sortedByDescending { it.at }.take(limit.coerceAtLeast(1))
 

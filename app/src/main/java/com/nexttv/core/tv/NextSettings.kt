@@ -227,24 +227,26 @@ internal fun formatWindowResolution(width:Int,height:Int):String=if(width>0&&hei
  var ua by remember{mutableStateOf(p.defaultUserAgent)};var ref by remember{mutableStateOf(p.defaultReferer)}
  val first=remember{FocusRequester()};val second=remember{FocusRequester()};val save=remember{FocusRequester()}
  var editing by remember{mutableStateOf("")}
- TvDialog(REQUEST_PARAMETERS,onDismiss,keyboardSession=0,onKeyboardDismiss={editing=""}){
+ var keyboardSession by remember{mutableStateOf(0)}
+ val scroll=rememberScrollState()
+ TvDialog(REQUEST_PARAMETERS,onDismiss,keyboardSession=keyboardSession,onKeyboardDismiss={editing="";keyboardSession++}){
   val keyboard=LocalSoftwareKeyboardController.current
   val inputView=LocalView.current;val inWindowModal=LocalInWindowModal.current
   LaunchedEffect(Unit){awaitModalFocusWindow(inputView,inWindowModal);first.requestFocus()}
-  LaunchedEffect(editing){if(editing.isNotBlank()){withFrameNanos{};(if(editing=="User-Agent")first else second).requestFocus();keyboard?.show()}}
+  LaunchedEffect(editing){if(editing.isNotBlank()){withFrameNanos{};(if(editing=="Referer")first else second).requestFocus();keyboard?.show();withFrameNanos{};scroll.animateScrollTo(if(editing=="Referer")scroll.maxValue else 0)}}
   val field:@Composable (String,String,(String)->Unit,FocusRequester,FocusRequester?,FocusRequester)->Unit={label,value,change,request,up,down->
    TvInputField(value,change,label,Modifier.fillMaxWidth().focusRequester(request).onFocusChanged{if(!it.isFocused&&editing==label)editing=""}.focusProperties{this.up=up?:FocusRequester.Cancel;this.down=down;next=down;previous=up?:FocusRequester.Cancel}.onPreviewKeyEvent{e->
     if(e.nativeKeyEvent.action!=android.view.KeyEvent.ACTION_DOWN||editing.isNotBlank())false else when(TvInput.action(e.nativeKeyEvent.keyCode)){
      InputAction.DOWN->{down.requestFocus();true}
      InputAction.UP->{up?.requestFocus();true}
-     InputAction.CONFIRM->{editing=label;true}
+     InputAction.CONFIRM->{editing=label;keyboardSession++;true}
      else->false
     }
-   }.pointerInput(label){awaitEachGesture{awaitFirstDown(requireUnconsumed=false);editing=label;waitForUpOrCancellation()}},singleLine=true,readOnly=editing!=label,keyboardOptions=androidx.compose.foundation.text.KeyboardOptions(showKeyboardOnFocus=false))
+   }.pointerInput(label){awaitEachGesture{awaitFirstDown(requireUnconsumed=false);editing=label;keyboardSession++;waitForUpOrCancellation()}},singleLine=true,readOnly=editing!=label,keyboardOptions=androidx.compose.foundation.text.KeyboardOptions(showKeyboardOnFocus=false))
   }
-  Column(Modifier.weight(1f,false).appVerticalScroll(rememberScrollState()),verticalArrangement=Arrangement.spacedBy(12.dp)){
-   field("User-Agent",ua,{ua=it},first,null,second)
-   field("Referer",ref,{ref=it},second,first,save)
+  Column(Modifier.weight(1f,false).appVerticalScroll(scroll),verticalArrangement=Arrangement.spacedBy(12.dp)){
+   field("Referer",ref,{ref=it},first,null,second)
+   field("User-Agent",ua,{ua=it},second,first,save)
   }
   TvButton("保存",Modifier.focusRequester(save).focusEdges(down=true,left=true,right=true).focusProperties{up=second;previous=second;down=FocusRequester.Cancel;left=FocusRequester.Cancel;right=FocusRequester.Cancel;next=first},onClick={onSave(ua.trim().ifBlank{com.nexttv.core.data.Prefs.DEFAULT_UA},ref.trim())})
  }

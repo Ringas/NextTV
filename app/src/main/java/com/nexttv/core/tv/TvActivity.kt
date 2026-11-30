@@ -44,6 +44,16 @@ class TvActivity:ComponentActivity(){
  private var homeEpoch by mutableIntStateOf(0)
  override fun onStop(){if(LaunchPolicy.resetOnReturn(this))homeEpoch++;super.onStop()}
  override fun onNewIntent(intent:android.content.Intent){super.onNewIntent(intent);setIntent(intent);if(LaunchPolicy.resetOnReturn(this))homeEpoch++}
+ /** Reapply immersive mode after HOME/recent-task return; the system can restore bars without notifying Compose. */
+ private fun applyImmersive(){
+  WindowCompat.setDecorFitsSystemWindows(window,false)
+  WindowInsetsControllerCompat(window,window.decorView).apply{
+   hide(WindowInsetsCompat.Type.systemBars())
+   systemBarsBehavior=WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
+  }
+ }
+ override fun onResume(){super.onResume();applyImmersive()}
+ override fun onWindowFocusChanged(hasFocus:Boolean){super.onWindowFocusChanged(hasFocus);if(hasFocus)applyImmersive()}
 
  internal var homeBack:(()->Unit)?=null
  internal var playerBack:(()->Unit)?=null
