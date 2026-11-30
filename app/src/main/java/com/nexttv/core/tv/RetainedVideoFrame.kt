@@ -58,6 +58,7 @@ internal class RetainedVideoFrame {
 
 /** Shared with the official Compose video host; no dependency on PlayerView internals. */
 internal fun findVideoSurface(root:View?):View? {
+ if(root==null||root.visibility!=View.VISIBLE)return null
  if(root is SurfaceView||root is TextureView)return root
  if(root is ViewGroup)for(i in 0 until root.childCount)findVideoSurface(root.getChildAt(i))?.let{return it}
  return null

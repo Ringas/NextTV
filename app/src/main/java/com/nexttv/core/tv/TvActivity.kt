@@ -5,6 +5,7 @@ package com.nexttv.core.tv
 import androidx.core.graphics.drawable.toDrawable
 
 import com.nexttv.core.App
+import com.nexttv.R
 import android.os.Bundle
 import androidx.activity.ComponentActivity
 import androidx.activity.addCallback
@@ -201,6 +202,11 @@ class TvActivity:ComponentActivity(){
  }
 
  override fun onCreate(savedInstanceState:Bundle?){
+  // setTheme must precede super.onCreate so the decor window is created with
+  // the matching canvas. Manifest still provides the default; this covers
+  // Android 9, where there is no system splash palette to switch.
+  val lightStart = App.get().prefs.lightGlass && !App.get().prefs.startLive
+  setTheme(if(lightStart)R.style.NextTvTheme_Light else R.style.NextTvTheme)
   super.onCreate(savedInstanceState)
   window.setSoftInputMode(android.view.WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE)
   // Compose screens own their BackHandler; this callback is the last-resort exit path.
