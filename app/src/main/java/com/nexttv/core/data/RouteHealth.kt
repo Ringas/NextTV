@@ -177,7 +177,10 @@ internal object RouteHealth {
         val singleKeys = HashSet<String>()
         channels.forEach { channel ->
             val routes = channel.playbackRoutes
-            routes.forEach { route -> channelByRoute.putIfAbsent(key(route), channel) }
+            routes.forEach { route ->
+                val routeKey = key(route)
+                if (routeKey !in channelByRoute) channelByRoute[routeKey] = channel
+            }
             if (routes.size == 1) singleKeys.add(key(routes.first()))
         }
         val hidden = all.filter { entries[key(it)]?.status == Status.UNAVAILABLE }
