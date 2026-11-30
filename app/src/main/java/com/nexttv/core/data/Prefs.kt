@@ -5,7 +5,10 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.setValue
 
 import android.content.Context
+import androidx.core.content.edit
 import android.content.SharedPreferences
+import android.app.UiModeManager
+import android.os.Build
 import kotlin.properties.ReadWriteProperty
 import kotlin.reflect.KProperty
 
@@ -14,25 +17,66 @@ import kotlin.reflect.KProperty
  */
 class Prefs(context: Context) {
 
-    private val sp = context.applicationContext.getSharedPreferences("nexttv", Context.MODE_PRIVATE)
+    private val appContext = context.applicationContext
+    private val sp = appContext.getSharedPreferences("nexttv", Context.MODE_PRIVATE)
+    private val secrets = SecretStore(context)
+    private val secretCache = HashMap<String, Pair<String, String>>()
+
+    /** Non-null means the encrypted source list could not be read/written safely. */
+    @Volatile private var sourcesReadFailure: String? = null
+    @Volatile private var sourcesWriteFailure: String? = null
+
+    fun sourceConfigFailure(): String? = sourcesReadFailure ?: sourcesWriteFailure
 
     @Volatile private var motionCache:Boolean?=null
     private var motionRevision by androidx.compose.runtime.mutableIntStateOf(0)
     // SharedPreferences stores listeners weakly. R8 must retain this owning strong field.
     @androidx.annotation.Keep
-    private val motionListener=android.content.SharedPreferences.OnSharedPreferenceChangeListener { _,key->if(key==null||key=="light_glass")lightGlassState=sp.getBoolean("light_glass",false);if(key==null||key=="channel_previews")previewsState=sp.getBoolean("channel_previews",false);if(key==null||key=="reduce_motion"){val value=sp.getBoolean("reduce_motion",false);if(motionCache!=value){motionCache=value;motionRevision++}} }
+    private val motionListener=android.content.SharedPreferences.OnSharedPreferenceChangeListener { _,key->if(key==null||key=="light_glass"){lightGlassState=sp.getBoolean("light_glass",false);syncSplashNightMode(lightGlassState)};if(key==null||key=="channel_previews")previewsState=sp.getBoolean("channel_previews",false);if(key==null||key=="reduce_motion"){val value=sp.getBoolean("reduce_motion",false);if(motionCache!=value){motionCache=value;motionRevision++}} }
     var reduceMotion:Boolean
         get(){motionRevision;return motionCache?:sp.getBoolean("reduce_motion",false).also{motionCache=it}}
-        set(value){if(motionCache!=value){motionCache=value;motionRevision++};sp.edit().putBoolean("reduce_motion",value).apply()}
+        set(value){if(motionCache!=value){motionCache=value;motionRevision++};sp.edit { putBoolean("reduce_motion",value) }}
     private var lightGlassState by androidx.compose.runtime.mutableStateOf(sp.getBoolean("light_glass", false))
     var lightGlass:Boolean
         get()=lightGlassState
-        set(value){lightGlassState=value;sp.edit().putBoolean("light_glass",value).apply()}
+        set(value){lightGlassState=value;sp.edit { putBoolean("light_glass",value) };syncSplashNightMode(value)}
     private var previewsState by androidx.compose.runtime.mutableStateOf(sp.getBoolean("channel_previews", false))
     var channelPreviews:Boolean
         get()=previewsState
-        set(value){previewsState=value;sp.edit().putBoolean("channel_previews",value).apply()}
-    init {sp.registerOnSharedPreferenceChangeListener(motionListener)}
+        set(value){previewsState=value;sp.edit { putBoolean("channel_previews",value) }}
+    init {
+        sp.registerOnSharedPreferenceChangeListener(motionListener)
+        syncSplashNightMode(lightGlassState)
+    }
+
+    /**
+     * Old model: 3 was 智能, which resolved to FIT or ZOOM. New model: 3 is 4:3.
+     * Migrate once so an existing "smart" route never silently becomes a fixed
+     * 4:3 frame. The App runs this on its IO worker before the first cache load,
+     * so a large preference set never delays first paint.
+     */
+    fun migrateAspectModel(){
+        if(sp.getBoolean("aspect_model_v2", false))return
+        val editor=sp.edit()
+        sp.all.forEach{(key,value)->if(key.startsWith("route_aspect_")&&value is Int&&value==3)editor.putInt(key,0)}
+        if(sp.getInt("player_aspect",-1)==3)editor.putInt("player_aspect",0)
+        editor.putBoolean("aspect_model_v2",true).apply()
+    }
+
+    /**
+     * Android 12 reads the splash-screen palette from the system night resources,
+     * while Next TV's light theme is an in-app preference. The v31 splash palette
+     * deliberately uses the inverse qualifier (night = light app theme), so the
+     * next cold start opens on exactly the canvas the Compose cover will use.
+     */
+    private fun syncSplashNightMode(light:Boolean){
+        if(Build.VERSION.SDK_INT<Build.VERSION_CODES.S)return
+        runCatching{
+            appContext.getSystemService(UiModeManager::class.java)?.setApplicationNightMode(
+                if(light)UiModeManager.MODE_NIGHT_YES else UiModeManager.MODE_NIGHT_NO,
+            )
+        }
+    }
     /** 启动时自动更新播放源 */
     var autoUpdateOnStart by booleanSetting("auto_update", true)
 
@@ -40,6 +84,12 @@ class Prefs(context: Context) {
     var autoUpdateEpg by booleanSetting("auto_update_epg", true)
 
     var keepLastFrame by booleanSetting("keep_last_frame", true)
+
+    /** 在线路选择中隐藏最近确认失效的线路；加载慢或暂时超时的线路不算失效。 */
+    var hideUnavailableRoutes by booleanSetting("hide_unavailable_routes", false)
+
+    /** 开启后拒绝 http:// 订阅、节目单与播放地址；默认关闭以兼容局域网 IPTV。 */
+    var httpsOnly by booleanSetting("https_only", false)
 
     /** 硬解优先，失败回落软解 */
     var hardwareFirst by booleanSetting("hw_first", true)
@@ -49,13 +99,32 @@ class Prefs(context: Context) {
 
     var preloadMode:Int
         get() = sp.getInt("preload_mode",if(preloadNext)1 else 0).coerceIn(0,3)
-        set(value) = sp.edit().putInt("preload_mode",value).apply()
+        set(value) = sp.edit { putInt("preload_mode",value) }
     var startLive by booleanSetting("start_live", false)
 
     /** 频道列表是否网格模式 */
     var showChannelLogos by booleanSetting("show_channel_logos", true)
 
     var gridMode by booleanSetting("grid_mode", true)
+    /** 0 hidden, 1 always, 2 hourly, 3 half-hourly. Default is hidden per TV viewing preference. */
+    var playerClockMode by intSetting("player_clock_mode", 0)
+
+    /**
+     * 0 original, 1 crop, 2 fill, 3 4:3, 4 16:9, 5 2.35:1.
+     * Values 0..2 keep the old persisted meaning; old "smart" (3) is migrated
+     * to original once by [migrateAspectModel].
+     */
+    var playerAspect:Int
+        get() = sp.getInt("player_aspect", 0).coerceIn(0, 5)
+        set(value) = sp.edit { putInt("player_aspect", value.coerceIn(0, 5)) }
+
+    /** Per-route aspect, keyed by a salted route hash; changing one line never affects another. */
+    fun routeAspect(key:String):Int =
+        sp.getInt(routeAspectKey(key), 0).coerceIn(0,5)
+    fun setRouteAspect(key:String, value:Int){
+        sp.edit { putInt(routeAspectKey(key), value.coerceIn(0,5)) }
+    }
+    private fun routeAspectKey(key:String)="route_aspect_$key"
 
     /** 上次选中的分组（空串表示"全部"） */
     var selectedGroup by textSetting("selected_group", "")
@@ -63,26 +132,43 @@ class Prefs(context: Context) {
     /** 上次播放的频道 */
     var lastChannelId by textSetting("last_channel", "")
 
-    /** 当前生效的 EPG 地址（来自播放源或手动设置） */
+    /** 当前生效的 EPG 地址（来自播放源或手动设置），静态加密存储。 */
     var epgUrl: String
-        get() = sp.getString("manual_epg_url", "") ?: ""
-        @Synchronized set(value) = sp.edit().putString("manual_epg_url", value).apply()
+        get() = readSecret("manual_epg_url", "")
+        @Synchronized set(value) = writeSecret("manual_epg_url", value)
 
     @Synchronized
     fun migrateLegacyEpg(sourceUrls:Set<String>){
         if(sp.contains("manual_epg_url"))return
-        val old=sp.getString("epg_url","").orEmpty()
-        sp.edit().putString("legacy_epg_url_backup",old).putString("manual_epg_url",if(old in sourceUrls)""else old).apply()
+        val old=readSecret("epg_url", "")
+        writeSecret("legacy_epg_url_backup",old)
+        writeSecret("manual_epg_url",if(old in sourceUrls)""else old)
+    }
+
+    /** Re-encrypts values written by older builds. Safe to call more than once. */
+    @Synchronized
+    fun migrateSensitiveSettings(){
+        SENSITIVE_KEYS.forEach { key ->
+            val current = sp.getString(key, null) ?: return@forEach
+            if (current.isEmpty() || secrets.isEncrypted(current)) return@forEach
+            val sealed = secrets.seal(current) ?: run {
+                if (key == "sources") sourcesWriteFailure = "订阅配置无法加密保存，请检查系统密钥"
+                return@forEach
+            }
+            sp.edit { putString(key, sealed) }
+            secretCache[key] = sealed to current
+            if (key == "sources") { sourcesWriteFailure = null; sourcesReadFailure = null }
+        }
     }
     val needsEpgMigration:Boolean get()=!sp.contains("manual_epg_url")
 
     /** 默认请求头，用于部分需要 UA/Referer 的源 */
     var defaultUserAgent by textSetting("ua", DEFAULT_UA)
 
-    var defaultReferer by textSetting("referer", "")
+    var defaultReferer by secretTextSetting("referer", "")
 
     /** 播放源配置（JSON） */
-    var sourcesJson by textSetting("sources", "")
+    var sourcesJson by secretTextSetting("sources", "")
 
     private data class FavoriteRead(val stored: Set<String>, val immutable: Set<String>)
     private var favoriteRead: FavoriteRead? = null
@@ -131,9 +217,52 @@ class Prefs(context: Context) {
         val before = favorites
         val after = HashSet(before)
         val result = after.change()
-        if (before != after) sp.edit().putStringSet("favorites", after).apply()
+        if (before != after) sp.edit { putStringSet("favorites", after) }
         return result
     }
+
+    @Synchronized
+    private fun readSecret(key: String, fallback: String): String {
+        val raw = sp.getString(key, null) ?: return fallback
+        secretCache[key]?.takeIf { it.first == raw }?.let { return it.second }
+        return when (val result = secrets.read(raw)) {
+            is SecretStore.Read.Value -> {
+                secretCache[key] = raw to result.text
+                if (key == "sources") sourcesReadFailure = null
+                result.text
+            }
+            SecretStore.Read.Empty -> {
+                secretCache[key] = raw to ""
+                if (key == "sources") sourcesReadFailure = null
+                fallback
+            }
+            is SecretStore.Read.Failed -> {
+                secretCache.remove(key)
+                if (key == "sources") sourcesReadFailure = "订阅配置无法解密，请检查系统密钥或重新添加订阅"
+                fallback
+            }
+        }
+    }
+
+    @Synchronized
+    private fun writeSecret(key: String, value: String) {
+        val stored = if (value.isEmpty()) "" else secrets.seal(value)
+        if (stored == null) {
+            if (key == "sources") sourcesWriteFailure = "订阅配置无法加密保存，请检查系统密钥"
+            return
+        }
+        sp.edit { putString(key, stored) }
+        secretCache[key] = stored to value
+        if (key == "sources") { sourcesWriteFailure = null; sourcesReadFailure = null }
+    }
+
+    private fun secretTextSetting(key: String, fallback: String) = setting(
+        key, { readSecret(it, fallback) }, { name, value -> writeSecret(name, value) }
+    )
+
+    private fun intSetting(key: String, fallback: Int) = setting(
+        key, { getInt(it, fallback) }, { name, value -> putInt(name, value) }
+    )
 
     private fun booleanSetting(key: String, fallback: Boolean) = setting(
         key, { getBoolean(it, fallback) }, { name, value -> putBoolean(name, value) }
@@ -151,11 +280,13 @@ class Prefs(context: Context) {
         override fun getValue(thisRef: Prefs, property: KProperty<*>): T = sp.read(key)
 
         override fun setValue(thisRef: Prefs, property: KProperty<*>, value: T) {
-            sp.edit().apply { write(key, value) }.apply()
+            sp.edit { write(key, value) }
         }
     }
 
     companion object {
+        private val SENSITIVE_KEYS = listOf("sources", "manual_epg_url", "legacy_epg_url_backup", "epg_url", "referer")
+
         const val DEFAULT_UA =
             "Mozilla/5.0 (Linux; Android 9; TV) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0 Safari/537.36"
     }

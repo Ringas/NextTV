@@ -22819,3 +22819,16 @@ Lkotlinx/coroutines/sync/SemaphoreSegment;
 HSPLkotlinx/coroutines/sync/SemaphoreSegment;-><init>(JLkotlinx/coroutines/sync/SemaphoreSegment;I)V
 PLkotlinx/coroutines/sync/SemaphoreSegment;->getAcquirers()Ljava/util/concurrent/atomic/AtomicReferenceArray;
 PLkotlinx/coroutines/sync/SemaphoreSegment;->getNumberOfSlots()I
+HSPLcom/nexttv/core/tv/StartupContentKt;->StartupContent(Lkotlin/jvm/functions/Function0;Landroidx/compose/runtime/Composer;I)V
+HSPLcom/nexttv/core/tv/StartupContentKt;->StartupCover(ZZZLandroidx/compose/runtime/State;FLandroidx/compose/runtime/Composer;I)V
+HSPLcom/nexttv/core/data/SecretStore;->read(Ljava/lang/String;)Lcom/nexttv/core/data/SecretStore$Read;
+HSPLcom/nexttv/core/data/SecretStore;->decryptStream(Ljava/io/InputStream;[B)Ljava/io/InputStream;
+HSPLcom/nexttv/core/data/SecretStore;->key()Ljavax/crypto/SecretKey;
+HSPLcom/nexttv/core/data/SecretStore;->seal(Ljava/lang/String;)Ljava/lang/String;
+HSPLcom/nexttv/core/data/ChannelCache;->loadChannels()Lcom/nexttv/core/data/ChannelCache$CacheLoad;
+HSPLcom/nexttv/core/data/ChannelCache;->openRead(Ljava/io/File;)Lcom/nexttv/core/data/ChannelCache$Opened;
+HSPLcom/nexttv/core/data/Prefs;->getSourcesJson()Ljava/lang/String;
+HSPLcom/nexttv/core/data/Prefs;->sourceConfigFailure()Ljava/lang/String;
+HSPLcom/nexttv/core/data/Prefs;->migrateSensitiveSettings()V
+HSPLcom/nexttv/core/data/RouteHealth;->attach(Landroid/content/Context;)V
+HSPLcom/nexttv/core/data/RouteFailureJournal;->attach(Landroid/content/Context;)V

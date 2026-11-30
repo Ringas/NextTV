@@ -11,20 +11,29 @@ require(baseVersionName.matches(Regex("[0-9]+\\.[0-9]+\\.[0-9]+"))) {
     "versionName 必须使用 主版本.次版本.修订号 格式。"
 }
 val releaseNumber = nextTvVersion.getProperty("releaseNumber").toInt()
-// An Android upgrade must have a version code at least as high as the installed APK.
-// Reserve the last code in each range for the formal build.
+// Each releaseNumber owns a 100,000-code block. Alpha builds use +1..+99,998 and
+// the formal build reserves +99,999, so a formal APK always upgrades its own Alpha,
+// while the next releaseNumber lifts Alpha above the previously published formal APK.
 val versionCodeRange = 100_000
-require(releaseNumber in 1..(2_100_000_000 / versionCodeRange))
+val formalVersionOffset = versionCodeRange - 1
+require(releaseNumber in 1..((2_100_000_000 - formalVersionOffset) / versionCodeRange))
 val alphaBuild = providers.gradleProperty("nextTvAlphaBuild").orNull?.let {
     val buildNumber = it.toIntOrNull()
-    require(buildNumber != null && buildNumber in 1 until versionCodeRange) {
-        "nextTvAlphaBuild 必须在 1 到 ${versionCodeRange - 1} 之间。"
+    require(buildNumber != null && buildNumber in 1 until (versionCodeRange - 1)) {
+        "nextTvAlphaBuild 必须在 1 到 ${versionCodeRange - 2} 之间。"
     }
     buildNumber
 }
-val nextTvVersionName = alphaBuild?.let { "$baseVersionName-Alpha.$it" } ?: baseVersionName
-val nextTvVersionCode = alphaBuild?.let { (releaseNumber - 1) * versionCodeRange + it }
-    ?: releaseNumber * versionCodeRange
+// Optional channel prefix for non-main builds, e.g. dev -> "dev-1.4.1-Alpha.7".
+// The prefix is part of versionName so the settings screen shows the branch too.
+val nextTvChannel = providers.gradleProperty("nextTvChannel").orNull?.trim()?.lowercase().orEmpty()
+require(nextTvChannel.isEmpty() || nextTvChannel.matches(Regex("[a-z0-9][a-z0-9-]{0,31}"))) {
+    "nextTvChannel 只能包含小写字母、数字和连字符，最长 32 个字符。"
+}
+val nextTvChannelPrefix = if (nextTvChannel.isEmpty()) "" else "$nextTvChannel-"
+val nextTvVersionName = nextTvChannelPrefix + (alphaBuild?.let { "$baseVersionName-Alpha.$it" } ?: baseVersionName)
+val nextTvVersionCode = alphaBuild?.let { releaseNumber * versionCodeRange + it }
+    ?: (releaseNumber * versionCodeRange + formalVersionOffset)
 val verifyReleaseVersion by tasks.registering {
     group = "verification"
     description = "Checks that the candidate uses the next formal release number."
@@ -45,6 +54,12 @@ tasks.matching { it.name == "preReleaseBuild" }.configureEach {
     mustRunAfter(verifyReleaseVersion)
 }
 android {
+ packaging {
+  resources {
+   excludes += setOf("assets/LICENSE.txt", "assets/licenses/**", "META-INF/LICENSE*", "META-INF/androidx/**/LICENSE.txt", "META-INF/androidx.*.version", "META-INF/version-control-info.textproto", "junit/**", "org/junit/**", "org/hamcrest/**", "kotlin-tooling-metadata.json", "DebugProbesKt.bin")
+  }
+ }
+
  signingConfigs {
   create("Next TV") {
    if(nextTvSigningFile.exists()) {
@@ -58,10 +73,11 @@ android {
  }
  namespace = "com.nexttv"
  compileSdk = 35
- defaultConfig { testInstrumentationRunner = providers.gradleProperty("perfRunner").orNull ?: "com.nexttv.AuditFixInstrumentation"; applicationId = "com.nexttv"; minSdk = 23; targetSdk = 35; versionCode = nextTvVersionCode; versionName = nextTvVersionName }
+ defaultConfig { testInstrumentationRunner = providers.gradleProperty("perfRunner").orNull ?: "com.nexttv.AuditFixInstrumentation"; applicationId = "com.nexttv"; minSdk = 23; targetSdk = 35; versionCode = nextTvVersionCode; versionName = nextTvVersionName; ndk { abiFilters += listOf("armeabi-v7a", "arm64-v8a") }; resourceConfigurations += listOf("zh") }
  compileOptions { isCoreLibraryDesugaringEnabled = true; sourceCompatibility = JavaVersion.VERSION_17; targetCompatibility = JavaVersion.VERSION_17 }
  kotlinOptions { jvmTarget = "17" }
  buildFeatures { compose = true; buildConfig = true }
+ testOptions { unitTests { isIncludeAndroidResources = true } }
  buildTypes {
   getByName("debug") { if(nextTvSigningFile.exists())signingConfig=signingConfigs.getByName("Next TV") }
   getByName("release") {
@@ -80,15 +96,20 @@ dependencies {
  implementation("com.googlecode.soundlibs:jlayer:1.0.1.4")
  implementation("com.google.zxing:core:3.5.3")
  testImplementation("junit:junit:4.13.2")
+ testImplementation("org.json:json:20240303")
+ testImplementation(platform("androidx.compose:compose-bom:2026.02.00"))
+ testImplementation("androidx.compose.ui:ui-test-junit4")
+ testImplementation("androidx.test:core:1.6.1")
+ testImplementation("org.robolectric:robolectric:4.14.1")
+ debugImplementation("androidx.compose.ui:ui-test-manifest")
  implementation(platform("androidx.compose:compose-bom:2026.02.00"))
+ implementation("androidx.core:core-ktx:1.16.0")
  implementation("androidx.activity:activity-compose:1.10.1")
  implementation("androidx.lifecycle:lifecycle-runtime-compose:2.9.4")
  implementation("androidx.compose.ui:ui")
  implementation("androidx.compose.foundation:foundation")
- implementation("androidx.compose.material3:material3")
  implementation("androidx.media3:media3-exoplayer:1.9.4")
  implementation("androidx.media3:media3-exoplayer-hls:1.9.4")
- implementation("androidx.media3:media3-ui-compose:1.9.4")
  implementation("org.jetbrains.kotlinx:kotlinx-coroutines-android:1.10.2")
  implementation("androidx.profileinstaller:profileinstaller:1.4.1")
 }

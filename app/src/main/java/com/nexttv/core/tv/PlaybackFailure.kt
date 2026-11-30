@@ -12,6 +12,40 @@ import java.net.UnknownHostException
 import javax.net.ssl.SSLException
 
 internal class UnsupportedPlaybackProtocol : IllegalArgumentException()
+internal class HttpsRequired : IllegalArgumentException()
+
+private val UNSUPPORTED_DEVICE_ERRORS = setOf(
+    PlaybackException.ERROR_CODE_PARSING_CONTAINER_UNSUPPORTED,
+    PlaybackException.ERROR_CODE_PARSING_MANIFEST_UNSUPPORTED,
+    PlaybackException.ERROR_CODE_DECODER_INIT_FAILED,
+    PlaybackException.ERROR_CODE_DECODER_QUERY_FAILED,
+    PlaybackException.ERROR_CODE_DECODING_FORMAT_EXCEEDS_CAPABILITIES,
+    PlaybackException.ERROR_CODE_DECODING_FORMAT_UNSUPPORTED,
+)
+
+internal fun isUnsupportedDeviceErrorCode(code: Int): Boolean = code in UNSUPPORTED_DEVICE_ERRORS
+
+/** Route-level evidence that retrying the same URL will not help right now. */
+internal fun isDefinitiveRouteFailure(error: Throwable): Boolean {
+    val causes = generateSequence(error) { it.cause }.take(12).toList()
+    val status = causes.firstNotNullOfOrNull {
+        when (it) {
+            is HttpDataSource.InvalidResponseCodeException -> it.responseCode
+            is StreamHttpStatusException -> it.status
+            else -> null
+        }
+    }
+    if (status == 401 || status == 403 || status == 404 || status == 410) return true
+    // A container/manifest that this device cannot parse, or a codec it cannot
+    // decode, cannot be fixed by retrying the same URL. Treat it as a definitive
+    // route failure so auto-switch may keep looking at the next channels instead
+    // of stopping after one "soft" hop and claiming the lineup is empty.
+    val unsupported = causes.filterIsInstance<PlaybackException>().any {
+        isUnsupportedDeviceErrorCode(it.errorCode)
+    }
+    if (unsupported) return true
+    return causes.any { it is UnsupportedPlaybackProtocol || it is MalformedURLException }
+}
 
 internal fun playbackFailureMessage(error: Throwable, playerErrorCode: Int? = null): String {
     val causes = generateSequence(error) { it.cause }.take(8).toList()
@@ -34,6 +68,7 @@ internal fun playbackFailureMessage(error: Throwable, playerErrorCode: Int? = nu
         return "$reason（HTTP $status）"
     }
     return when {
+        causes.any { it is HttpsRequired } -> "已开启仅 HTTPS，请更换为加密线路或在设置中关闭该限制"
         causes.any { it is UnsupportedPlaybackProtocol } -> "当前播放引擎仅支持 HTTP/HTTPS，暂不支持该线路协议"
         causes.any { it is MalformedURLException } -> "播放地址格式无效"
         causes.any { it is UnknownHostException } -> "无法解析播放源域名"

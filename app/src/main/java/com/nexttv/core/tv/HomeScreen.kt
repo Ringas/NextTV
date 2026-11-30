@@ -35,6 +35,8 @@ import com.nexttv.core.App
 import com.nexttv.core.data.*
 import com.nexttv.core.ui.*
 import kotlinx.coroutines.*
+import kotlinx.coroutines.flow.collectLatest
+import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.first
 import com.nexttv.observeGridDraws
 
@@ -48,11 +50,12 @@ import com.nexttv.observeGridDraws
  val homeModal=LocalModalController.current
  val homeConfiguration=androidx.compose.ui.platform.LocalConfiguration.current
  val safeInsets=homeSafeInsets(homeConfiguration.screenWidthDp,homeConfiguration.screenHeightDp)
+ val homeHorizontal=maxOf(safeInsets.horizontal,homeConfiguration.screenWidthDp*.05f)
  val app=App.get();val scope=rememberCoroutineScope();val context=LocalContext.current
  val cacheReady=app.cacheReady
- val digitCapacity=remember(cacheReady,app.channels.revision){channelDigitCapacity(if(cacheReady)app.channels.channels.maxOfOrNull{it.number}?:0 else 0)}
+ val digitCapacity=remember(cacheReady,app.channels.revision,app.channels.displayRevision,app.prefs.hideUnavailableRoutes){channelDigitCapacity(if(cacheReady)app.channels.displayChannels.maxOfOrNull{it.number}?:0 else 0)}
  val ui = remember {
-  HomeUiState(initialPlaybackChannel(app.channels.channels, app.prefs.startLive, app.prefs.lastChannelId))
+  HomeUiState(initialPlaybackChannel(app.channels.displayChannels, app.prefs.startLive, app.prefs.lastChannelId))
  }
  var revision by ui.revision
  var tab by ui.tab
@@ -62,6 +65,28 @@ import com.nexttv.observeGridDraws
  var status by ui.status
  var channelDigits by ui.channelDigits
  val digitLifecycle=LocalLifecycleOwner.current.lifecycle
+ val probeGroup by rememberUpdatedState(group)
+ // Runs while the TV is visible, including during playback. The probe itself skips
+ // the playing channel and drops to one request at a time, so normal TV use still
+ // exercises the recovery path.
+ LaunchedEffect(cacheReady,app.channels.revision,app.prefs.hideUnavailableRoutes){
+  if(!cacheReady||!app.prefs.hideUnavailableRoutes)return@LaunchedEffect
+  RouteHealthProbe.run(app,{probeGroup}){digitLifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED)}
+ }
+ // If every channel in the open group has become unavailable, fall back to
+ // "all channels" instead of leaving the user on an empty dead category.
+ LaunchedEffect(cacheReady,tab,group,app.channels.displayRevision,app.prefs.hideUnavailableRoutes){
+  if(!cacheReady||tab!=0||group.isBlank())return@LaunchedEffect
+  // Health updates can arrive in bursts while the fast sweep hides routes.
+  // Wait for one settled revision before abandoning the open group, otherwise
+  // the UI can jump to "all channels" in the middle of a batch.
+  delay(300)
+  if(group !in app.channels.displayGroups){
+   val old=group
+   group=""
+   if(app.prefs.selectedGroup==old)app.prefs.selectedGroup=""
+  }
+ }
  var firstCardFocusPending by ui.firstCardFocusPending
  var addingSubscription by ui.addingSubscription
  val emptyAction=remember{FocusRequester()}
@@ -69,6 +94,7 @@ import com.nexttv.observeGridDraws
  val gridInput=remember{GridInputBookkeeping()}
  var cardInput by ui.cardInput
  var menuChannel by ui.menuChannel
+ var menuBackUp by remember{mutableStateOf(false)}
  var dialog by ui.dialog
  var firstFrameReady by ui.firstFrameReady
  val nav=remember{List(3){FocusRequester()}};val first=remember{FocusRequester()}
@@ -76,7 +102,7 @@ import com.nexttv.observeGridDraws
  var homeNoticeEpoch by ui.homeNoticeEpoch
  var restoringHome by ui.restoringHome
  var homeNotice by ui.homeNotice
- LaunchedEffect(channelDigits,playing,sources,dialog,tab){if(playing!=null||sources||dialog.isNotBlank()||tab !in 0..1){channelDigits=""}else if(channelDigits.isNotBlank()){val pending=channelDigits;val pendingRevision=app.channels.revision;delay(CHANNEL_DIGIT_WAIT_MS);if(channelDigits!=pending)return@LaunchedEffect;if(!digitLifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED)||playing!=null||sources||dialog.isNotBlank()||tab !in 0..1||app.channels.revision!=pendingRevision){channelDigits="";return@LaunchedEffect};val target=app.channels.channels.firstOrNull{it.number==channelDigits.toIntOrNull()};channelDigits="";if(target!=null)playing=target else{homeNotice="没有该频道";homeNoticeEpoch++}}}
+ LaunchedEffect(channelDigits,playing,sources,dialog,tab,app.channels.displayRevision,app.prefs.hideUnavailableRoutes){if(playing!=null||sources||dialog.isNotBlank()||tab !in 0..1){channelDigits=""}else if(channelDigits.isNotBlank()&&group!=ChannelRepository.GROUP_HIDDEN){val pending=channelDigits;val pendingRevision=app.channels.revision;delay(CHANNEL_DIGIT_WAIT_MS);if(channelDigits!=pending)return@LaunchedEffect;if(!digitLifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED)||playing!=null||sources||dialog.isNotBlank()||tab !in 0..1||app.channels.revision!=pendingRevision){channelDigits="";return@LaunchedEffect};val target=app.channels.displayChannels.firstOrNull{it.number==channelDigits.toIntOrNull()};channelDigits="";if(target!=null)playing=target else{homeNotice="没有该频道";homeNoticeEpoch++}}}
  val exitGate=remember{ExitConfirmation()}
  val settingsNavigation=remember{SettingsNavigation()}
  var settingsRestore by ui.settingsRestore
@@ -98,8 +124,23 @@ import com.nexttv.observeGridDraws
  val focusers=remember{hashMapOf<String,FocusRequester>()}
  fun resetCategory(){group="";if(app.prefs.selectedGroup.isNotEmpty())app.prefs.selectedGroup=""}
  fun selectTab(index:Int){gridInput.entering=false;gridInput.entryGeneration++;settingsNavigation.cancelPendingFocus();if(index==2)settingsNavigation.resetEntry();gridInput.job?.cancel();gridInput.target=null;menuChannel=null;if(index!=tab)channelDigits="";if(index==0&&tab!=0){resetCategory();channelRestore.value="";channelGrid.requestScrollToItem(0);firstCardFocusPending=false};tab=index}
- fun refresh(onChannelsUpdated:(()->Unit)?=null){scope.launch{status="正在更新订阅…";val result=app.channels.refreshAll{status=it};revision++;status="订阅更新：${result.ok} 个成功，${result.failed} 个失败";onChannelsUpdated?.invoke();if(app.prefs.autoUpdateEpg) {app.epg.refresh();revision++}}}
- LaunchedEffect(cacheReady){if(!cacheReady)return@LaunchedEffect;app.prefs.selectedGroup="";launch{withContext(Dispatchers.IO){app.epg.loadCache()};revision++;if(app.prefs.autoUpdateOnStart)refresh()else if(app.prefs.autoUpdateEpg){app.epg.refresh();revision++}}}
+ fun refresh(onChannelsUpdated:(()->Unit)?=null){scope.launch{
+  app.channels.sourceConfigError?.let{error->status=error;return@launch}
+  status="正在更新订阅…"
+  val result=try{app.channels.refreshAll(){status=it}}
+  catch(e:CancellationException){throw e}
+  catch(e:Exception){status="订阅更新失败，已保留缓存";return@launch}
+  revision++;status="订阅更新：${result.ok} 个成功，${result.failed} 个失败"
+  result.storageWarning.takeIf{it.isNotBlank()}?.let{status="订阅更新：$it"}
+  onChannelsUpdated?.invoke();if(app.prefs.autoUpdateEpg) {app.epg.refresh();revision++}
+ }}
+ LaunchedEffect(cacheReady){if(!cacheReady)return@LaunchedEffect;app.prefs.selectedGroup="";launch{
+  // Keep the first home frame cheap: programme cache parsing and the startup
+  // network refresh used to compete with the channel grid and first focus pass.
+  delay(1_200)
+  withContext(Dispatchers.IO){app.epg.loadCache()};revision++
+  if(app.prefs.autoUpdateOnStart){delay(1_800);refresh()}else if(app.prefs.autoUpdateEpg){delay(1_800);app.epg.refresh();revision++}
+ }}
  LaunchedEffect(playing){if(playing==null){
   val serial=gridInput.serial
   if(restoreId.isNotBlank()){
@@ -111,7 +152,7 @@ import com.nexttv.observeGridDraws
  }}
  var retryFromEmpty by remember{mutableStateOf(false)}
  val noSources=cacheReady&&app.channels.sources.isEmpty()
- val all=remember(cacheReady,revision,app.channels.revision,group,tab,noSources){if(!cacheReady||noSources)emptyList() else app.channels.channelsIn(if(group.isBlank()||tab==1)null else group,tab==1,"")}
+ val all=remember(cacheReady,revision,app.channels.revision,app.channels.displayRevision,app.prefs.hideUnavailableRoutes,group,tab,noSources){if(!cacheReady||noSources)emptyList() else app.channels.channelsIn(if(group.isBlank()||tab==1)null else group,tab==1,"")}
  LaunchedEffect(app.updatingAll){if(retryFromEmpty&&!app.updatingAll){retryFromEmpty=false;firstCardFocusPending=true}}
  // The filter click must not capture the previous list or race a fixed delay.
  LaunchedEffect(firstCardFocusPending,group,all,dialog,tab,sources,playing){
@@ -139,8 +180,17 @@ import com.nexttv.observeGridDraws
  var programmeMinute by remember{mutableLongStateOf(System.currentTimeMillis()/60000)}
  LaunchedEffect(Unit){while(true){delay(60000);programmeMinute=System.currentTimeMillis()/60000}}
  var captions by remember{mutableStateOf<Map<String,String>>(emptyMap())}
- LaunchedEffect(all,revision,app.epg.revision,programmeMinute){
-  captions=withContext(Dispatchers.Default){all.associate{c->c.id to (app.epg.nowNext(c).first?.let{"${Ui.hhmm(it.start)}  ${it.title}"}?:"暂无节目信息")}}
+ // Captions are only shown on mounted cards. Computing all 40k channels was
+ // wasted work on every health revision and every programme minute.
+ LaunchedEffect(all,revision,app.epg.revision,programmeMinute,tab,group){
+  snapshotFlow{
+   val layout=grid.layoutInfo
+   layout.visibleItemsInfo.mapNotNull{info->all.getOrNull(info.index)}
+  }.distinctUntilChanged().collectLatest{visible->
+   if(visible.isEmpty())return@collectLatest
+   val values=withContext(Dispatchers.Default){visible.associate{c->c.id to (app.epg.nowNext(c).first?.let{"${Ui.hhmm(it.start)}  ${it.title}"}?:"暂无节目信息")}}
+   captions=values
+  }
  }
  val lifecycle=LocalLifecycleOwner.current.lifecycle
  LaunchedEffect(lifecycle){lifecycle.repeatOnLifecycle(Lifecycle.State.STARTED){while(true){delay(com.nexttv.core.App.epgRefreshMillis);if(app.prefs.autoUpdateEpg){app.epg.refresh(true);revision++}}}}
@@ -292,6 +342,12 @@ import com.nexttv.observeGridDraws
  }.onPreviewKeyEvent{e->
  if(!cacheReady)return@onPreviewKeyEvent true
  val key=TvKey(e.nativeKeyEvent)
+ // The focused menu action is a Compose focus node; its native BACK would first
+ // move focus back to the card and swallow the press. Close the menu here instead.
+ if(key.action==InputAction.BACK){
+  if(key.down){menuBackUp=false;if(menuChannel!=null){menuBackUp=true;homeBack();return@onPreviewKeyEvent true}}
+  else if(menuBackUp){menuBackUp=false;return@onPreviewKeyEvent true}
+ }
  if(key.tab&&key.down){gridInput.job?.cancel();gridInput.target=null}
  if(playing==null&&!sources&&dialog.isBlank()&&gridInput.entering&&key.down&&key.action==InputAction.DOWN)return@onPreviewKeyEvent true
  val digit=key.digit
@@ -318,24 +374,31 @@ import com.nexttv.observeGridDraws
  if(playing==null&&!sources&&dialog.isBlank()&&menuChannel==null&&tab in 0..1&&digit!=null){if(key.down&&!key.repeated)channelDigits=appendChannelDigit(channelDigits,digit,digitCapacity);return@onPreviewKeyEvent true}
  if(key.down&&key.action==InputAction.LEFT&&playing==null&&restoringHome){runCatching{nav[0].requestFocus()};true}else if(key.down&&key.action==InputAction.DOWN&&navFocused&&playing==null&&!sources&&dialog.isBlank()){enterContent();true}else false}.onGloballyPositioned{firstFrameReady=true}.focusRequester(returnAnchor).focusProperties{canFocus=returningToTop}.focusable().background(NextTvStyle.Home)){
 
-  if(playing!=null){PlayerScreen(playing!!,onLaunchReady=onLaunchReady,onHome={resetCategory();playing=null;tab=0;restoringHome=true;revision++},onClose={current->if(app.prefs.startLive){onExit();return@PlayerScreen};if(tab==1)favoriteRestore.value=if(app.prefs.isFavorite(current))current.id else app.channels.channels.filter{app.prefs.isFavorite(it)}.minByOrNull{kotlin.math.abs(it.number-current.number)}?.id.orEmpty() else channelRestore.value=current.id;resetCategory();restoringHome=true;playing=null;revision++});return@Box}
-  if(channelDigits.isNotBlank())AppText(channelDigits,Modifier.align(Alignment.TopEnd).padding(20.dp),fontSize=24.sp,color=NextTvStyle.Text)
-  Column(Modifier.fillMaxSize().padding(top=safeInsets.vertical.dp+58.dp)){
+  if(playing!=null){PlayerScreen(playing!!,onLaunchReady=onLaunchReady,onHome={resetCategory();channelRestore.value="";channelGrid.requestScrollToItem(0);playing=null;tab=0;restoringHome=true;revision++},onClose={current->if(app.prefs.startLive){onExit();return@PlayerScreen};val restored=if(tab==1)favoriteRestore.value.ifEmpty{app.prefs.isFavorite(current).let{if(it)current.id else app.channels.displayChannels.filter{app.prefs.isFavorite(it)}.minByOrNull{kotlin.math.abs(it.number-current.number)}?.id.orEmpty()}} else current.id;val targetGrid=if(tab==1)favoriteGrid else channelGrid;val restoreList=app.channels.channelsIn(null,tab==1,"");val restoreIndex=restoreList.indexOfFirst{it.id==restored};if(restoreIndex>=0)targetGrid.requestScrollToItem(restoreIndex);if(tab==1)favoriteRestore.value=restored else channelRestore.value=current.id;resetCategory();restoringHome=true;playing=null;revision++});return@Box}
+  if(channelDigits.isNotBlank())AppText(channelDigits,Modifier.align(Alignment.TopEnd).padding(20.dp),fontSize=InteractionStyle.display,color=NextTvStyle.Text)
+  val currentViewport=tvViewportScale(androidx.compose.ui.platform.LocalConfiguration.current.screenHeightDp)
+  val homeTopPadding=safeInsets.vertical+58f
+  val settingsTopPadding=if(tab==2) homeTopPadding*currentViewport else homeTopPadding
+  Column(Modifier.fillMaxSize().padding(top=settingsTopPadding.dp)){
    when{
     sources->SourcesScreen(onBack={closeSources()},onChanged={revision++})
     tab==2->SettingsScreen(settingsNavigation,settingsRestore,navFocused,onContentFocus={contentFocus()},onBackToNav={focusNav()},onTopBack={homeBack()},onSources={sources=true;clearExit()},onChanged={revision++})
 
     else->{
-     Row(Modifier.fillMaxWidth().heightIn(min=if(homeConfiguration.screenHeightDp<480)80.dp else 96.dp).padding(horizontal=safeInsets.horizontal.dp),verticalAlignment=Alignment.CenterVertically){
-      Column(Modifier.weight(1f)){AppText(if(tab==1)"我的收藏"else if(group.isBlank())"全部频道"else group,fontSize=InteractionStyle.title,fontWeight=FontWeight.Bold,color=NextTvStyle.Text,maxLines=1,overflow=TextOverflow.Ellipsis);AppText(if(!cacheReady)"正在读取频道…" else "共 ${all.size} 个频道"+if(app.updatingAll)" · 更新中"else"",fontSize=InteractionStyle.body,color=NextTvStyle.Muted,modifier=Modifier.padding(top=4.dp),maxLines=1)}
-      if(tab==0&&cacheReady&&!noSources){
-      if(tab==0)TvButton("分类",Modifier.semantics{contentDescription="频道分类：${group.ifBlank{"全部频道"}}"}.focusRequester(first).focusProperties{up=nav[tab];left=FocusRequester.Cancel;right=FocusRequester.Cancel;down=if(all.isEmpty())emptyAction else FocusRequester.Cancel},onFocus={gridInput.job?.cancel();gridInput.target=null;cardInput=false;contentFocus()},focusReturn=first,onClick={contentFocus();first.requestFocus();dialog="分类"})
-
-      }
-     }
+     HomeHeader(
+      title=if(tab==1)"我的收藏"else if(group.isBlank())"全部频道"else group,
+      subtitle=if(!cacheReady)"正在读取频道…" else "共 ${all.size} 个频道"+if(app.updatingAll)" · 更新中"else"",
+      showCategory=tab==0&&cacheReady&&!noSources,
+      first=first,navUp=nav[tab],
+      categoryDown=if(all.isEmpty())emptyAction else FocusRequester.Cancel,
+      horizontalPadding=homeHorizontal.toInt(),
+      minHeight=if(homeConfiguration.screenHeightDp<480)64 else 76,
+      onFocus={gridInput.job?.cancel();gridInput.target=null;cardInput=false;contentFocus()},
+      onCategoryClick={contentFocus();first.requestFocus();dialog="分类"}
+     )
 
      CompositionLocalProvider(androidx.compose.foundation.gestures.LocalBringIntoViewSpec provides HomeGridFocusVisibility) {
-     LazyVerticalGrid(GridCells.Fixed(columns),flingBehavior=appFlingBehavior(),state=grid,modifier=Modifier.fillMaxSize().continuousWheel(grid).observeGridDraws(grid),contentPadding=PaddingValues(start=safeInsets.horizontal.dp,end=safeInsets.horizontal.dp,top=14.dp,bottom=28.dp),horizontalArrangement=Arrangement.spacedBy(16.dp),verticalArrangement=Arrangement.spacedBy(16.dp)){
+     LazyVerticalGrid(GridCells.Fixed(columns),flingBehavior=appFlingBehavior(),state=grid,modifier=Modifier.fillMaxSize().continuousWheel(grid).observeGridDraws(grid),contentPadding=PaddingValues(start=homeHorizontal.dp,end=homeHorizontal.dp,top=14.dp,bottom=28.dp),horizontalArrangement=Arrangement.spacedBy(20.dp),verticalArrangement=Arrangement.spacedBy(16.dp)){
       itemsIndexed(all,key={_,c->c.id}){index,c->
        HomeChannelTile(
         channel=c,index=index,count=all.size,columns=columns,tab=tab,focusers=focusers,
@@ -350,36 +413,24 @@ import com.nexttv.observeGridDraws
        )
       }
       if(cacheReady&&all.isEmpty())item(span={GridItemSpan(columns)}){
-       Column(Modifier.fillMaxWidth().padding(horizontal=36.dp,vertical=48.dp),horizontalAlignment=Alignment.CenterHorizontally,verticalArrangement=Arrangement.spacedBy(14.dp)){
-        AppText(
-         when {
-          tab==1 && app.prefs.favorites.isEmpty() -> "还没有收藏频道"
-          tab==1 -> "收藏的频道暂不可用，请更新订阅"
-          noSources -> "添加订阅后开始使用"
-          addingSubscription || app.updatingAll -> "正在更新订阅…"
-          app.channels.sources.none{it.enabled} -> "所有订阅均已停用"
-          app.channels.hasLoadedChannels -> "当前分组下没有频道"
-          else -> "订阅暂无可用频道，请重试"
-         },
-         textAlign=androidx.compose.ui.text.style.TextAlign.Center,
-         color=NextTvStyle.Text,
-         fontSize=InteractionStyle.subheading,
-         fontWeight=FontWeight.SemiBold
-        )
-        if(tab==0 && noSources){
-         AppText("粘贴 M3U 地址即可导入频道，无需经过多层设置。",textAlign=androidx.compose.ui.text.style.TextAlign.Center,color=NextTvStyle.Muted,fontSize=InteractionStyle.caption)
-        } else if(tab==1 && app.prefs.favorites.isEmpty()){
-         AppText("在频道上长按可添加收藏。",textAlign=androidx.compose.ui.text.style.TextAlign.Center,color=NextTvStyle.Muted,fontSize=InteractionStyle.caption)
-        }
-        if(tab==0)TvButton(if(noSources)"添加订阅"else if(app.channels.sources.any{it.enabled}&&!app.channels.hasLoadedChannels)"重试"else"管理订阅",Modifier.focusRequester(emptyAction).focusEdges(down=true,left=true,right=true).focusProperties{up=if(noSources)nav[tab]else first;left=FocusRequester.Cancel;right=FocusRequester.Cancel;down=FocusRequester.Cancel},onFocus={contentFocus()},onClick={contentFocus();if(noSources)dialog="添加订阅"else if(app.channels.sources.any{it.enabled}&&!app.channels.hasLoadedChannels){retryFromEmpty=true;app.refreshSubscriptionsAndGuide()}else sources=true})
-       }
+       HomeEmptyState(
+        message=app.channels.sourceConfigError ?: homeEmptyMessage(tab,if(tab==1)true else app.prefs.favorites.isEmpty(),noSources,addingSubscription,app.updatingAll,
+         app.channels.sources.any{it.enabled},app.channels.hasLoadedChannels),
+        hint=homeEmptyHint(tab,noSources,if(tab==1)true else app.prefs.favorites.isEmpty()),
+        actionLabel=homeEmptyActionLabel(noSources,app.channels.sources.any{it.enabled},app.channels.hasLoadedChannels,tab),
+        emptyAction=emptyAction,
+        navUp=if(noSources)nav[tab]else first,
+        horizontalPadding=36,
+        onFocus={contentFocus()},
+        onAction={contentFocus();if(noSources)dialog="添加订阅"else if(app.channels.sources.any{it.enabled}&&!app.channels.hasLoadedChannels){retryFromEmpty=true;app.refreshSubscriptionsAndGuide()}else sources=true}
+       )
       }
      }
      }
     }
    }
   }
-  if(!sources)HomeNavigation(tab,navFocused,nav,Modifier.align(Alignment.TopCenter).padding(top=safeInsets.vertical.dp),homeCompositions={homeCompositionCount[0]},onSelect={i->if(!cacheReady)return@HomeNavigation;cardInput=false;cancelReturn();clearExit();navFocused=true;selectTab(i)})
+  if(!sources)HomeNavigation(tab,navFocused,nav,Modifier.align(Alignment.TopCenter).padding(top=(safeInsets.vertical*.67f*currentViewport).dp),homeCompositions={homeCompositionCount[0]},onSelect={i->if(!cacheReady)return@HomeNavigation;cardInput=false;cancelReturn();clearExit();navFocused=true;selectTab(i)})
   if(homeNotice.isNotBlank())ExitNotice(homeNotice)
  }
  fun dismissAddSubscription(){
@@ -387,12 +438,20 @@ import com.nexttv.observeGridDraws
   val serial=gridInput.serial;val selected=tab
   scope.launch{withFrameNanos{};withFrameNanos{};if(serial==gridInput.serial&&selected==tab&&all.isEmpty()&&!sources&&playing==null)runCatching{emptyAction.requestFocus()}}
  }
- HomeChannelDialogs(dialog, app.channels.groups, group, ::dismissAddSubscription,
+ HomeChannelDialogs(dialog, app.channels.displayGroups, group, ::dismissAddSubscription,
   onSubscription={input->
-   app.channels.upsertSource(subscriptionFromAddress(input,app.channels.sources))
-   dialog="";tab=0;group="";app.prefs.selectedGroup="";restoreId="";cancelReturn();addingSubscription=true;revision++
-   val serial=gridInput.serial
-   refresh{addingSubscription=false;if(serial==gridInput.serial&&tab==0&&dialog.isBlank()&&!sources&&playing==null)firstCardFocusPending=true}
+   val parsed=runCatching{parseNamedSubscriptionAddress(input)}.getOrNull()
+   val duplicate=parsed?.let{address->app.channels.sources.firstOrNull{it.url==address.url}}
+   if(duplicate!=null){dialog="";homeNotice="该订阅已存在：${duplicate.name}";homeNoticeEpoch++}
+   else{
+   val source=subscriptionFromAddress(input,app.channels.sources)
+   scope.launch{
+    app.channels.upsertSourceAsync(source)
+    dialog="";tab=0;group="";app.prefs.selectedGroup="";restoreId="";cancelReturn();addingSubscription=true;revision++
+    val serial=gridInput.serial
+    refresh{addingSubscription=false;if(serial==gridInput.serial&&tab==0&&dialog.isBlank()&&!sources&&playing==null)firstCardFocusPending=true}
+   }
+   }
   },
   onDismissCategory={dialog=""},
   onCategory={g->gridInput.job?.cancel();gridInput.target=null;group=g;restoreId="";channelGrid.requestScrollToItem(0);firstCardFocusPending=true;dialog=""},
