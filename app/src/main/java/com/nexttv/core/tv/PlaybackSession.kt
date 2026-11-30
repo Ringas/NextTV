@@ -18,7 +18,7 @@ class PlaybackSession(private val context:Context,initial:Channel,private val sc
   internal var active:PlaybackSession?
    get()=activeRef?.get()
    private set(value){activeRef=value?.let{java.lang.ref.WeakReference(it)}}
-  internal var stallTimeoutMillis=45000L
+  internal var stallTimeoutMillis=12000L
  }
  val app=App.get()
  var current by mutableStateOf(initial);private set
@@ -226,7 +226,7 @@ class PlaybackSession(private val context:Context,initial:Channel,private val sc
    if(ready&&rendered){stableJob?.cancel();stableJob=scope.launch{delay(30000);if(valid()&&target.isPlaying){exhausted.clear();recoveryBudget.reset();videoFailedRoutes.clear();resetAutoHopWindow();recovery.reset(routeIndex);replayRecovery.reset(replayRoutes().indexOf(routeIndex))}};if(foreground&&replay==null&&warmJob?.isActive!=true)warmJob=scope.launch{delay(500);warm()}}
    if(state==Player.STATE_ENDED){if(replay!=null)returnLive()else failWithReason("LIVE_STREAM_ENDED","直播流已结束",serial)}
   }
-  override fun onRenderedFirstFrame(){if(!valid())return;rendered=true;surfaceHasFrame=true;recordVideoAspect(target.videoSize.width,target.videoSize.height,target.videoSize.pixelWidthHeightRatio);quietRecovery=false;currentRoute?.let(RouteHealth::markPlaybackSuccess);recoveryBudget.pause();lastVideoFormat=target.videoFormat;target.videoFormat?.let{decoderHistory.success(routeKey(current,routeIndex),it.sampleMimeType.orEmpty(),decoderName)};lastGoodRoutes[current.id]=routeKey(current,routeIndex);preloadPool.releaseBorrowed();firstFrameMs=android.os.SystemClock.elapsedRealtime()-tuneStarted;timeoutJob?.cancel();loadingJob?.cancel();loading=false;stableJob?.cancel();stableJob=scope.launch{delay(30000);if(valid()&&target.isPlaying){exhausted.clear();recoveryBudget.reset();videoFailedRoutes.clear();resetAutoHopWindow();recovery.reset(routeIndex);replayRecovery.reset(replayRoutes().indexOf(routeIndex))}};warmJob?.cancel();warmJob=scope.launch{delay(500);warm()}}
+  override fun onRenderedFirstFrame(){if(!valid())return;rendered=true;surfaceHasFrame=true;recordVideoAspect(target.videoSize.width,target.videoSize.height,target.videoSize.pixelWidthHeightRatio);quietRecovery=false;currentRoute?.let(RouteHealth::markPlaybackSuccess);RouteFailureJournal.clear(routeKey(current,routeIndex));recoveryBudget.pause();lastVideoFormat=target.videoFormat;target.videoFormat?.let{decoderHistory.success(routeKey(current,routeIndex),it.sampleMimeType.orEmpty(),decoderName)};lastGoodRoutes[current.id]=routeKey(current,routeIndex);preloadPool.releaseBorrowed();firstFrameMs=android.os.SystemClock.elapsedRealtime()-tuneStarted;timeoutJob?.cancel();loadingJob?.cancel();loading=false;stableJob?.cancel();stableJob=scope.launch{delay(30000);if(valid()&&target.isPlaying){exhausted.clear();recoveryBudget.reset();videoFailedRoutes.clear();resetAutoHopWindow();recovery.reset(routeIndex);replayRecovery.reset(replayRoutes().indexOf(routeIndex))}};warmJob?.cancel();warmJob=scope.launch{delay(500);warm()}}
   override fun onVideoSizeChanged(videoSize:VideoSize){if(valid())recordVideoAspect(videoSize.width,videoSize.height,videoSize.pixelWidthHeightRatio)}
   override fun onPlayWhenReadyChanged(playWhenReady:Boolean,reason:Int){if(!valid())return
    if(!playWhenReady){timeoutJob?.cancel();recoveryBudget.pause()}
@@ -490,6 +490,15 @@ class PlaybackSession(private val context:Context,initial:Channel,private val sc
   val candidates=fallbackCandidates(current,channels)
   val target=candidates.firstOrNull{!preloader.confirmedUnavailable(it)}?:candidates.firstOrNull()?:return
   tuneChannel(target)
+ }
+ /** Retry the current channel/route without leaving the player. */
+ fun retryCurrent(){
+  if(closed)return
+  error="";quietRecovery=false;recovering=false
+  if(offline()){waitForNetwork();return}
+  recoveryBudget.reset();videoFailedRoutes.clear();exhausted.clear();resetAutoHopWindow()
+  recovery.reset(routeIndex);replayRecovery.reset(replayRoutes().indexOf(routeIndex))
+  attempt(current,routeIndex,true)
  }
  private suspend fun warm(){
   val serial=tuneSerial

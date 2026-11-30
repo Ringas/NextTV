@@ -72,7 +72,14 @@ import java.util.UUID
   }
  }.padding(horizontal=40.dp,vertical=16.dp)){
   Row(verticalAlignment=Alignment.CenterVertically,horizontalArrangement=Arrangement.spacedBy(10.dp)){AppText("管理订阅",Modifier.weight(1f),fontSize=InteractionStyle.title,fontWeight=FontWeight.Bold,color=NextTvStyle.Text);TvButton("添加订阅",Modifier.focusRequester(addFocus).sourceToolbarNavigation().focusEdges(up=true,left=true).focusProperties{up=FocusRequester.Cancel;left=FocusRequester.Cancel;right=refreshFocus;down=FocusRequester.Cancel},onFocus={sourceListFocused=false},onClick={dialog="添加"});TvButton("重新拉取",Modifier.focusRequester(refreshFocus).sourceToolbarNavigation().focusEdges(up=true,right=true).focusProperties{up=FocusRequester.Cancel;right=FocusRequester.Cancel;left=addFocus;down=FocusRequester.Cancel},onFocus={sourceListFocused=false},onClick={refresh()})}
-  AppText(app.sourceStatus,color=NextTvStyle.Muted,fontSize=InteractionStyle.caption,modifier=Modifier.padding(vertical=12.dp))
+  AppText(if(app.sourceStatus=="正在更新订阅…")app.sourceStatus else buildString{
+   val ok=app.channels.sources.count{it.enabled&&it.lastError.isBlank()}
+   val failed=app.channels.sources.count{it.enabled&&it.lastError.isNotBlank()}
+   val disabled=app.channels.sources.count{!it.enabled}
+   append("$ok 个成功")
+   if(failed>0)append("，$failed 个失败")
+   if(disabled>0)append("，$disabled 个已停用")
+  },color=NextTvStyle.Muted,fontSize=InteractionStyle.caption,modifier=Modifier.padding(vertical=12.dp))
   LazyColumn(flingBehavior=appFlingBehavior(),state=sourceList,modifier=Modifier.continuousWheel(sourceList),contentPadding=PaddingValues(12.dp),verticalArrangement=Arrangement.spacedBy(10.dp)){items(sourceRows,key={it.id}){s->
    val request=remember(s.id){FocusRequester()};DisposableEffect(s.id,request){sourceRequests[s.id]=request;onDispose{if(sourceRequests[s.id]===request)sourceRequests.remove(s.id)}}
    TvSurface(Modifier.fillMaxWidth().focusRequester(request).focusEdges(down=s.id==sourceRows.lastOrNull()?.id,left=true,right=true).focusProperties{left=FocusRequester.Cancel;right=FocusRequester.Cancel;if(s.id==sourceRows.firstOrNull()?.id)up=addFocus;if(s.id==sourceRows.lastOrNull()?.id)down=FocusRequester.Cancel},kind="source",onFocus={sourceFocused=s.id;sourceListFocused=true},onClick={sourceFocused=s.id;sourceListFocused=true;chosen=s;operationEntry="编辑";dialog="操作"}){Row(Modifier.fillMaxWidth().padding(18.dp),verticalAlignment=Alignment.CenterVertically){Column(Modifier.weight(1f)){AppText(s.name,fontSize=InteractionStyle.subheading,fontWeight=FontWeight.Bold);AppText(s.url,fontSize=InteractionStyle.caption,color=NextTvStyle.Muted,maxLines=1);AppText("${s.channelCount} 个频道"+(if(s.unsupportedCount>0)" · ${s.unsupportedCount} 个因协议不支持已跳过" else "")+if(s.lastError.isBlank())""else" · ${s.lastError}",fontSize=InteractionStyle.caption,color=NextTvStyle.Muted)};Row(verticalAlignment=Alignment.CenterVertically,horizontalArrangement=Arrangement.spacedBy(6.dp)){AppText(if(s.enabled)"已启用" else "已停用",fontSize=InteractionStyle.caption,color=NextTvStyle.AccentText);Image(painterResource(R.drawable.ic_settings_disclosure),contentDescription=null,colorFilter=ColorFilter.tint(NextTvStyle.Disabled),modifier=Modifier.size(13.dp))}}}}}
@@ -92,6 +99,10 @@ import java.util.UUID
    AppText("删除“${chosen!!.name}”及其频道？此操作不会删除订阅服务器上的内容。",Modifier.weight(1f,false).appVerticalScroll(rememberScrollState()),color=NextTvStyle.Text,fontSize=InteractionStyle.body)
    Row(horizontalArrangement=Arrangement.spacedBy(10.dp)){TvButton("保留订阅",Modifier.focusRequester(cancel),onClick={dialog="操作"});TvButton("删除订阅",kind="danger",onClick={val id=chosen!!.id;scope.launch{app.channels.removeSourceAsync(id);revision++;onChanged();dialog=""}})}
   }
-  "添加"->AddressInputDialog("",epg=false,onDismiss={closeAdd()},onConfirm={input->save(subscriptionFromAddress(input,app.channels.sources));closeAdd()})
+  "添加"->AddressInputDialog("",epg=false,onDismiss={closeAdd()},onConfirm={input->
+   val parsed=runCatching{parseNamedSubscriptionAddress(input)}.getOrNull()
+   val duplicate=parsed?.let{address->app.channels.sources.firstOrNull{it.url==address.url}}
+   if(duplicate!=null){status="该订阅已存在：${duplicate.name}";closeAdd()}else{save(subscriptionFromAddress(input,app.channels.sources));closeAdd()}
+  })
  }}
 }

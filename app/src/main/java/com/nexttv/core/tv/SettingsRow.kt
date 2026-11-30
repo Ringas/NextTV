@@ -4,7 +4,7 @@ package com.nexttv.core.tv
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.widthIn
@@ -35,7 +35,7 @@ fun SettingsRowContent(
     modifier: Modifier = Modifier,
 ) {
     Row(
-        modifier.height(bodyHeight).padding(horizontal = 14.dp, vertical = 10.dp),
+        modifier.heightIn(min = bodyHeight).padding(horizontal = 14.dp, vertical = 10.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(12.dp)
     ) {

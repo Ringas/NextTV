@@ -440,12 +440,17 @@ import com.nexttv.observeGridDraws
  }
  HomeChannelDialogs(dialog, app.channels.displayGroups, group, ::dismissAddSubscription,
   onSubscription={input->
+   val parsed=runCatching{parseNamedSubscriptionAddress(input)}.getOrNull()
+   val duplicate=parsed?.let{address->app.channels.sources.firstOrNull{it.url==address.url}}
+   if(duplicate!=null){dialog="";homeNotice="该订阅已存在：${duplicate.name}";homeNoticeEpoch++}
+   else{
    val source=subscriptionFromAddress(input,app.channels.sources)
    scope.launch{
     app.channels.upsertSourceAsync(source)
     dialog="";tab=0;group="";app.prefs.selectedGroup="";restoreId="";cancelReturn();addingSubscription=true;revision++
     val serial=gridInput.serial
     refresh{addingSubscription=false;if(serial==gridInput.serial&&tab==0&&dialog.isBlank()&&!sources&&playing==null)firstCardFocusPending=true}
+   }
    }
   },
   onDismissCategory={dialog=""},

@@ -9,7 +9,7 @@ import androidx.compose.ui.layout.boundsInWindow
 import androidx.compose.ui.layout.positionInWindow
 
 /** Independent page-local exit gates. Time is supplied by the monotonic platform clock. */
-class ExitConfirmation(private val windowMs:Long=2000){
+class ExitConfirmation(private val windowMs:Long=5000){
  private var armedAt:Long?=null
  fun press(now:Long):Boolean{
   val previous=armedAt

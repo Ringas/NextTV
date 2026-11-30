@@ -45,6 +45,7 @@ import kotlinx.coroutines.*
 import kotlinx.coroutines.flow.first
 import kotlin.math.roundToInt
 
+private const val EXIT_NOTICE="再按一次退出播放（5 秒内）"
 private val ASPECT_NAMES=mapOf(
  ASPECT_ORIGINAL to "原始",
  ASPECT_FILL to "填充",
@@ -171,8 +172,9 @@ private fun aspectSummary(mode:Int)=aspectName(mode)
   if(side&&browserController.back?.invoke()==true)return
   if(dialog.isNotBlank()||side||bars||digits.isNotBlank())dismissOverlays()
   else if(engine.error.isNotBlank()&&app.prefs.startLive&&onHome!=null)onHome(engine.current)
-  else if(exitGate.press(android.os.SystemClock.elapsedRealtime()))onClose(engine.current)
-  else{exitNoticeEpoch++;notice="再按一次退出播放"}
+  else if(engine.replay!=null){engine.returnLive();hideBars();notice="已返回直播"}
+  else if(notice==EXIT_NOTICE||exitGate.press(android.os.SystemClock.elapsedRealtime()))onClose(engine.current)
+  else{exitNoticeEpoch++;notice=EXIT_NOTICE}
  }
  var foregroundUi by remember{mutableStateOf(true)};var remainingDeadline by remember{mutableLongStateOf(0)}
  val lifecycle=LocalLifecycleOwner.current.lifecycle
@@ -192,9 +194,9 @@ private fun aspectSummary(mode:Int)=aspectName(mode)
    delay(if(bars||actionsVisible)250 else 1000)
   }
  }
- LaunchedEffect(engine.tuneSerial){cancelPendingDigits();if(!side&&!actionsVisible&&dialog.isBlank()&&notice!="再按一次退出播放"){bars=true;actionsVisible=false;deadline=System.currentTimeMillis()+InteractionStyle.infoMillis}}
+ LaunchedEffect(engine.tuneSerial){cancelPendingDigits();if(!side&&!actionsVisible&&dialog.isBlank()&&notice!=EXIT_NOTICE){bars=true;actionsVisible=false;deadline=System.currentTimeMillis()+InteractionStyle.infoMillis}}
  LaunchedEffect(requestActions){if(requestActions>0){delay(60);runCatching{actionFocus.requestFocus()}}}
- LaunchedEffect(notice,exitNoticeEpoch){if(notice.isNotBlank()){delay(if(notice=="再按一次退出播放")2000 else 1800);notice=""}}
+ LaunchedEffect(notice,exitNoticeEpoch){if(notice.isNotBlank()){delay(if(notice==EXIT_NOTICE)5000 else 1800);notice=""}}
  LaunchedEffect(digitGeneration,foregroundUi,side,actionsVisible,dialog){
   if(foregroundUi&&!side&&!actionsVisible&&dialog.isBlank()&&digits.isNotBlank()){
    val pending=digits;val generation=digitGeneration
@@ -210,7 +212,7 @@ private fun aspectSummary(mode:Int)=aspectName(mode)
  val latestPlayerZap by rememberUpdatedState<(Int)->Boolean> { delta ->
   if(dialog.isBlank()&&!side&&!actionsVisible){engine.zap(delta);true}else false
  }
- DisposableEffect(context){val activity=context as TvActivity;activity.playerBack={latestPlayerBack()};activity.playerZap={latestPlayerZap(it)};activity.playerInteraction={if(actionsVisible)deadline=System.currentTimeMillis()+InteractionStyle.actionsMillis;exitGate.reset();if(notice=="再按一次退出播放")notice=""};onDispose{activity.playerBack=null;activity.playerZap=null;activity.playerInteraction=null}}
+ DisposableEffect(context){val activity=context as TvActivity;activity.playerBack={latestPlayerBack()};activity.playerZap={latestPlayerZap(it)};activity.playerInteraction={if(actionsVisible)deadline=System.currentTimeMillis()+InteractionStyle.actionsMillis;exitGate.reset();if(notice==EXIT_NOTICE)notice=""};onDispose{activity.playerBack=null;activity.playerZap=null;activity.playerInteraction=null}}
  KeepScreenOnWhilePlayback(engine.player,foregroundUi)
  val gestureHost = context as TvActivity
  SideEffect {
@@ -271,7 +273,17 @@ private fun aspectSummary(mode:Int)=aspectName(mode)
   if(videoTransitionNeedsCover(keepFrame,retained.bitmap!=null,engine.surfaceHasFrame,engine.rendered))Box(Modifier.fillMaxSize().graphicsLayer{alpha=revealOpacity.value}.background(Color.Black))
   Box(Modifier.fillMaxSize().pointerInput(Unit){awaitPointerEventScope{var secondaryHeld=false;while(true){val event=awaitPointerEvent(PointerEventPass.Initial);if(event.type==PointerEventType.Press&&event.buttons.isSecondaryPressed){secondaryHeld=true;showBars(true)};if(secondaryHeld){event.changes.forEach{it.consume()};if(event.type==PointerEventType.Release)secondaryHeld=false};if(actionsVisible&&(event.type==PointerEventType.Press||event.type==PointerEventType.Scroll))deadline=System.currentTimeMillis()+InteractionStyle.actionsMillis}}}.pointerInput(side,bars){detectTapGestures(onLongPress={showBars(true)},onTap={if(side||actionsVisible)dismissOverlays()else openSide()})})
   if(onLaunchReady==null&&engine.loading&&!(engine.quietRecovery&&(engine.surfaceHasFrame||retained.bitmap!=null))&&engine.error.isBlank())Column(Modifier.align(Alignment.Center).padding(horizontal=36.dp,vertical=24.dp),horizontalAlignment=Alignment.CenterHorizontally){if(app.prefs.reduceMotion)AppText("◌",fontSize=InteractionStyle.title,color=androidx.compose.ui.graphics.Color.White)else TvLoadingRing(Modifier.size(42.dp));AppText("正在连接…",shadow=androidx.compose.ui.graphics.Shadow(Color.Black,androidx.compose.ui.geometry.Offset(0f,1f),4f),fontSize=InteractionStyle.body,color=androidx.compose.ui.graphics.Color.White,modifier=Modifier.padding(top=12.dp))}
-  if(engine.error.isNotBlank())AppText(engine.error,textAlign=androidx.compose.ui.text.style.TextAlign.Center,color=NextTvStyle.Error,fontSize=InteractionStyle.body,modifier=Modifier.align(Alignment.Center).padding(horizontal=32.dp).widthIn(max=620.dp).readingSurface(RoundedCornerShape(InteractionStyle.panelRadius)).padding(horizontal=28.dp,vertical=22.dp))
+  if(engine.error.isNotBlank()){
+   val retryFocus=remember{FocusRequester()};val leaveFocus=remember{FocusRequester()}
+   LaunchedEffect(engine.error){withFrameNanos{};runCatching{retryFocus.requestFocus()}}
+   Column(Modifier.align(Alignment.Center).widthIn(max=620.dp).readingSurface(RoundedCornerShape(InteractionStyle.panelRadius)).padding(horizontal=28.dp,vertical=22.dp),horizontalAlignment=Alignment.CenterHorizontally,verticalArrangement=Arrangement.spacedBy(14.dp)){
+    AppText(engine.error,textAlign=androidx.compose.ui.text.style.TextAlign.Center,color=NextTvStyle.Error,fontSize=InteractionStyle.body)
+    Row(horizontalArrangement=Arrangement.spacedBy(10.dp)){
+     TvButton("重试",Modifier.focusRequester(retryFocus),kind="action",onClick={engine.retryCurrent()})
+     TvButton("返回频道",Modifier.focusRequester(leaveFocus),kind="action",onClick={(onHome?:onClose)(engine.current)})
+    }
+   }
+  }
   if(bars&&dialog!="播放详情"){
   Box(Modifier.align(Alignment.BottomCenter).fillMaxWidth().height((LocalConfiguration.current.screenHeightDp*.42f).dp).playerScrim())
   PlayerBottomBar(engine,tick,actionsVisible,actionFocus,onActionFocus={actionFocused=it;if(it){consumeOkUp=false;longOk=false}},onAction={perform(it)},modifier=Modifier.align(Alignment.BottomCenter).onSizeChanged{bottomPanelHeight=it.height})
@@ -285,7 +297,7 @@ private fun aspectSummary(mode:Int)=aspectName(mode)
   if(digits.isNotBlank())AppText(
    digits,modifier=Modifier.align(Alignment.Center),color=Color.White,fontSize=InteractionStyle.displayLarge,
    fontWeight=FontWeight.Bold,shadow=androidx.compose.ui.graphics.Shadow(Color.Black,androidx.compose.ui.geometry.Offset(0f,1f),4f))
-  if(notice=="再按一次退出播放")ExitNotice(notice)
+  if(notice==EXIT_NOTICE)ExitNotice(notice)
   else if(notice.isNotBlank())AppText(notice,textAlign=androidx.compose.ui.text.style.TextAlign.Center,color=NextTvStyle.Text,fontSize=InteractionStyle.body,modifier=Modifier.align(Alignment.BottomCenter).padding(bottom=if(bars)with(LocalDensity.current){bottomPanelHeight.toDp()}+12.dp else LocalConfiguration.current.screenHeightDp.dp*.12f).readingSurface(RoundedCornerShape(InteractionStyle.radius)).padding(horizontal=18.dp,vertical=12.dp))
  }
  when(dialog){
