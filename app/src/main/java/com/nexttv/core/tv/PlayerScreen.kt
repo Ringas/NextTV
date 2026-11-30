@@ -45,7 +45,8 @@ import kotlinx.coroutines.*
 import kotlinx.coroutines.flow.first
 import kotlin.math.roundToInt
 
-private const val EXIT_NOTICE="再按一次退出播放（5 秒内）"
+private const val EXIT_NOTICE="再按一次退出播放"
+internal fun playbackErrorTitle(message:String)=message.lineSequence().firstOrNull{it.isNotBlank()}?.trim().orEmpty()
 private val ASPECT_NAMES=mapOf(
  ASPECT_ORIGINAL to "原始",
  ASPECT_FILL to "填充",
@@ -101,6 +102,7 @@ private fun aspectSummary(mode:Int)=aspectName(mode)
  val root=remember{FocusRequester()};val actionFocus=remember{FocusRequester()}
  var bars by remember{mutableStateOf(true)};var actionsVisible by remember{mutableStateOf(false)};var side by remember{mutableStateOf(false)}
  var actionFocused by remember{mutableStateOf(false)};var group by remember(engine.current.id,engine.current.group){mutableStateOf<String?>(engine.current.group.takeIf{it.isNotBlank()})}
+ var actionFocusPending by remember{mutableStateOf(false)}
  var dialog by remember{mutableStateOf("")};var notice by remember{mutableStateOf("")};var digits by remember{mutableStateOf("")}
  var tick by remember{mutableLongStateOf(System.currentTimeMillis())};var hudTick by remember{mutableLongStateOf(System.currentTimeMillis())};var deadline by remember{mutableLongStateOf(System.currentTimeMillis()+InteractionStyle.infoMillis)}
  var requestActions by remember{mutableIntStateOf(0)};var sideGeneration by remember{mutableIntStateOf(0)};var digitGeneration by remember{mutableIntStateOf(0)}
@@ -138,7 +140,6 @@ private fun aspectSummary(mode:Int)=aspectName(mode)
  LaunchedEffect(engine.current.id,engine.replay?.start){seekFeedback=null}
 
  val exitGate=remember{ExitConfirmation()}
- var lastBackAt by remember{mutableLongStateOf(0L)}
  var selectedProgram by remember{mutableStateOf<com.nexttv.core.data.Program?>(null)}
  var consumeOkUp by remember{mutableStateOf(false)}
  var longOk by remember{mutableStateOf(false)}
@@ -146,9 +147,9 @@ private fun aspectSummary(mode:Int)=aspectName(mode)
  // toggle and opens the channel list, so double-click leaves playback as it was.
  var okTapAt by remember{mutableLongStateOf(0L)}
  fun cancelPendingDigits(){digits="";digitGeneration++}
- fun showBars(focus:Boolean=false){cancelPendingDigits();side=false;bars=true;actionsVisible=focus;if(focus){consumeOkUp=false;longOk=false;okTapAt=0L};deadline=System.currentTimeMillis()+if(focus)InteractionStyle.actionsMillis else InteractionStyle.infoMillis;if(focus)requestActions++}
- fun hideBars(){bars=false;actionsVisible=false;actionFocused=false;runCatching{root.requestFocus()}}
- fun openSide(){cancelPendingDigits();browserController.move=null;browserController.pending=0;bars=false;actionsVisible=false;actionFocused=false;group=engine.current.groupName;sideGeneration++;side=true}
+ fun showBars(focus:Boolean=false,deferActionFocus:Boolean=false){cancelPendingDigits();side=false;bars=true;actionsVisible=focus;if(focus){consumeOkUp=false;longOk=false;okTapAt=0L;if(deferActionFocus){actionFocusPending=true}else{actionFocusPending=false;requestActions++}}else actionFocusPending=false;deadline=System.currentTimeMillis()+if(focus)InteractionStyle.actionsMillis else InteractionStyle.infoMillis}
+ fun hideBars(){bars=false;actionsVisible=false;actionFocused=false;actionFocusPending=false;runCatching{root.requestFocus()}}
+ fun openSide(){cancelPendingDigits();browserController.move=null;browserController.pending=0;bars=false;actionsVisible=false;actionFocused=false;actionFocusPending=false;group=engine.current.groupName;sideGeneration++;side=true}
  fun perform(action:String){cancelPendingDigits();when(action){
   "选台"->openSide()
   "线路"->dialog="线路选择"
@@ -164,16 +165,19 @@ private fun aspectSummary(mode:Int)=aspectName(mode)
   "收藏"->{notice=if(app.prefs.toggleFavorite(engine.current))"已添加收藏"else"已取消收藏"}
   "返回直播"->{engine.returnLive();hideBars()}
  };deadline=System.currentTimeMillis()+InteractionStyle.actionsMillis}
- fun dismissOverlays(){cancelPendingDigits();browserController.move=null;browserController.pending=0;dialog="";side=false;bars=false;actionsVisible=false;digits="";notice="";actionFocused=false;exitGate.reset();runCatching{root.requestFocus()}}
+ fun dismissOverlays(){cancelPendingDigits();browserController.move=null;browserController.pending=0;dialog="";side=false;bars=false;actionsVisible=false;digits="";notice="";actionFocused=false;actionFocusPending=false;exitGate.reset();runCatching{root.requestFocus()}}
  fun back(){
-  val backAt=android.os.SystemClock.elapsedRealtime()
-  if(backAt-lastBackAt<220)return
-  lastBackAt=backAt
+  // BACK is routed from both the root preview and BackHandler. Do not debounce
+  // it with a wall-clock "fast repeat" window: that dropped the second press
+  // inside the exit-confirmation window and made the prompt feel unresponsive.
+  // Overlay dismissal and exit confirmation are idempotent, so duplicate dispatch
+  // is safe.
   if(side&&browserController.back?.invoke()==true)return
-  if(dialog.isNotBlank()||side||bars||digits.isNotBlank())dismissOverlays()
-  else if(engine.error.isNotBlank()&&app.prefs.startLive&&onHome!=null)onHome(engine.current)
-  else if(engine.replay!=null){engine.returnLive();hideBars();notice="已返回直播"}
-  else if(notice==EXIT_NOTICE||exitGate.press(android.os.SystemClock.elapsedRealtime()))onClose(engine.current)
+  if(dialog.isNotBlank()||side||bars||digits.isNotBlank()){dismissOverlays();return}
+  if(engine.error.isNotBlank()&&app.prefs.startLive&&onHome!=null){exitGate.reset();notice="";onHome(engine.current);return}
+  if(engine.replay!=null){engine.returnLive();hideBars();notice="已返回直播";return}
+  val now=android.os.SystemClock.elapsedRealtime()
+  if(exitGate.press(now)){exitGate.reset();notice="";onClose(engine.current)}
   else{exitNoticeEpoch++;notice=EXIT_NOTICE}
  }
  var foregroundUi by remember{mutableStateOf(true)};var remainingDeadline by remember{mutableLongStateOf(0)}
@@ -236,6 +240,12 @@ private fun aspectSummary(mode:Int)=aspectName(mode)
  Box(Modifier.fillMaxSize().background(Color.Black).focusRequester(root).onPreviewKeyEvent { event->
   val key=TvKey(event.nativeKeyEvent)
   if(dialog.isNotBlank())return@onPreviewKeyEvent false
+  // The long-press that opens quick actions must finish before any quick action
+  // can receive focus, otherwise its ACTION_UP activates the first button.
+  if(actionFocusPending&&key.action==InputAction.CONFIRM){
+   if(key.up){actionFocusPending=false;consumeOkUp=false;longOk=false;okTapAt=0L;requestActions++}
+   return@onPreviewKeyEvent true
+  }
   // A focused quick action owns CONFIRM; otherwise the root's "OK opens channel list"
   // fallback would swallow every action press.
   if(actionsVisible&&key.action==InputAction.CONFIRM)return@onPreviewKeyEvent false
@@ -245,7 +255,7 @@ private fun aspectSummary(mode:Int)=aspectName(mode)
   if(key.action==InputAction.BACK){back();return@onPreviewKeyEvent true}
   if(key.action==InputAction.MENU){showBars(true);return@onPreviewKeyEvent true}
   if(key.action==InputAction.INFO){if(!bars)showBars(false);return@onPreviewKeyEvent true}
-  if(consumeOkUp&&key.action==InputAction.CONFIRM){if(key.repeated&&!longOk){longOk=true;okTapAt=0L;showBars(true)};return@onPreviewKeyEvent true}
+  if(consumeOkUp&&key.action==InputAction.CONFIRM){if(key.repeated&&!longOk){longOk=true;okTapAt=0L;showBars(true,deferActionFocus=true)};return@onPreviewKeyEvent true}
   if(side){
   val horizontal=key.horizontal
   val resumed=(horizontal!=null||key.vertical)&&InteractionStyle.keyboardAfterPointer&&browserController.resumeVisible?.invoke()==true
@@ -274,19 +284,14 @@ private fun aspectSummary(mode:Int)=aspectName(mode)
   Box(Modifier.fillMaxSize().pointerInput(Unit){awaitPointerEventScope{var secondaryHeld=false;while(true){val event=awaitPointerEvent(PointerEventPass.Initial);if(event.type==PointerEventType.Press&&event.buttons.isSecondaryPressed){secondaryHeld=true;showBars(true)};if(secondaryHeld){event.changes.forEach{it.consume()};if(event.type==PointerEventType.Release)secondaryHeld=false};if(actionsVisible&&(event.type==PointerEventType.Press||event.type==PointerEventType.Scroll))deadline=System.currentTimeMillis()+InteractionStyle.actionsMillis}}}.pointerInput(side,bars){detectTapGestures(onLongPress={showBars(true)},onTap={if(side||actionsVisible)dismissOverlays()else openSide()})})
   if(onLaunchReady==null&&engine.loading&&!(engine.quietRecovery&&(engine.surfaceHasFrame||retained.bitmap!=null))&&engine.error.isBlank())Column(Modifier.align(Alignment.Center).padding(horizontal=36.dp,vertical=24.dp),horizontalAlignment=Alignment.CenterHorizontally){if(app.prefs.reduceMotion)AppText("◌",fontSize=InteractionStyle.title,color=androidx.compose.ui.graphics.Color.White)else TvLoadingRing(Modifier.size(42.dp));AppText("正在连接…",shadow=androidx.compose.ui.graphics.Shadow(Color.Black,androidx.compose.ui.geometry.Offset(0f,1f),4f),fontSize=InteractionStyle.body,color=androidx.compose.ui.graphics.Color.White,modifier=Modifier.padding(top=12.dp))}
   if(engine.error.isNotBlank()){
-   val retryFocus=remember{FocusRequester()};val leaveFocus=remember{FocusRequester()}
-   LaunchedEffect(engine.error){withFrameNanos{};runCatching{retryFocus.requestFocus()}}
-   Column(Modifier.align(Alignment.Center).widthIn(max=620.dp).readingSurface(RoundedCornerShape(InteractionStyle.panelRadius)).padding(horizontal=28.dp,vertical=22.dp),horizontalAlignment=Alignment.CenterHorizontally,verticalArrangement=Arrangement.spacedBy(14.dp)){
-    AppText(engine.error,textAlign=androidx.compose.ui.text.style.TextAlign.Center,color=NextTvStyle.Error,fontSize=InteractionStyle.body)
-    Row(horizontalArrangement=Arrangement.spacedBy(10.dp)){
-     TvButton("重试",Modifier.focusRequester(retryFocus),kind="action",onClick={engine.retryCurrent()})
-     TvButton("返回频道",Modifier.focusRequester(leaveFocus),kind="action",onClick={(onHome?:onClose)(engine.current)})
-    }
+   val errorTitle=playbackErrorTitle(engine.error)
+   Column(Modifier.align(Alignment.Center).widthIn(max=620.dp).readingSurface(RoundedCornerShape(InteractionStyle.panelRadius)).padding(horizontal=28.dp,vertical=22.dp),horizontalAlignment=Alignment.CenterHorizontally){
+    AppText(errorTitle,textAlign=androidx.compose.ui.text.style.TextAlign.Center,color=NextTvStyle.Error,fontSize=InteractionStyle.body)
    }
   }
   if(bars&&dialog!="播放详情"){
   Box(Modifier.align(Alignment.BottomCenter).fillMaxWidth().height((LocalConfiguration.current.screenHeightDp*.42f).dp).playerScrim())
-  PlayerBottomBar(engine,tick,actionsVisible,actionFocus,onActionFocus={actionFocused=it;if(it){consumeOkUp=false;longOk=false}},onAction={perform(it)},modifier=Modifier.align(Alignment.BottomCenter).onSizeChanged{bottomPanelHeight=it.height})
+  PlayerBottomBar(engine,tick,actionsVisible,actionFocus,onActionFocus={actionFocused=it;if(it){consumeOkUp=false;longOk=false;actionFocusPending=false}},onAction={perform(it)},modifier=Modifier.align(Alignment.BottomCenter).onSizeChanged{bottomPanelHeight=it.height})
  }
   val clockMode=app.prefs.playerClockMode
   // A clock the viewer explicitly turned on is not an action overlay: information
@@ -401,7 +406,7 @@ private fun aspectSummary(mode:Int)=aspectName(mode)
       val label=when(id){"解码"->"解码方式";"线路"->engine.routeLabel;"播放暂停"->if(playing)"暂停"else"继续播放";"收藏"->if(favorite)"取消收藏"else"添加收藏";"画幅"->"画幅";"返回直播"->"返回直播";else->id}
       val description=when(id){"解码"->"解码方式";"线路"->"当前 ${engine.routeLabel}，共 ${engine.visibleRouteCount} 条";"播放暂停"->if(playing)"暂停播放"else"继续播放";"收藏"->if(favorite)"取消收藏"else"添加收藏";"画幅"->"当前${aspectSummary(engine.aspect)}，点按设置";"返回直播"->"返回直播";else->id}
       val buttonRequest=if(i==0)action else remember(id){FocusRequester()}
-      QuickActionButton(label,description,Modifier.focusRequester(buttonRequest).focusEdges(up=engine.replay==null,down=true,left=i==0,right=i==actions.lastIndex).focusProperties{up=if(engine.replay!=null)replaySeek else FocusRequester.Cancel;down=FocusRequester.Cancel;if(i==0)left=FocusRequester.Cancel;if(i==actions.lastIndex)right=FocusRequester.Cancel},onFocus={replayActionReturn[0]=buttonRequest},onClick={onAction(id)})
+      QuickActionButton(label,description,Modifier.focusRequester(buttonRequest).focusEdges(up=engine.replay==null,down=true,left=i==0,right=i==actions.lastIndex).focusProperties{up=if(engine.replay!=null)replaySeek else FocusRequester.Cancel;down=FocusRequester.Cancel;if(i==0)left=FocusRequester.Cancel;if(i==actions.lastIndex)right=FocusRequester.Cancel},onFocus={onActionFocus(true);replayActionReturn[0]=buttonRequest},onClick={onAction(id)})
      }}
     }
    }
@@ -410,6 +415,8 @@ private fun aspectSummary(mode:Int)=aspectName(mode)
 }
 
 @Composable internal fun QuickActionButton(label:String,description:String,modifier:Modifier,onFocus:()->Unit,onClick:()->Unit){
+ // Alpha.90 layout: natural text width plus a 7dp gap. The whole-row pointer
+ // guard in TvActivity still keeps edge taps from falling through to the video.
  TvSurface(modifier.widthIn(min=58.dp).heightIn(min=34.dp).semantics(mergeDescendants=true){contentDescription=description},kind="playerAction",onFocus=onFocus,onClick=onClick){
   val focused=LocalSurfaceFocused.current
   Box(Modifier.align(Alignment.Center).padding(horizontal=10.dp),contentAlignment=Alignment.Center){

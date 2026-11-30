@@ -8,6 +8,10 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxScope
 import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxHeight
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.width
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.remember
@@ -77,13 +81,28 @@ internal fun playbackContentScale(aspect: Int): ContentScale = when (aspect.coer
  content: @Composable BoxScope.() -> Unit,
 ) {
  val frameAspect = playbackFrameAspect(aspect, sourceAspect)
- Box(Modifier.fillMaxSize().background(androidx.compose.ui.graphics.Color.Black), contentAlignment = Alignment.Center) {
+ androidx.compose.foundation.layout.BoxWithConstraints(
+  Modifier.fillMaxSize().background(androidx.compose.ui.graphics.Color.Black),
+  contentAlignment = Alignment.Center,
+ ) {
+  val frameWidth = if (frameAspect > 0f) minOf(maxWidth, maxHeight * frameAspect) else maxWidth
+  val frameHeight = if (frameAspect > 0f) frameWidth / frameAspect else maxHeight
   Box(
-   Modifier
-    .then(if (frameAspect > 0f) Modifier.aspectRatio(frameAspect) else Modifier.fillMaxSize())
-    .clipToBounds(),
+   Modifier.width(frameWidth).height(frameHeight).clipToBounds(),
    content = content,
   )
+  // SurfaceView lives in its own layer and is not clipped by the frame above.
+  // Cover the overflow outside the target frame with explicit black masks.
+  if (frameWidth < maxWidth) {
+   val side = (maxWidth - frameWidth) / 2
+   Box(Modifier.width(side).fillMaxHeight().align(Alignment.CenterStart).background(androidx.compose.ui.graphics.Color.Black))
+   Box(Modifier.width(side).fillMaxHeight().align(Alignment.CenterEnd).background(androidx.compose.ui.graphics.Color.Black))
+  }
+  if (frameHeight < maxHeight) {
+   val band = (maxHeight - frameHeight) / 2
+   Box(Modifier.fillMaxWidth().height(band).align(Alignment.TopCenter).background(androidx.compose.ui.graphics.Color.Black))
+   Box(Modifier.fillMaxWidth().height(band).align(Alignment.BottomCenter).background(androidx.compose.ui.graphics.Color.Black))
+  }
  }
 }
 
