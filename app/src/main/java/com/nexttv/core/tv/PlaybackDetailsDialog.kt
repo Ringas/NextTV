@@ -16,7 +16,6 @@ import androidx.compose.foundation.focusable
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
-import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.RowScope
@@ -198,28 +197,18 @@ internal fun PlaybackDetailsDialog(engine: PlaybackSession, onDismiss: () -> Uni
                 SummaryCard(snapshot.bitrate, Modifier.weight(1f).fillMaxHeight(), scale)
                 SummaryCard(snapshot.decode, Modifier.weight(1f).fillMaxHeight(), scale)
             }
-            BoxWithConstraints(
+            Spacer(Modifier.height(4.dp * scale))
+            Box(
                 Modifier.weight(1f).fillMaxWidth()
                     .focusRequester(detailFocus)
                     .onPreviewKeyEvent(::handleDetailKey)
                     .focusable(),
             ) {
-                val viewportHeight = maxHeight
-                // Centre the detail body when it is shorter than the viewport, so
-                // the blank above the first section and below the last row match.
-                // Taller content keeps its natural height and scrolls normally.
                 Column(Modifier.fillMaxWidth().appVerticalScroll(detailScroll)) {
-                    Column(
-                        Modifier.fillMaxWidth()
-                            .heightIn(min = viewportHeight)
-                            .padding(vertical = 4.dp * scale),
-                        verticalArrangement = Arrangement.Center,
-                    ) {
-                        if (diagnosticsOpen) {
-                            DiagnosticsBody(snapshot, scale, singleColumn)
-                        } else {
-                            NormalBody(snapshot, scale, singleColumn)
-                        }
+                    if (diagnosticsOpen) {
+                        DiagnosticsBody(snapshot, scale, singleColumn)
+                    } else {
+                        NormalBody(snapshot, scale, singleColumn)
                     }
                 }
             }
