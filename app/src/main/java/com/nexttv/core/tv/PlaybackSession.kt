@@ -213,7 +213,7 @@ class PlaybackSession(private val context:Context,initial:Channel,private val sc
    .setMaxVideoBitrate(Int.MAX_VALUE)
    .setExceedVideoConstraintsIfNecessary(true)
   selector.setParameters(parameters)
-  return ExoPlayer.Builder(context,DecoderCompatibility.renderers(context,decoderPreferences.copy(discouragedVideoNames=historyRoute?.let{decoderHistory.discouraged(it)}?:emptySet()),videoPrewarm=true){mime->historyRoute?.let{decoderHistory.preferred(it,mime)}}).setTrackSelector(selector)
+  return ExoPlayer.Builder(context,DecoderCompatibility.renderers(context,decoderPreferences.copy(discouragedVideoNames=historyRoute?.let{decoderHistory.discouraged(it)}?:emptySet())){mime->historyRoute?.let{decoderHistory.preferred(it,mime)}}).setTrackSelector(selector)
    .setAudioAttributes(AudioAttributes.Builder().setUsage(C.USAGE_MEDIA).setContentType(C.AUDIO_CONTENT_TYPE_MOVIE).build(),true)
    .setHandleAudioBecomingNoisy(true).setPlaybackLooper(preloadPool.looper).setLoadControl(preloadPool.playbackLoadControl).build()
  }

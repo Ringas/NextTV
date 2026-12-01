@@ -89,9 +89,6 @@ class App : Application() {
             old.getStringSet("favorite_urls",emptySet()).orEmpty(),getSharedPreferences("tv_experience",0).getString("last_url","").orEmpty())
         }
         } } finally {cacheReadyMillis=android.os.SystemClock.elapsedRealtime()-started;cacheReady=true} }
-        // The first codec query is on the tune path; warm it after the home
-        // screen is up so cold start and first paint keep priority.
-        workScope.launch { delay(2500); withContext(Dispatchers.IO) { com.nexttv.core.tv.CodecWarmup.warm() } }
     }
 
     override fun onTrimMemory(level:Int){super.onTrimMemory(level);if(level>=TRIM_MEMORY_RUNNING_LOW){com.nexttv.core.ui.LogoLoader.trimMemory();com.nexttv.core.tv.PlaybackSession.active?.trimMemory()}}

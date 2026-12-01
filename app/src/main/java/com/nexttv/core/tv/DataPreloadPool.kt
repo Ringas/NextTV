@@ -44,21 +44,13 @@ internal class DataPreloadPool(private val context:Context) {
  private val activityManager=context.getSystemService(Context.ACTIVITY_SERVICE) as android.app.ActivityManager
  private val lowRam=activityManager.isLowRamDevice
  private val memoryClass=activityManager.memoryClass
- // Playback gets its own byte budget. 20 s at 4K bitrates can exceed 100 MB,
- // while a short preload window only needs to survive a zap. Sharing one
- // LoadControl let preloading pin the bytes the main player needed.
- private val playbackBufferBytes=when{
-  lowRam->64*1024*1024
-  memoryClass>=512->256*1024*1024
-  memoryClass>=256->192*1024*1024
-  memoryClass>=128->96*1024*1024
-  else->64*1024*1024
- }
+ // Keep the playback budget conservative: preload already has its own small
+ // ceiling, and an explicit 192/256 MB byte budget can make a 32-bit TV
+ // process hit its address-space limit before the first frame.
  val playbackLoadControl=DefaultLoadControl.Builder()
-  // 350 ms of live TS/HLS is enough to start playback; 800 ms min buffer only
-  // controls how much we keep fetching ahead. Rebuffer still waits 1 s.
-  .setBufferDurationsMs(800,30000,350,1000)
-  .setTargetBufferBytes(playbackBufferBytes)
+  // minBufferMs must be >= bufferForPlaybackAfterRebufferMs. The old 800 ms
+  // value with a 1 s rebuffer made Media3 throw before the first frame.
+  .setBufferDurationsMs(1000,20000,350,1000)
   .build()
  // 180 ms is enough for live TS/HLS to start; a 5 s preload ceiling keeps
  // neighbor channels from holding a 4K-sized byte budget.
