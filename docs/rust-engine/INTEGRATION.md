@@ -45,3 +45,33 @@ Kotlin 侧统一使用：`com.nexttv.engine`
 
 详见 `AI_DEVELOPMENT_SPEC.md` 与 `NEXT_STEPS.md`。  
 AI / 开发者应优先完成：loadLibrary 成功 → HTTP-TS 出画 → 信息面板展示 first_frame_ms。
+
+---
+
+## 换台预热与 Rust 引擎
+
+完整策略见 `AI_DEVELOPMENT_SPEC.md` 第 10 节。此处为与现有 `PlaybackPreloader` / 设置项衔接的要点。
+
+### 原则
+
+- **保留**现有换台预热设置与实现，不要删除。  
+- **保留**「换台保留上一画面」（与预热无关，建议始终可用）。  
+- Rust 作为主路径后：预热**默认关闭或仅下一台**；Media3 路径可维持现有默认。  
+- 低配 / 内存紧张时自动关闭预热。
+
+### 与现有代码的关系
+
+- 现网预热逻辑在 `com.nexttv.core.tv`（如 `PlaybackPreloader`、换台策略相关类）。  
+- 引入 `useRustEngine`（或等价开关）后：
+  - Media3：可继续走现有 Preloader 策略。  
+  - Rust：优先依赖单路起播速度；若开启预热，只做**轻预热**（预连 / 到关键帧为止），并严格限制并发与生命周期（generation）。  
+- 预热失败不得影响正播；正播与预热会话必须隔离。
+
+### 产品默认值建议
+
+| 路径 | 预热默认 |
+|------|----------|
+| Media3 | 保持现有或「仅下一台」 |
+| Rust | 关闭，或最多「仅下一台」 |
+
+用户仍可在设置中手动打开更激进的预热。

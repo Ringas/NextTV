@@ -177,6 +177,20 @@ cd rust_engine
 
 详细步骤与排错： [docs/rust-engine/BUILD_ANDROID.md](docs/rust-engine/BUILD_ANDROID.md)
 
+### 换台预热策略（与 Rust 的关系）
+
+Rust 引擎把**单路起播**做快之后，邻台预热仍可能有收益（慢开流、长 GOP、连续上下键），但边际收益变小，低配上成本更高。
+
+**本分支约定：**
+
+- **不删除**换台预热功能与设置项。  
+- **保留**「换台保留上一画面」（成本低，与预热分开）。  
+- 使用 **Media3** 时：预热可维持现有默认（或「仅下一台」）。  
+- 使用 **Rust** 作为主路径时：预热**默认关闭**，或最多默认「仅下一台」；低配自动关闭。  
+- 若 Rust 路径实现预热：只做轻预热（预连 / 到关键帧），限制并发，用 session 世代防止快速换台乱序；预热失败不影响正播。
+
+详见 [docs/rust-engine/AI_DEVELOPMENT_SPEC.md](docs/rust-engine/AI_DEVELOPMENT_SPEC.md) 第 10 节。
+
 ### 接入建议
 
 - 默认继续使用现有 Media3 路径。
