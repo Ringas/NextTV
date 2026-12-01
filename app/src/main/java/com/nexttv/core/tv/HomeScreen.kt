@@ -397,7 +397,7 @@ import com.nexttv.observeGridDraws
       onCategoryClick={contentFocus();first.requestFocus();dialog="分类"}
      )
 
-     CompositionLocalProvider(androidx.compose.foundation.gestures.LocalBringIntoViewSpec provides HomeGridFocusVisibility) {
+     CompositionLocalProvider(androidx.compose.foundation.gestures.LocalBringIntoViewSpec provides MinimalFocusVisibility) {
      LazyVerticalGrid(GridCells.Fixed(columns),flingBehavior=appFlingBehavior(),state=grid,modifier=Modifier.fillMaxSize().continuousWheel(grid).observeGridDraws(grid),contentPadding=PaddingValues(start=homeHorizontal.dp,end=homeHorizontal.dp,top=14.dp,bottom=28.dp),horizontalArrangement=Arrangement.spacedBy(20.dp),verticalArrangement=Arrangement.spacedBy(16.dp)){
       itemsIndexed(all,key={_,c->c.id}){index,c->
        HomeChannelTile(
