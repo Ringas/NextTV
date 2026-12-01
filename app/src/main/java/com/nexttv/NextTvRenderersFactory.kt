@@ -9,10 +9,37 @@ import androidx.media3.exoplayer.Renderer
 import androidx.media3.exoplayer.audio.AudioRendererEventListener
 import androidx.media3.exoplayer.audio.AudioSink
 import androidx.media3.exoplayer.mediacodec.MediaCodecSelector
+import androidx.media3.exoplayer.video.VideoRendererEventListener
 
 /** Prefer system audio; retain JLayer MP2 when unsupported or an explicit bounded fallback is requested. */
 @UnstableApi
 class NextTvRenderersFactory(context: Context,private val preferMp2Software:Boolean=false,private val forcePcm:Boolean=false) : DefaultRenderersFactory(context) {
+
+    override fun buildVideoRenderers(
+        context: Context,
+        extensionRendererMode: Int,
+        mediaCodecSelector: MediaCodecSelector,
+        enableDecoderFallback: Boolean,
+        eventHandler: Handler,
+        eventListener: VideoRendererEventListener,
+        allowedJoiningTimeMs: Long,
+        out: ArrayList<Renderer>
+    ) {
+        // Keep Media3's standard audio path, but use a UHD-aware video renderer
+        // that refuses software decoders for 4K instead of silently falling back.
+        out.add(
+            NextTvVideoRenderer(
+                context = context,
+                codecAdapterFactory = codecAdapterFactory,
+                mediaCodecSelector = mediaCodecSelector,
+                allowedJoiningTimeMs = allowedJoiningTimeMs,
+                enableDecoderFallback = enableDecoderFallback,
+                eventHandler = eventHandler,
+                eventListener = eventListener,
+                maxDroppedFramesToNotify = DefaultRenderersFactory.MAX_DROPPED_VIDEO_FRAME_COUNT_TO_NOTIFY,
+            )
+        )
+    }
 
     override fun buildAudioSink(context:Context,enableFloatOutput:Boolean,enableAudioTrackPlaybackParams:Boolean):AudioSink? =
         if(!forcePcm)super.buildAudioSink(context,enableFloatOutput,enableAudioTrackPlaybackParams)

@@ -19,6 +19,7 @@ class PlaybackSession(private val context:Context,initial:Channel,private val sc
    get()=activeRef?.get()
    private set(value){activeRef=value?.let{java.lang.ref.WeakReference(it)}}
   internal var stallTimeoutMillis=12000L
+  private const val UHD_SETTLE_MS=15_000L
  }
  val app=App.get()
  var current by mutableStateOf(initial);private set
@@ -57,6 +58,13 @@ class PlaybackSession(private val context:Context,initial:Channel,private val sc
  var aspect by mutableIntStateOf(initialAspect.coerceIn(0,ASPECT_MAX));private set
  /** Source display aspect from Media3; 0 until the first video size is known. */
  var videoAspect by mutableFloatStateOf(0f);private set
+ /** True once the selected video track is 4K/UHD; drives preload/probe/surface policy. */
+ var uhd by mutableStateOf(false);private set
+ /** 4K is still in its settle window; preload/probe stay quiet until it is stable. */
+ var uhdSettled by mutableStateOf(false);private set
+ /** True only during the short 4K startup window, not for the whole playback. */
+ internal val uhdSettling get()=uhd&&!uhdSettled
+ private var uhdSettleJob:Job?=null
  /** Remembers the chosen policy per line so other channels/routes keep their own. */
  fun chooseAspect(mode:Int){
   val value=mode.coerceIn(0,ASPECT_MAX)
@@ -64,7 +72,10 @@ class PlaybackSession(private val context:Context,initial:Channel,private val sc
   app.prefs.setRouteAspect(aspectKey(current,routeIndex),value)
  }
  private fun recordVideoAspect(width:Int,height:Int,ratio:Float){
-  if(width>0&&height>0)videoAspect=width*ratio.coerceAtLeast(0f)/height
+  if(width>0&&height>0){
+   videoAspect=width*ratio.coerceAtLeast(0f)/height
+   uhd=isUhdVideo(width,height)
+  }
  }
  var replay by mutableStateOf<Program?>(null);private set
  private val transferWindow=TransferRateWindow()
@@ -84,7 +95,7 @@ class PlaybackSession(private val context:Context,initial:Channel,private val sc
   current.id==id&&routeIndex==index&&replay?.start==replayStart
  }
  private val preloader=PlaybackPreloader(app,resources,preloadPool,sourceFactory,::preferredRoute)
- private val warmSlots get()=if(app.prefs.preloadMode==3)2 else if(app.prefs.preloadMode==0)0 else 1
+ private val warmSlots get()=if(uhd&&!uhdSettled)0 else if(app.prefs.preloadMode==3)2 else if(app.prefs.preloadMode==0)0 else 1
  private val lastGoodRoutes=mutableMapOf<String,String>()
  private fun routeKey(channel:Channel,index:Int)=channel.playbackRoutes.getOrNull(index)?.healthKey.orEmpty()
  private fun aspectKey(channel:Channel,index:Int)=channel.playbackRoutes.getOrNull(index)?.healthKey?.takeIf{it.isNotBlank()}?:"${channel.id}#$index"
@@ -132,7 +143,7 @@ class PlaybackSession(private val context:Context,initial:Channel,private val sc
  private var warmHits=0
  private var warmReadyHits=0
  private var warmMisses=0
- fun diagnostics()="warmSlots=$warmSlots prepared=${preloadPool.size()} deep=${preloadPool.deepCount()} shallow=${preloadPool.shallowCount()} readyIds=${preloadPool.readyIds()} confirmedWarmFailures=${preloader.confirmedFailureCount} hits=$warmHits readyHits=$warmReadyHits misses=$warmMisses firstFrameMs=$firstFrameMs softwareAttempts=${softwareAttempts.size} decoder=$decoderName software=$softwareDecoder audioDecoder=$audioDecoderName audioSoftware=$audioSoftwareDecoder pcm=${decoderPreferences.forcePcm} audioRetries=${audioRecoveryAttempts.size} failures=${recentFailures.joinToString(" | ")}"
+ fun diagnostics()="uhd=$uhd settled=$uhdSettled warmSlots=$warmSlots prepared=${preloadPool.size()} deep=${preloadPool.deepCount()} shallow=${preloadPool.shallowCount()} readyIds=${preloadPool.readyIds()} confirmedWarmFailures=${preloader.confirmedFailureCount} hits=$warmHits readyHits=$warmReadyHits misses=$warmMisses firstFrameMs=$firstFrameMs softwareAttempts=${softwareAttempts.size} decoder=$decoderName software=$softwareDecoder audioDecoder=$audioDecoderName audioSoftware=$audioSoftwareDecoder pcm=${decoderPreferences.forcePcm} audioRetries=${audioRecoveryAttempts.size} failures=${recentFailures.joinToString(" | ")}"
  internal fun currentFailureRecord(): RouteFailureRecord? = currentRoute?.let{RouteFailureJournal.get(routeKey(current,routeIndex))}
  internal fun recentFailureRecords(limit:Int=1): List<RouteFailureRecord> = RouteFailureJournal.recent(limit)
  fun trimMemory(){warmJob?.cancel();clearWarm();preloader.clearFailures()}
@@ -192,20 +203,19 @@ class PlaybackSession(private val context:Context,initial:Channel,private val sc
  private fun makePlayer():ExoPlayer {
   val historyRoute=if(decoderContext.isBlank())null else routeKey(current,routeIndex)
   val selector=androidx.media3.exoplayer.trackselection.DefaultTrackSelector(context)
-  val softwareMime=decoderPreferences.videoSoftwareMime
-  // This TV renders 1080p. On multi-rendition HLS, choosing a 4K/high-bitrate
-  // variant only adds decoder and network work with no visible gain. Keep
-  // "exceed if necessary" so a single-rendition 4K source still plays.
+  val displayLimit=videoDisplayLimit(context)
+  // Adapt to what the TV and its decoders can actually show. Do not hard-code
+  // 1080p: a 4K panel must be allowed to select its 4K variant, and a 1080p
+  // panel naturally selects 1080p because that is its highest display mode.
   val parameters=selector.buildUponParameters()
-   .setMaxVideoSize(1920,1080).setMaxVideoFrameRate(60).setMaxVideoBitrate(12_000_000)
+   .setMaxVideoSize(displayLimit.width,displayLimit.height)
+   .setMaxVideoFrameRate(displayLimit.maxFrameRate)
+   .setMaxVideoBitrate(Int.MAX_VALUE)
    .setExceedVideoConstraintsIfNecessary(true)
-  if(softwareMime!=null)parameters
-   .setMaxVideoFrameRate(30).setMaxVideoBitrate(5_000_000)
-   .setExceedVideoConstraintsIfNecessary(false)
   selector.setParameters(parameters)
-  return ExoPlayer.Builder(context,DecoderCompatibility.renderers(context,decoderPreferences.copy(discouragedVideoNames=historyRoute?.let{decoderHistory.discouraged(it)}?:emptySet())){mime->historyRoute?.let{decoderHistory.preferred(it,mime)}}).setTrackSelector(selector)
+  return ExoPlayer.Builder(context,DecoderCompatibility.renderers(context,decoderPreferences.copy(discouragedVideoNames=historyRoute?.let{decoderHistory.discouraged(it)}?:emptySet()),videoPrewarm=true){mime->historyRoute?.let{decoderHistory.preferred(it,mime)}}).setTrackSelector(selector)
    .setAudioAttributes(AudioAttributes.Builder().setUsage(C.USAGE_MEDIA).setContentType(C.AUDIO_CONTENT_TYPE_MOVIE).build(),true)
-   .setHandleAudioBecomingNoisy(true).setPlaybackLooper(preloadPool.looper).setLoadControl(preloadPool.loadControl).build()
+   .setHandleAudioBecomingNoisy(true).setPlaybackLooper(preloadPool.looper).setLoadControl(preloadPool.playbackLoadControl).build()
  }
  private fun retryDecoder(preferences:DecoderPreferences){
   val autoplay=player.playWhenReady
@@ -250,7 +260,7 @@ class PlaybackSession(private val context:Context,initial:Channel,private val sc
   override fun onPlaybackStateChanged(state:Int){if(!valid())return;ready=state==Player.STATE_READY
    if(ready&&readyAt==0L)readyAt=android.os.SystemClock.elapsedRealtime()
    if(ready){if(rendered){timeoutJob?.cancel();recoveryBudget.pause()};loadingJob?.cancel();loading=false;if(!recovering&&target.playWhenReady)error=""}
-   if(state==Player.STATE_BUFFERING){if(rendered&&target.playWhenReady)lastRebufferAt=android.os.SystemClock.elapsedRealtime();stableJob?.cancel();if(warmJob?.isActive==true){warmJob?.cancel();clearWarm()};if(foreground&&target.playWhenReady)watch(serial)}
+   if(state==Player.STATE_BUFFERING){if(rendered&&target.playWhenReady)lastRebufferAt=android.os.SystemClock.elapsedRealtime();stableJob?.cancel();if(uhd){uhdSettled=false;uhdSettleJob?.cancel();warmJob?.cancel();clearWarm()};if(warmJob?.isActive==true){warmJob?.cancel();clearWarm()};if(foreground&&target.playWhenReady)watch(serial)}
    if(ready&&rendered){stableJob?.cancel();stableJob=scope.launch{delay(30000);if(valid()&&target.isPlaying){exhausted.clear();recoveryBudget.reset();videoFailedRoutes.clear();resetAutoHopWindow();recovery.reset(routeIndex);replayRecovery.reset(replayRoutes().indexOf(routeIndex))}};if(foreground&&replay==null&&warmJob?.isActive!=true)warmJob=scope.launch{delay(150);warm()}}
    if(state==Player.STATE_ENDED){
     // A normal end of a live feed is not a route failure. Recording it here
@@ -266,7 +276,21 @@ class PlaybackSession(private val context:Context,initial:Channel,private val sc
     }
    }
   }
-  override fun onRenderedFirstFrame(){if(!valid())return;rendered=true;surfaceHasFrame=true;recordVideoAspect(target.videoSize.width,target.videoSize.height,target.videoSize.pixelWidthHeightRatio);quietRecovery=false;currentRoute?.let(RouteHealth::markPlaybackSuccess);RouteFailureJournal.clear(routeKey(current,routeIndex));recentFailures.clear();recoveryBudget.pause();lastVideoFormat=target.videoFormat;target.videoFormat?.let{decoderHistory.success(routeKey(current,routeIndex),it.sampleMimeType.orEmpty(),decoderName)};lastGoodRoutes[current.id]=routeKey(current,routeIndex);preloadPool.releaseBorrowed();val frameNow=android.os.SystemClock.elapsedRealtime();firstFrameAt=frameNow;firstFrameMs=frameNow-tuneStarted;timeoutJob?.cancel();loadingJob?.cancel();loading=false;stableJob?.cancel();stableJob=scope.launch{delay(30000);if(valid()&&target.isPlaying){exhausted.clear();recoveryBudget.reset();videoFailedRoutes.clear();resetAutoHopWindow();recovery.reset(routeIndex);replayRecovery.reset(replayRoutes().indexOf(routeIndex))}};warmJob?.cancel();warmJob=scope.launch{delay(150);warm()}}
+  override fun onRenderedFirstFrame(){if(!valid())return;rendered=true;surfaceHasFrame=true;recordVideoAspect(target.videoSize.width,target.videoSize.height,target.videoSize.pixelWidthHeightRatio);quietRecovery=false;currentRoute?.let(RouteHealth::markPlaybackSuccess);RouteFailureJournal.clear(routeKey(current,routeIndex));recentFailures.clear();recoveryBudget.pause();lastVideoFormat=target.videoFormat;target.videoFormat?.let{decoderHistory.success(routeKey(current,routeIndex),it.sampleMimeType.orEmpty(),decoderName)};lastGoodRoutes[current.id]=routeKey(current,routeIndex);preloadPool.releaseBorrowed();val frameNow=android.os.SystemClock.elapsedRealtime();firstFrameAt=frameNow;firstFrameMs=frameNow-tuneStarted;timeoutJob?.cancel();loadingJob?.cancel();loading=false;stableJob?.cancel();stableJob=scope.launch{delay(30000);if(valid()&&target.isPlaying){exhausted.clear();recoveryBudget.reset();videoFailedRoutes.clear();resetAutoHopWindow();recovery.reset(routeIndex);replayRecovery.reset(replayRoutes().indexOf(routeIndex))}};warmJob?.cancel()
+   if(uhd){
+    uhdSettled=false;uhdSettleJob?.cancel();clearWarm()
+    uhdSettleJob=scope.launch{
+     delay(UHD_SETTLE_MS)
+     if(valid()&&uhd&&rendered&&foreground&&target.isPlaying){
+      uhdSettled=true
+      if(replay==null)warmJob=scope.launch{warm()}
+     }
+    }
+   }else{
+    uhdSettleJob?.cancel();uhdSettled=false
+    warmJob=scope.launch{delay(150);warm()}
+   }
+  }
   override fun onVideoSizeChanged(videoSize:VideoSize){if(valid())recordVideoAspect(videoSize.width,videoSize.height,videoSize.pixelWidthHeightRatio)}
   override fun onPlayWhenReadyChanged(playWhenReady:Boolean,reason:Int){if(!valid())return
    if(!playWhenReady){timeoutJob?.cancel();recoveryBudget.pause()}
@@ -397,7 +421,7 @@ class PlaybackSession(private val context:Context,initial:Channel,private val sc
   retuneJob?.cancel();requestedAutoplay=autoplay
   timeoutJob?.cancel();retryJob?.cancel();prepareJob?.cancel();stableJob?.cancel()
   val routeChanged=current.id!=channel.id||routeIndex!=index
-  current=channel;routeIndex=index;aspect=app.prefs.routeAspect(aspectKey(channel,index));if(routeChanged)videoAspect=0f;ready=false;rendered=false;tuneSerial++
+  current=channel;routeIndex=index;aspect=app.prefs.routeAspect(aspectKey(channel,index));uhdSettleJob?.cancel();uhdSettled=false;if(routeChanged){videoAspect=0f;uhd=false;ready=false;rendered=false};tuneSerial++
   if(beforeRetune!=null&&foreground){
    rendered=false
    retuneJob=scope.launch(start=CoroutineStart.UNDISPATCHED){beforeRetune?.invoke();ensureActive();if(!closed&&foreground)attemptPrepared(channel,index,autoplay)}
@@ -555,6 +579,9 @@ class PlaybackSession(private val context:Context,initial:Channel,private val sc
   attempt(current,routeIndex,true)
  }
  private suspend fun warm(){
+  // Pause only while 4K is setting up. Once stable, resume with the user's
+  // actual preload slots; whether to shrink them is a test-driven decision.
+  if(uhd&&!uhdSettled)return
   val serial=tuneSerial
   val direction=direction
   preloader.warm(current.id,direction){
@@ -584,5 +611,5 @@ class PlaybackSession(private val context:Context,initial:Channel,private val sc
   else if(waitingForNetwork)resumeAfterNetworkWait()
   else{recoveryBudget.reset();if(player.playbackState==Player.STATE_IDLE||player.playerError!=null||(!ready&&!rendered)){pendingPosition=if(replay!=null)resumePosition else null;attempt(current,routeIndex,resumeMain)}else if(resumeMain){player.play();if(!ready)watch(tuneSerial);warmJob=scope.launch{delay(150);warm()}}}
  }
- fun release(){retuneJob?.cancel();network.unregister(networkCallback);stableJob?.cancel();if(active===this){active=null;app.channels.onChannelsChanged=null};closed=true;rateJob?.cancel();loadingJob?.cancel();timeoutJob?.cancel();prepareJob?.cancel();warmJob?.cancel();retryJob?.cancel();player.release();clearWarm();preloadPool.release()}
+ fun release(){retuneJob?.cancel();network.unregister(networkCallback);stableJob?.cancel();uhdSettleJob?.cancel();if(active===this){active=null;app.channels.onChannelsChanged=null};closed=true;rateJob?.cancel();loadingJob?.cancel();timeoutJob?.cancel();prepareJob?.cancel();warmJob?.cancel();retryJob?.cancel();player.release();clearWarm();preloadPool.release()}
 }

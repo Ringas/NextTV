@@ -58,6 +58,19 @@ internal class AspectRatioVideoLayout(context: Context) : FrameLayout(context) {
             requestLayout()
         }
 
+    /**
+     * 4K must not go through TextureView: that is an extra GPU copy of a 3840×2160
+     * buffer every frame. Keep the SurfaceView path even in 填充 mode; the caller
+     * switches 填充 to crop for UHD so the codec surface can still fill the frame.
+     */
+    var forceSurface = false
+        set(value) {
+            if (field == value) return
+            field = value
+            syncHost()
+            requestLayout()
+        }
+
     init {
         setBackgroundColor(Color.BLACK)
         clipChildren = false
@@ -84,7 +97,7 @@ internal class AspectRatioVideoLayout(context: Context) : FrameLayout(context) {
     /** 填充 uses TextureView because a codec surface cannot stretch independently. */
     private fun syncHost() {
         val player = attachedPlayer ?: return
-        val wantTexture = resizeMode == RESIZE_FILL
+        val wantTexture = resizeMode == RESIZE_FILL && !forceSurface
         if (hostMode == wantTexture) return
         hostMode = wantTexture
         if (wantTexture) {

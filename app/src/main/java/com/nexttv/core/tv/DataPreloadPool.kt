@@ -41,12 +41,32 @@ internal class DataPreloadPool(private val context:Context) {
 
  private val thread=HandlerThread("NextTV-media").apply{start()}
  val looper get()=thread.looper
- // 180 ms is enough for live TS/HLS to start; the old 400 ms gate delayed
- // every tune. The shorter 20 s ceiling also keeps two warm slots plus playback
- // from pinning the old 25 s worth of segments in RAM.
- val loadControl=DefaultLoadControl.Builder().setBufferDurationsMs(300,20000,120,300).build()
  private val activityManager=context.getSystemService(Context.ACTIVITY_SERVICE) as android.app.ActivityManager
- private val bufferMillis=PreloadPolicy.bufferMillis(activityManager.memoryClass,activityManager.isLowRamDevice)
+ private val lowRam=activityManager.isLowRamDevice
+ private val memoryClass=activityManager.memoryClass
+ // Playback gets its own byte budget. 20 s at 4K bitrates can exceed 100 MB,
+ // while a short preload window only needs to survive a zap. Sharing one
+ // LoadControl let preloading pin the bytes the main player needed.
+ private val playbackBufferBytes=when{
+  lowRam->64*1024*1024
+  memoryClass>=512->256*1024*1024
+  memoryClass>=256->192*1024*1024
+  memoryClass>=128->96*1024*1024
+  else->64*1024*1024
+ }
+ val playbackLoadControl=DefaultLoadControl.Builder()
+  // 350 ms of live TS/HLS is enough to start playback; 800 ms min buffer only
+  // controls how much we keep fetching ahead. Rebuffer still waits 1 s.
+  .setBufferDurationsMs(800,30000,350,1000)
+  .setTargetBufferBytes(playbackBufferBytes)
+  .build()
+ // 180 ms is enough for live TS/HLS to start; a 5 s preload ceiling keeps
+ // neighbor channels from holding a 4K-sized byte budget.
+ val loadControl=DefaultLoadControl.Builder()
+  .setBufferDurationsMs(300,5000,120,300)
+  .setTargetBufferBytes(32*1024*1024)
+  .build()
+ private val bufferMillis=PreloadPolicy.bufferMillis(memoryClass,lowRam)
  private val builders=mutableMapOf<Int,DefaultPreloadManager>()
  internal data class Entry(
   val channelId:String,

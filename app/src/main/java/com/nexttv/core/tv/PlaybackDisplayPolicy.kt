@@ -1,0 +1,49 @@
+// SPDX-License-Identifier: GPL-3.0-only
+package com.nexttv.core.tv
+
+import android.content.Context
+import android.hardware.display.DisplayManager
+import android.view.Display
+import android.view.WindowManager
+import kotlin.math.ceil
+
+internal data class VideoDisplayLimit(val width: Int, val height: Int, val maxFrameRate: Int)
+
+/** 4K and above. Keep this definition in one place so probes/preload/surface agree. */
+internal fun isUhdVideo(width: Int, height: Int): Boolean =
+    height >= 2160 || width >= 3840
+
+/**
+ * Highest display mode the TV advertises, not the UI's logical dp size.
+ *
+ * Android TV often runs its UI at 1080p while the panel supports 4K. Using
+ * [android.util.DisplayMetrics] would therefore keep a fixed 1080p ceiling and
+ * defeat 4K playback. [android.view.Display.getSupportedModes] exposes the real
+ * physical modes; fall back to the current display only when a device does not
+ * report any modes.
+ */
+internal fun videoDisplayLimit(context: Context): VideoDisplayLimit {
+    // PlaybackSession holds an application context; Context.getDisplay() is
+    // often null there. Resolve the physical TV display via DisplayManager.
+    val display = runCatching {
+        (context.getSystemService(Context.DISPLAY_SERVICE) as? DisplayManager)
+            ?.getDisplay(Display.DEFAULT_DISPLAY)
+            ?: (context.getSystemService(Context.WINDOW_SERVICE) as WindowManager).defaultDisplay
+    }.getOrNull()
+    val modes = runCatching { display?.supportedModes?.toList().orEmpty() }.getOrDefault(emptyList())
+    val best = modes.maxWithOrNull(
+        compareBy<android.view.Display.Mode>(
+            { it.physicalWidth.toLong() * it.physicalHeight.toLong() },
+            { it.physicalWidth.toLong() },
+        ),
+    )
+    val metrics = context.resources.displayMetrics
+    val width = best?.physicalWidth?.takeIf { it > 0 } ?: metrics.widthPixels.coerceAtLeast(1)
+    val height = best?.physicalHeight?.takeIf { it > 0 } ?: metrics.heightPixels.coerceAtLeast(1)
+    val maxRefresh = modes.map { it.refreshRate }.filter { it > 0f }.maxOrNull() ?: 60f
+    return VideoDisplayLimit(
+        width = width,
+        height = height,
+        maxFrameRate = ceil(maxRefresh).toInt().coerceIn(24, 240),
+    )
+}

@@ -275,7 +275,7 @@ private fun aspectSummary(mode:Int)=aspectName(mode)
   }
  }.focusable()){
   PlaybackVideoFrame(engine.aspect,engine.videoAspect){
-   PlaybackVideoSurface(engine.player,engine.aspect,engine.videoAspect,retained)
+   PlaybackVideoSurface(engine.player,engine.aspect,engine.videoAspect,retained,forceSurface=engine.uhd)
    retained.bitmap?.takeIf{keepFrame}?.let{frame->androidx.compose.foundation.Image(frame.asImageBitmap(),null,Modifier.fillMaxSize().graphicsLayer{alpha=frameOpacity.value}.background(Color.Black),contentScale=playbackContentScale(engine.aspect))}
   }
   if(videoTransitionNeedsCover(keepFrame,retained.bitmap!=null,engine.surfaceHasFrame,engine.rendered))Box(Modifier.fillMaxSize().graphicsLayer{alpha=revealOpacity.value}.background(Color.Black))
