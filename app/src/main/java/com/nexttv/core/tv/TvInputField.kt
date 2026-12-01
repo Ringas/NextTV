@@ -1,7 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-only
 package com.nexttv.core.tv
 
-import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
@@ -18,6 +17,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 
@@ -42,12 +42,17 @@ internal fun TvInputField(
     val interaction = remember { MutableInteractionSource() }
     val focused by interaction.collectIsFocusedAsState()
     val floated = value.isNotEmpty() || (focused && !readOnly)
-    val labelTop by animateDpAsState(if (floated) 0.dp else 22.dp, tween(140), label = "labelTop")
-    val labelSize by animateFloatAsState(
-        if (floated) InteractionStyle.caption.value else InteractionStyle.body.value,
-        tween(140),
-        label = "labelSize",
-    )
+    val labelProgress by animateFloatAsState(if (floated) 1f else 0f, tween(140), label = "labelFloat")
+    val density = LocalDensity.current
+    // AppText uses a 1.3x line box. Centre that box in the 48dp bordered area,
+    // and centre it on the 8dp outline once it floats, so both states stay
+    // optically centred at every system font scale. Size and position share one
+    // progress value so the floating motion never lags behind the type shrink.
+    val labelSize = InteractionStyle.body.value + (InteractionStyle.caption.value - InteractionStyle.body.value) * labelProgress
+    val labelHeight = with(density) { (labelSize * 1.3f).sp.toDp() }
+    val idleTop = 8.dp + (48.dp - labelHeight) / 2
+    val floatTop = 8.dp - labelHeight / 2
+    val labelTop = idleTop + (floatTop - idleTop) * labelProgress
     val shape = RoundedCornerShape(InteractionStyle.radius)
     BasicTextField(
         value = value,
