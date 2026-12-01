@@ -13,8 +13,10 @@ import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.focusable
+import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.RowScope
@@ -22,6 +24,7 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -38,6 +41,7 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.input.key.onPreviewKeyEvent
 import androidx.compose.ui.platform.LocalConfiguration
@@ -193,22 +197,38 @@ internal fun PlaybackDetailsDialog(engine: PlaybackSession, onDismiss: () -> Uni
                 SummaryCard(snapshot.bitrate, Modifier.weight(1f), scale)
                 SummaryCard(snapshot.decode, Modifier.weight(1f), scale)
             }
-            Spacer(Modifier.height(4.dp * scale))
-            Column(
+            BoxWithConstraints(
                 Modifier.weight(1f).fillMaxWidth()
                     .focusRequester(detailFocus)
                     .onPreviewKeyEvent(::handleDetailKey)
-                    .focusable()
-                    .appVerticalScroll(detailScroll),
+                    .focusable(),
             ) {
-                if (diagnosticsOpen) {
-                    DiagnosticsBody(snapshot, scale, singleColumn)
-                } else {
-                    NormalBody(snapshot, scale, singleColumn)
+                val viewportHeight = maxHeight
+                // Centre the detail body when it is shorter than the viewport, so
+                // the blank above the first section and below the last row match.
+                // Taller content keeps its natural height and scrolls normally.
+                Column(Modifier.fillMaxWidth().appVerticalScroll(detailScroll)) {
+                    Column(
+                        Modifier.fillMaxWidth()
+                            .heightIn(min = viewportHeight)
+                            .padding(vertical = 4.dp * scale),
+                        verticalArrangement = Arrangement.Center,
+                    ) {
+                        if (diagnosticsOpen) {
+                            DiagnosticsBody(snapshot, scale, singleColumn)
+                        } else {
+                            NormalBody(snapshot, scale, singleColumn)
+                        }
+                    }
                 }
             }
-            Spacer(Modifier.height(3.dp))
-            DiagnosticsBar(open = diagnosticsOpen, summary = snapshot.diagnosticSummary, scale = scale)
+            DiagnosticsBar(
+                open = diagnosticsOpen,
+                summary = snapshot.diagnosticSummary,
+                scale = scale,
+                onToggle = { diagnosticsOpen = !diagnosticsOpen },
+                onCopy = { copyDiagnostics() },
+            )
             Spacer(Modifier.height(5.dp))
             AppText(
                 if (diagnosticsOpen) "按 OK 收起诊断 · 长按 OK 复制诊断 · 上下移动查看详情 · 按返回关闭"
@@ -431,13 +451,23 @@ private fun DiagnosticsBar(
     open: Boolean,
     summary: String,
     scale: Float,
+    onToggle: () -> Unit,
+    onCopy: () -> Unit,
 ) {
     val shape = RoundedCornerShape(7.dp)
+    val toggle by rememberUpdatedState(onToggle)
+    val copy by rememberUpdatedState(onCopy)
     Row(
         Modifier.fillMaxWidth().height(28.dp)
             .clip(shape)
             .background(NextTvStyle.SpecNeutralFill)
             .border(1.dp, NextTvStyle.SpecNeutralStroke, shape)
+            .pointerInput(open) {
+                detectTapGestures(
+                    onTap = { toggle() },
+                    onLongPress = { if (open) copy() },
+                )
+            }
             .padding(horizontal = 10.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
