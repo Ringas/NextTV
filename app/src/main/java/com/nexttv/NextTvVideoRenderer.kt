@@ -44,7 +44,9 @@ internal class NextTvVideoRenderer(
     ): List<MediaCodecInfo> {
         val infos = super.getDecoderInfos(selector, format, allowingCached)
         if (!isUhd(format)) return infos
-        return infos.filterNot(::isSoftware)
+        // If the TV only advertises a software codec for this 4K stream, keep
+        // it rather than returning an empty list and killing the channel.
+        return infos.filterNot(::isSoftware).ifEmpty { infos }
     }
 
     private fun isUhd(format: Format): Boolean =
