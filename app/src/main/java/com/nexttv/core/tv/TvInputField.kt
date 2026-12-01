@@ -9,6 +9,7 @@ import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.interaction.collectIsFocusedAsState
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.BasicText
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.runtime.*
@@ -17,7 +18,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontFamily
-import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 
@@ -43,16 +44,7 @@ internal fun TvInputField(
     val focused by interaction.collectIsFocusedAsState()
     val floated = value.isNotEmpty() || (focused && !readOnly)
     val labelProgress by animateFloatAsState(if (floated) 1f else 0f, tween(140), label = "labelFloat")
-    val density = LocalDensity.current
-    // AppText uses a 1.3x line box. Centre that box in the 48dp bordered area,
-    // and centre it on the 8dp outline once it floats, so both states stay
-    // optically centred at every system font scale. Size and position share one
-    // progress value so the floating motion never lags behind the type shrink.
     val labelSize = InteractionStyle.body.value + (InteractionStyle.caption.value - InteractionStyle.body.value) * labelProgress
-    val labelHeight = with(density) { (labelSize * 1.3f).sp.toDp() }
-    val idleTop = 8.dp + (48.dp - labelHeight) / 2
-    val floatTop = 8.dp - labelHeight / 2
-    val labelTop = idleTop + (floatTop - idleTop) * labelProgress
     val shape = RoundedCornerShape(InteractionStyle.radius)
     BasicTextField(
         value = value,
@@ -76,17 +68,24 @@ internal fun TvInputField(
                         .padding(top = 8.dp)
                         .border(1.dp, if (focused) NextTvStyle.Muted else NextTvStyle.Stroke, shape),
                 )
-                AppText(
-                    label,
-                    Modifier
-                        .padding(start = 12.dp)
-                        .offset(y = labelTop)
-                        .background(NextTvStyle.Surface)
-                        .padding(horizontal = 4.dp),
-                    fontSize = labelSize.sp,
-                    color = if (focused) NextTvStyle.Text else NextTvStyle.Muted,
-                    maxLines = 1,
-                )
+                Box(Modifier.matchParentSize().padding(start = 12.dp, top = 8.dp)) {
+                    BasicText(
+                        text = label,
+                        modifier = Modifier
+                            .align(Alignment.CenterStart)
+                            .offset(y = -24.dp * labelProgress)
+                            .background(NextTvStyle.Surface)
+                            .padding(horizontal = 4.dp),
+                        style = TextStyle(
+                            color = if (focused) NextTvStyle.Text else NextTvStyle.Muted,
+                            fontSize = labelSize.sp,
+                            fontFamily = FontFamily.SansSerif,
+                            lineHeight = labelSize.sp,
+                        ),
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
                 Box(
                     Modifier
                         .fillMaxSize()
