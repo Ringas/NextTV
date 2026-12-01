@@ -27,6 +27,7 @@ internal fun homeEmptyMessage(
     updating: Boolean,
     anyEnabled: Boolean,
     hasLoadedChannels: Boolean,
+    networkOffline: Boolean = false,
 ): String = when {
     tab == 1 && favoritesEmpty -> "还没有收藏频道"
     tab == 1 -> "收藏的频道暂不可用，请更新订阅"
@@ -34,6 +35,7 @@ internal fun homeEmptyMessage(
     addingSubscription || updating -> "正在更新订阅…"
     !anyEnabled -> "所有订阅均已停用"
     hasLoadedChannels -> "当前分组下没有频道"
+    networkOffline -> "网络已断开，请连接网络后重试"
     else -> "订阅暂无可用频道，请重试"
 }
 

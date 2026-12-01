@@ -228,7 +228,7 @@ private suspend fun LazyListState.revealFocusRow(index: Int, animated: Boolean =
   withFrameNanos{};if(navigation.region.wire=="channels")requests[target.id]?.requestFocus()
  }}
  fun openGroups(){focusJob?.cancel();navigation=BrowserNavigation.Groups;focusJob=scope.launch{val at=categories.indexOf(activeGroup).coerceAtLeast(0);snapshotFlow{groupList.layoutInfo.totalItemsCount>0}.first{it};groupList.revealFocusRow(at);withFrameNanos{};withFrameNanos{};if(navigation.region.wire=="groups")groupRequests[at].requestFocus()}}
- fun focusEpg(preferLive:Boolean=false){focusJob?.cancel();navigation=BrowserNavigation.Programmes;focusJob=scope.launch{
+ fun focusEpg(preferLive:Boolean=false,entry:Boolean=false){focusJob?.cancel();navigation=BrowserNavigation.Programmes;focusJob=scope.launch{
   while(!hostView.hasWindowFocus())withFrameNanos{}
   withFrameNanos{}
   // The sheet reuses one channel list across openings. Put the selected channel
@@ -237,7 +237,10 @@ private suspend fun LazyListState.revealFocusRow(index: Int, animated: Boolean =
   val channelAt=latestChannels.indexOfFirst{it.id==candidateId}
   if(channelAt>=0){
    snapshotFlow{epgChannelList.layoutInfo.visibleItemsInfo.isNotEmpty()}.first{it}
-   epgChannelList.revealFocusRow(channelAt,animated=!reducedMotion)
+   if(entry){
+    epgChannelList.scrollToItem((channelAt-2).coerceAtLeast(0))
+    snapshotFlow{epgChannelList.layoutInfo.visibleItemsInfo.any{it.index==channelAt}}.first{it}
+   }else epgChannelList.revealFocusRow(channelAt,animated=false)
   }
   val programs=app.epg.programsForDay(candidate,epgDay)
   if(programs.isNotEmpty())snapshotFlow{latestEpgList.layoutInfo.visibleItemsInfo.isNotEmpty()}.first{it}
@@ -246,16 +249,15 @@ private suspend fun LazyListState.revealFocusRow(index: Int, animated: Boolean =
   val saved=programs.indexOfFirst{it.start==latestEpgFocusStart}
   val live=programs.indexOfFirst{System.currentTimeMillis() in it.start until it.stop}
   val index=if(preferLive)live.takeIf{it>=0}?:programs.indexOfFirst{it.stop>System.currentTimeMillis()}.coerceAtLeast(0)else if(visible.any{it.index==saved})saved else visible.firstOrNull()?.index?:latestEpgList.firstVisibleItemIndex
-  val firstPlacement=latestEpgFocusStart==null
-  if(preferLive&&programs.isNotEmpty()&&visible.none{it.index==index}){
-   latestEpgList.revealFocusRow(index,animated=!reducedMotion&&!firstPlacement)
+  if(preferLive&&programs.isNotEmpty()&&(entry||visible.none{it.index==index})){
+   if(entry) latestEpgList.scrollToItem(index) else latestEpgList.revealFocusRow(index,animated=false)
    snapshotFlow{latestEpgList.layoutInfo.visibleItemsInfo.any{it.index==index}}.first{it}
    withFrameNanos{}
   }
   val target=programs.getOrNull(index.coerceIn(0,programs.lastIndex.coerceAtLeast(0)))
   if(target!=null){epgFocusStart=target.start;snapshotFlow{epgRequests[target.start]!=null}.first{it};withFrameNanos{};if(navigation.region.wire=="epg"){(epgRequests[target.start]?:epgRequests.values.firstOrNull())?.let{runCatching{it.requestFocus()}}}}else if(navigation.region.wire=="epg"){navigation=BrowserNavigation.Dates;withFrameNanos{};dateRequests[epgDay]?.requestFocus()}
  }}
- fun openEpg(){epgDay=0;navigation=BrowserNavigation.Programmes;focusEpg(preferLive=true)}
+ fun openEpg(){epgDay=0;navigation=BrowserNavigation.Programmes;focusEpg(preferLive=true,entry=true)}
  fun focusDate(day:Int){focusJob?.cancel();navigation=BrowserNavigation.Dates;focusJob=scope.launch{
   val at=days.indexOf(day).coerceAtLeast(0);snapshotFlow{dateList.layoutInfo.totalItemsCount>0}.first{it};dateList.revealFocusRow(at,animated=!reducedMotion);withFrameNanos{};withFrameNanos{};if(navigation.region.wire=="dates")dateRequests[day]?.requestFocus()
  }}
@@ -280,7 +282,7 @@ private suspend fun LazyListState.revealFocusRow(index: Int, animated: Boolean =
    // The EPG keeps focus on its programme list. Left/right switch the day
    // directly; up/down stay inside the programme list. Only BACK leaves it.
    BrowserRegion.PROGRAMMES->if(delta!=0)selectDate(delta)
-   BrowserRegion.CHANNELS->if(delta<0)focusChannel(candidateId,closeAdjacent=true)else focusEpg()
+   BrowserRegion.CHANNELS->if(delta<0)focusChannel(candidateId,closeAdjacent=true)else focusEpg(preferLive=true,entry=true)
    BrowserRegion.GROUPS->Unit
   }
   return
@@ -316,10 +318,9 @@ private suspend fun LazyListState.revealFocusRow(index: Int, animated: Boolean =
   return true
  }
  // A channel with a slow guide response opens the sheet before programmes arrive.
- // Finish the first programme placement when the data lands so the last channels
- // get the same entry motion instead of remaining parked on an empty rail.
+ // Place the live row once the data lands, without a second animated reveal.
  LaunchedEffect(candidate.id,epgDay,epgPrograms.isNotEmpty(),navigation.pane){
-  if(navigation.pane==BrowserPane.PROGRAMMES&&epgFocusStart==null&&epgPrograms.isNotEmpty()&&focusJob?.isActive!=true)focusEpg(preferLive=true)
+  if(navigation.pane==BrowserPane.PROGRAMMES&&epgFocusStart==null&&epgPrograms.isNotEmpty()&&focusJob?.isActive!=true)focusEpg(preferLive=true,entry=true)
  }
  SideEffect {
   controller.move = { horizontal(it) }

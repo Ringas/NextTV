@@ -7,6 +7,13 @@ import android.net.Network
 import android.net.NetworkCapabilities
 import android.net.NetworkRequest
 import android.os.Build
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.platform.LocalContext
 
 internal class PlaybackNetwork(context: Context) {
     private val connectivity = context.getSystemService(Context.CONNECTIVITY_SERVICE) as ConnectivityManager
@@ -32,4 +39,22 @@ internal class PlaybackNetwork(context: Context) {
     fun unregister(callback: ConnectivityManager.NetworkCallback) {
         runCatching { connectivity.unregisterNetworkCallback(callback) }
     }
+}
+
+/** Connectivity state for empty/startup copy, updated as soon as the default network changes. */
+@Composable
+internal fun rememberNetworkOffline(): Boolean {
+    val context = LocalContext.current
+    val network = remember(context) { PlaybackNetwork(context) }
+    var offline by remember(network) { mutableStateOf(network.offline) }
+    DisposableEffect(network) {
+        val callback = object : ConnectivityManager.NetworkCallback() {
+            override fun onLost(network: Network) { offline = true }
+            override fun onAvailable(network: Network) { offline = false }
+            override fun onUnavailable() { offline = true }
+        }
+        network.register(callback)
+        onDispose { network.unregister(callback) }
+    }
+    return offline
 }

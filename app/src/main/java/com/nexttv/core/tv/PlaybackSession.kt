@@ -406,7 +406,7 @@ class PlaybackSession(private val context:Context,initial:Channel,private val sc
  private fun attemptPrepared(channel:Channel,index:Int,autoplay:Boolean=true){
   if(closed)return
   if(!foreground){current=channel;routeIndex=index;return}
-  if(offline()){
+  if(offline()||networkLost){
    if(activePlayer==null)activePlayer=makePlayer()
    if(replay!=null&&pendingPosition==null)pendingPosition=resumePosition
    waitForNetwork()
@@ -465,7 +465,7 @@ class PlaybackSession(private val context:Context,initial:Channel,private val sc
   // current/routeIndex; otherwise the 404 card stays visible until the next
   // five-minute idle sweep.
   if(definitive)currentRoute?.let(RouteHealth::markPlaybackDefinitiveFailure)
-  if(offline()){
+  if(offline()||networkLost){
    if(replay!=null)pendingPosition=pendingPosition?:player.currentPosition.coerceAtLeast(resumePosition)
    waitForNetwork()
    return
@@ -476,7 +476,7 @@ class PlaybackSession(private val context:Context,initial:Channel,private val sc
    resumePosition=player.currentPosition.coerceAtLeast(resumePosition);pendingPosition=resumePosition
    val eligible=replayRoutes();val next=if(recoveryBudget.remaining(stallTimeoutMillis)<=0)null else replayRecovery.next(eligible.size,eligible.indexOf(routeIndex))?.let{eligible[it]}
    if(next==null){quietRecovery=false;error="回放暂不可用，可在快捷菜单中返回直播\n$message";return}
-   val retry=next;retryJob=scope.launch{delay(1000);if(!closed&&serial==tuneSerial&&foreground){if(offline())waitForNetwork()else attempt(current,retry)}};return
+   val retry=next;retryJob=scope.launch{delay(1000);if(!closed&&serial==tuneSerial&&foreground){if(offline()||networkLost)waitForNetwork()else attempt(current,retry)}};return
   }
   recovering=true;quietRecovery=true;ready=false;loadingJob?.cancel();timeoutJob?.cancel();loading=false
   var nextRoute=if(recoveryBudget.remaining(stallTimeoutMillis)<=0)null else recovery.next(routeCount,routeIndex)
@@ -507,11 +507,16 @@ class PlaybackSession(private val context:Context,initial:Channel,private val sc
    }
   }else null
   if(nextChannel!=null){if(definitive)autoChannelHops++ else softChannelHops++}
-  if(nextRoute==null&&nextChannel==null){quietRecovery=false;player.pause();error=(if(searchPaused)"自动切换已暂停，可稍后重试\n" else "暂无可用频道\n")+message;return}
+  if(nextRoute==null&&nextChannel==null){
+   quietRecovery=false;player.pause()
+   val reason=message.ifBlank{"频道暂不可用"}
+   error=if(searchPaused)"自动切换已暂停，可稍后重试\n$reason" else "$reason\n暂无可用频道"
+   return
+  }
   retryJob=scope.launch{
    delay(if(nextRoute!=null&&routeCount==1)1000 else 300)
    if(closed||serial!=tuneSerial||!foreground)return@launch
-   if(offline()){waitForNetwork();return@launch}
+   if(offline()||networkLost){waitForNetwork();return@launch}
    if(nextRoute!=null)attempt(channel,nextRoute)
    else {recoveryBudget.reset();videoFailedRoutes.clear();manualDecoderMode="auto";manualDecoderMime=null;lastVideoFormat=null;val target=nextChannel!!;val index=preferredRoute(target);recovery.reset(index);attempt(target,index)}
   }
@@ -544,7 +549,7 @@ class PlaybackSession(private val context:Context,initial:Channel,private val sc
  fun retryCurrent(){
   if(closed)return
   error="";quietRecovery=false;recovering=false
-  if(offline()){waitForNetwork();return}
+  if(offline()||networkLost){waitForNetwork();return}
   recoveryBudget.reset();videoFailedRoutes.clear();exhausted.clear();resetAutoHopWindow()
   recovery.reset(routeIndex);replayRecovery.reset(replayRoutes().indexOf(routeIndex))
   attempt(current,routeIndex,true)
