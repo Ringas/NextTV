@@ -14,4 +14,11 @@ class StableFocusScrollTest {
             assertEquals(distance, settledScrollDistance(distance), 0f)
         }
     }
+    @Test fun minimalVisibilityLeavesFullyVisibleRowsInPlace() {
+        assertEquals(0f, MinimalFocusVisibility.calculateScrollDistance(12f, 40f, 300f), 0f)
+    }
+    @Test fun minimalVisibilityRevealsOnlyTheClippedEdge() {
+        assertEquals(-20f, MinimalFocusVisibility.calculateScrollDistance(-20f, 40f, 300f), 0f)
+        assertEquals(20f, MinimalFocusVisibility.calculateScrollDistance(280f, 40f, 300f), 0f)
+    }
 }

@@ -46,7 +46,8 @@ internal fun StableFocusScroll(content: @Composable () -> Unit) {
 }
 
 
-internal object HomeGridFocusVisibility : BringIntoViewSpec {
+/** Smallest scroll that keeps a focused item visible, without the second-row anchor. */
+internal object MinimalFocusVisibility : BringIntoViewSpec {
     override fun calculateScrollDistance(offset: Float, size: Float, containerSize: Float): Float =
         settledScrollDistance(when {
             offset < 0 -> offset

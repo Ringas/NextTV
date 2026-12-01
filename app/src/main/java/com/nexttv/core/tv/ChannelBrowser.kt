@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-only
-@file:OptIn(androidx.tv.material3.ExperimentalTvMaterial3Api::class,androidx.compose.ui.ExperimentalComposeUiApi::class)
+@file:OptIn(androidx.tv.material3.ExperimentalTvMaterial3Api::class,androidx.compose.ui.ExperimentalComposeUiApi::class,androidx.compose.foundation.ExperimentalFoundationApi::class)
 package com.nexttv.core.tv
 
 import android.view.KeyEvent as K
@@ -10,6 +10,7 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.foundation.*
 import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.gestures.LocalBringIntoViewSpec
 import androidx.compose.foundation.gestures.animateScrollBy
 import androidx.compose.foundation.gestures.scrollBy
 import androidx.compose.foundation.lazy.*
@@ -82,6 +83,10 @@ import kotlinx.coroutines.flow.first
  val scale=androidx.compose.ui.platform.LocalDensity.current.fontScale
  val density=androidx.compose.ui.platform.LocalDensity.current
  val logoWidth=(width.value*.14f).coerceIn(24f,44f).coerceAtMost(width.value*.4f).dp
+ // The rail is only a few rows tall. Keep focused rows minimally visible instead
+ // of applying the global second-row anchor, which makes entry and navigation
+ // appear to bounce vertically.
+ CompositionLocalProvider(LocalBringIntoViewSpec provides MinimalFocusVisibility){
  Box(Modifier.width(width).fillMaxHeight().playerSidebarSurface{with(density){width.toPx()}}){
   Column(Modifier.fillMaxSize().padding(horizontal=12.dp,vertical=12.dp)){
    Row(Modifier.fillMaxWidth().padding(start=10.dp),verticalAlignment=Alignment.Top){
@@ -146,6 +151,7 @@ import kotlinx.coroutines.flow.first
    Box(Modifier.fillMaxWidth().padding(top=6.dp,bottom=6.dp).height(.5.dp).background(NextTvStyle.Divider))
    AppText("左右切换日期·上下选择节目·确认播放·返回键回频道",fontSize=11.sp,color=NextTvStyle.Muted,maxLines=1)
   }
+ }
  }
 }
 
