@@ -33,7 +33,6 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
-import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
@@ -61,6 +60,7 @@ import com.nexttv.resolutionLabel
 import com.nexttv.transferRateLabel
 import com.nexttv.videoCodecLabel
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 import java.util.Locale
 
 private enum class GlyphKind { Screen, Wave, Chip }
@@ -118,16 +118,11 @@ internal fun PlaybackDetailsDialog(engine: PlaybackSession, onDismiss: () -> Uni
     val singleColumn = panelWidth < 560
     val detailScroll = rememberScrollState()
     val detailFocus = remember { FocusRequester() }
-    val diagnosticsFocus = remember { FocusRequester() }
     val step = with(LocalDensity.current) { (44.dp * scale).toPx() }
     var diagnosticsOpen by remember(engine) { mutableStateOf(false) }
 
     fun navigate(keyCode: Int): Boolean {
         if (!TvInput.vertical(keyCode)) return false
-        if (keyCode == KeyEvent.KEYCODE_DPAD_DOWN && detailScroll.value >= detailScroll.maxValue) {
-            diagnosticsFocus.requestFocus()
-            return true
-        }
         detailScroll.dispatchRawDelta(if (keyCode == KeyEvent.KEYCODE_DPAD_DOWN) step else -step)
         return true
     }
@@ -153,16 +148,36 @@ internal fun PlaybackDetailsDialog(engine: PlaybackSession, onDismiss: () -> Uni
         }
         BackHandler(enabled = diagnosticsOpen) { diagnosticsOpen = false }
 
-        Column(
-            Modifier.weight(1f, fill = false).fillMaxWidth()
-                .focusRequester(detailFocus)
-                .onPreviewKeyEvent { event ->
-                    event.nativeKeyEvent.action == KeyEvent.ACTION_DOWN && navigate(event.nativeKeyEvent.keyCode)
+        var longPressDone by remember { mutableStateOf(false) }
+        var longPressJob by remember { mutableStateOf<kotlinx.coroutines.Job?>(null) }
+        val scope = rememberCoroutineScope()
+        fun handleDetailKey(event: androidx.compose.ui.input.key.KeyEvent): Boolean {
+            val native = event.nativeKeyEvent
+            if (native.action == KeyEvent.ACTION_DOWN && TvInput.confirm(native.keyCode, includeSpace = false)) {
+                if (native.repeatCount == 0) {
+                    longPressDone = false
+                    longPressJob?.cancel()
+                    if (diagnosticsOpen) {
+                        longPressJob = scope.launch {
+                            delay(650)
+                            copyDiagnostics()
+                            longPressDone = true
+                        }
+                    }
                 }
-                .focusable()
-                .appVerticalScroll(detailScroll),
-            verticalArrangement = Arrangement.spacedBy(4.dp * scale),
-        ) {
+                return true
+            }
+            if (native.action == KeyEvent.ACTION_UP && TvInput.confirm(native.keyCode, includeSpace = false)) {
+                longPressJob?.cancel()
+                longPressJob = null
+                if (!longPressDone) diagnosticsOpen = !diagnosticsOpen
+                longPressDone = false
+                return true
+            }
+            return native.action == KeyEvent.ACTION_DOWN && navigate(native.keyCode)
+        }
+
+        Column(Modifier.weight(1f).fillMaxWidth()) {
             AppText(
                 snapshot.subtitle,
                 Modifier.fillMaxWidth(),
@@ -171,34 +186,37 @@ internal fun PlaybackDetailsDialog(engine: PlaybackSession, onDismiss: () -> Uni
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
             )
+            Spacer(Modifier.height(4.dp * scale))
             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp * scale)) {
                 SummaryCard(snapshot.resolution, Modifier.weight(1f), scale)
                 SummaryCard(snapshot.bitrate, Modifier.weight(1f), scale)
                 SummaryCard(snapshot.decode, Modifier.weight(1f), scale)
             }
-            if (diagnosticsOpen) {
-                DiagnosticsBody(snapshot, scale, singleColumn)
-            } else {
-                NormalBody(snapshot, scale, singleColumn)
+            Spacer(Modifier.height(4.dp * scale))
+            Column(
+                Modifier.weight(1f).fillMaxWidth()
+                    .focusRequester(detailFocus)
+                    .onPreviewKeyEvent(::handleDetailKey)
+                    .focusable()
+                    .appVerticalScroll(detailScroll),
+            ) {
+                if (diagnosticsOpen) {
+                    DiagnosticsBody(snapshot, scale, singleColumn)
+                } else {
+                    NormalBody(snapshot, scale, singleColumn)
+                }
             }
+            Spacer(Modifier.height(3.dp))
+            DiagnosticsBar(open = diagnosticsOpen, summary = snapshot.diagnosticSummary, scale = scale)
+            AppText(
+                if (diagnosticsOpen) "按 OK 收起 · 长按 OK 复制诊断" else "按 OK 展开诊断 · 按返回关闭",
+                Modifier.fillMaxWidth().padding(vertical = 3.dp),
+                color = NextTvStyle.Muted,
+                fontSize = 8.5.sp * scale,
+                textAlign = TextAlign.Center,
+                maxLines = 1,
+            )
         }
-        DiagnosticsBar(
-            open = diagnosticsOpen,
-            summary = snapshot.diagnosticSummary,
-            focusRequester = diagnosticsFocus,
-            detailFocus = detailFocus,
-            scale = scale,
-            onOpen = { diagnosticsOpen = true },
-            onCopy = ::copyDiagnostics,
-        )
-        AppText(
-            if (diagnosticsOpen) "按 OK 复制诊断 · 按返回收起" else "按 OK 展开诊断 · 按返回关闭",
-            Modifier.fillMaxWidth(),
-            color = NextTvStyle.Muted,
-            fontSize = 9.5.sp * scale,
-            textAlign = TextAlign.Center,
-            maxLines = 1,
-        )
     }
 }
 
@@ -409,46 +427,30 @@ private fun DetailRow(label: String, value: String, scale: Float) {
 private fun DiagnosticsBar(
     open: Boolean,
     summary: String,
-    focusRequester: FocusRequester,
-    detailFocus: FocusRequester,
     scale: Float,
-    onOpen: () -> Unit,
-    onCopy: () -> Unit,
 ) {
-    var focused by remember { mutableStateOf(false) }
     val shape = RoundedCornerShape(7.dp)
     Row(
-        Modifier.fillMaxWidth().height(31.dp)
+        Modifier.fillMaxWidth().height(28.dp)
             .clip(shape)
-            .background(if (focused) NextTvStyle.Focus else NextTvStyle.SpecNeutralFill)
-            .border(1.dp, if (focused) NextTvStyle.Accent else NextTvStyle.SpecNeutralStroke, shape)
-            .focusRequester(focusRequester)
-            .onFocusChanged { focused = it.isFocused }
-            .onPreviewKeyEvent { event ->
-                if (event.nativeKeyEvent.action != KeyEvent.ACTION_DOWN) false
-                else when {
-                    event.nativeKeyEvent.keyCode == KeyEvent.KEYCODE_DPAD_UP -> {
-                        detailFocus.requestFocus()
-                        true
-                    }
-                    TvInput.confirm(event.nativeKeyEvent.keyCode) -> {
-                        if (open) onCopy() else onOpen()
-                        true
-                    }
-                    else -> false
-                }
-            }
-            .focusable()
+            .background(NextTvStyle.SpecNeutralFill)
+            .border(1.dp, NextTvStyle.SpecNeutralStroke, shape)
             .padding(horizontal = 10.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        Column(Modifier.weight(1f)) {
-            AppText("诊断信息", color = NextTvStyle.Text, fontSize = 10.5.sp * scale, fontWeight = FontWeight.Bold, maxLines = 1)
-            AppText(summary, color = NextTvStyle.Muted, fontSize = 8.5.sp * scale, maxLines = 1, overflow = TextOverflow.Ellipsis)
-        }
-        Spacer(Modifier.width(8.dp))
+        AppText("诊断信息", color = NextTvStyle.Text, fontSize = 10.5.sp * scale, fontWeight = FontWeight.Bold, maxLines = 1)
+        Spacer(Modifier.width(6.dp))
         AppText(
-            if (open) "复制诊断" else "展开",
+            summary,
+            Modifier.weight(1f),
+            color = NextTvStyle.Muted,
+            fontSize = 8.5.sp * scale,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+        )
+        Spacer(Modifier.width(6.dp))
+        AppText(
+            if (open) "OK 收起" else "OK 展开",
             color = NextTvStyle.AccentText,
             fontSize = 9.5.sp * scale,
             fontWeight = FontWeight.Medium,
