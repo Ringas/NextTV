@@ -34,6 +34,12 @@ class HomeEmptyStateTest {
             addingSubscription = false, updating = false, anyEnabled = true, hasLoadedChannels = false))
     }
 
+    @Test fun disconnectedNetworkBeatsGenericEmptyCopy() {
+        assertEquals("网络已断开，请连接网络后重试", homeEmptyMessage(tab = 0, favoritesEmpty = false, noSources = false,
+            addingSubscription = false, updating = false, anyEnabled = true, hasLoadedChannels = false,
+            networkOffline = true))
+    }
+
     @Test fun hintsOnlyForEmptyFavorites() {
         assertNull(homeEmptyHint(tab = 0, noSources = false, favoritesEmpty = false))
         assertNull(homeEmptyHint(tab = 0, noSources = true, favoritesEmpty = false))

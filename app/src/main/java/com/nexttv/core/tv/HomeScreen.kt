@@ -51,7 +51,7 @@ import com.nexttv.observeGridDraws
  val homeConfiguration=androidx.compose.ui.platform.LocalConfiguration.current
  val safeInsets=homeSafeInsets(homeConfiguration.screenWidthDp,homeConfiguration.screenHeightDp)
  val homeHorizontal=maxOf(safeInsets.horizontal,homeConfiguration.screenWidthDp*.05f)
- val app=App.get();val scope=rememberCoroutineScope();val context=LocalContext.current
+ val app=App.get();val scope=rememberCoroutineScope();val context=LocalContext.current;val networkOffline=rememberNetworkOffline()
  val cacheReady=app.cacheReady
  val digitCapacity=remember(cacheReady,app.channels.revision,app.channels.displayRevision,app.prefs.hideUnavailableRoutes){channelDigitCapacity(if(cacheReady)app.channels.displayChannels.maxOfOrNull{it.number}?:0 else 0)}
  val ui = remember {
@@ -415,7 +415,7 @@ import com.nexttv.observeGridDraws
       if(cacheReady&&all.isEmpty())item(span={GridItemSpan(columns)}){
        HomeEmptyState(
         message=app.channels.sourceConfigError ?: homeEmptyMessage(tab,if(tab==1)true else app.prefs.favorites.isEmpty(),noSources,addingSubscription,app.updatingAll,
-         app.channels.sources.any{it.enabled},app.channels.hasLoadedChannels),
+         app.channels.sources.any{it.enabled},app.channels.hasLoadedChannels,networkOffline),
         hint=homeEmptyHint(tab,noSources,if(tab==1)true else app.prefs.favorites.isEmpty()),
         actionLabel=homeEmptyActionLabel(noSources,app.channels.sources.any{it.enabled},app.channels.hasLoadedChannels,tab),
         emptyAction=emptyAction,

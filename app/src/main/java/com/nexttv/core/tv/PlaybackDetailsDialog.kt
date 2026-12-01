@@ -25,6 +25,7 @@ import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.IntrinsicSize
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -192,10 +193,10 @@ internal fun PlaybackDetailsDialog(engine: PlaybackSession, onDismiss: () -> Uni
                 overflow = TextOverflow.Ellipsis,
             )
             Spacer(Modifier.height(4.dp * scale))
-            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp * scale)) {
-                SummaryCard(snapshot.resolution, Modifier.weight(1f), scale)
-                SummaryCard(snapshot.bitrate, Modifier.weight(1f), scale)
-                SummaryCard(snapshot.decode, Modifier.weight(1f), scale)
+            Row(Modifier.fillMaxWidth().height(IntrinsicSize.Max), horizontalArrangement = Arrangement.spacedBy(8.dp * scale)) {
+                SummaryCard(snapshot.resolution, Modifier.weight(1f).fillMaxHeight(), scale)
+                SummaryCard(snapshot.bitrate, Modifier.weight(1f).fillMaxHeight(), scale)
+                SummaryCard(snapshot.decode, Modifier.weight(1f).fillMaxHeight(), scale)
             }
             BoxWithConstraints(
                 Modifier.weight(1f).fillMaxWidth()
@@ -247,7 +248,7 @@ internal fun PlaybackDetailsDialog(engine: PlaybackSession, onDismiss: () -> Uni
 private fun SummaryCard(metric: Metric, modifier: Modifier, scale: Float) {
     val shape = RoundedCornerShape(9.dp)
     Row(
-        modifier.height(78.dp)
+        modifier.heightIn(min = 78.dp)
             .clip(shape)
             .background(NextTvStyle.SpecNeutralFill)
             .border(1.dp, NextTvStyle.SpecNeutralStroke, shape),
