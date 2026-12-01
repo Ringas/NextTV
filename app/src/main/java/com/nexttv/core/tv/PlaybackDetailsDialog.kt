@@ -3,113 +3,668 @@
 
 package com.nexttv.core.tv
 
+import android.content.ClipData
+import android.content.ClipboardManager
+import android.os.Build
 import android.view.KeyEvent
+import android.widget.Toast
+import androidx.activity.compose.BackHandler
+import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.focusable
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.RowScope
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.runtime.*
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.focus.onFocusChanged
+import androidx.compose.ui.geometry.CornerRadius
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.input.key.onPreviewKeyEvent
 import androidx.compose.ui.platform.LocalConfiguration
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import androidx.media3.common.C
+import androidx.media3.common.ColorInfo
 import androidx.media3.common.MediaLibraryInfo
+import androidx.media3.common.Player
 import com.nexttv.audioChannelLabel
 import com.nexttv.audioCodecLabel
 import com.nexttv.core.ui.Ui
 import com.nexttv.resolutionLabel
+import com.nexttv.transferRateLabel
 import com.nexttv.videoCodecLabel
 import kotlinx.coroutines.delay
 import java.util.Locale
 
+private enum class GlyphKind { Screen, Wave, Chip }
+
+private data class Metric(
+    val label: String,
+    val value: String,
+    val context: String,
+    val tone: Color,
+    val glyph: GlyphKind,
+)
+
+private data class Startup(
+    val totalMs: Long,
+    val prepareMs: Long,
+    val packetMs: Long,
+    val frameMs: Long,
+)
+
+private data class DetailSnapshot(
+    val subtitle: String,
+    val resolution: Metric,
+    val bitrate: Metric,
+    val decode: Metric,
+    val videoRows: List<Pair<String, String>>,
+    val transferRows: List<Pair<String, String>>,
+    val audioRows: List<Pair<String, String>>,
+    val statusRows: List<Pair<String, String>>,
+    val startup: Startup,
+    val stabilityRows: List<Pair<String, String>>,
+    val routeRows: List<Pair<String, String>>,
+    val environmentRows: List<Pair<String, String>>,
+    val diagnosticSummary: String,
+    val copyText: String,
+)
+
 @Composable
 internal fun PlaybackDetailsDialog(engine: PlaybackSession, onDismiss: () -> Unit) {
-    var rows by remember(engine) { mutableStateOf(engine.detailRows()) }
-    LaunchedEffect(engine) {
+    val hostView = LocalView.current
+    val displayLabel = hostView.display?.mode?.let {
+        "${it.physicalWidth} × ${it.physicalHeight} @ ${it.refreshRate.toInt()} Hz"
+    } ?: "—"
+    var snapshot by remember(engine, displayLabel) { mutableStateOf(engine.detailSnapshot(displayLabel)) }
+    LaunchedEffect(engine, displayLabel) {
         while (true) {
+            snapshot = engine.detailSnapshot(displayLabel)
             delay(1000)
-            rows = engine.detailRows()
         }
     }
-    val scroll = rememberScrollState()
-    val focus = remember { FocusRequester() }
     val screen = LocalConfiguration.current
-    val dialogWidth = 640.dp
+    val dialogWidth = 660.dp
     val panelWidth = (screen.screenWidthDp - 48).coerceIn(240, dialogWidth.value.toInt())
     val panelHeight = (screen.screenHeightDp - 48).coerceIn(160, 480)
-    val scale = minOf(panelWidth / 600f, panelHeight / 440f).coerceIn(.82f, 1.09f)
-    val step = with(LocalDensity.current) { (42.dp * scale).toPx() }
+    val scale = minOf(panelWidth / 620f, panelHeight / 430f).coerceIn(.78f, 1.08f)
+    val singleColumn = panelWidth < 560
+    val detailScroll = rememberScrollState()
+    val detailFocus = remember { FocusRequester() }
+    val diagnosticsFocus = remember { FocusRequester() }
+    val step = with(LocalDensity.current) { (44.dp * scale).toPx() }
+    var diagnosticsOpen by remember(engine) { mutableStateOf(false) }
+
     fun navigate(keyCode: Int): Boolean {
         if (!TvInput.vertical(keyCode)) return false
-        scroll.dispatchRawDelta(if (keyCode == KeyEvent.KEYCODE_DPAD_DOWN) step else -step)
+        if (keyCode == KeyEvent.KEYCODE_DPAD_DOWN && detailScroll.value >= detailScroll.maxValue) {
+            diagnosticsFocus.requestFocus()
+            return true
+        }
+        detailScroll.dispatchRawDelta(if (keyCode == KeyEvent.KEYCODE_DPAD_DOWN) step else -step)
         return true
     }
-    TvDialog("播放详情", onDismiss, width = dialogWidth, onKeyboardNavigate = ::navigate, titleScale = scale) {
-        val view = LocalView.current
+
+    TvDialog(
+        "播放详情",
+        onDismiss,
+        width = dialogWidth,
+        onKeyboardNavigate = ::navigate,
+        titleScale = scale,
+    ) {
         val inWindow = LocalInWindowModal.current
-        LaunchedEffect(view, inWindow) {
-            awaitModalFocusWindow(view, inWindow)
-            focus.requestFocus()
+        val context = LocalContext.current
+        fun copyDiagnostics() {
+            val clipboard = context.getSystemService(ClipboardManager::class.java)
+            clipboard?.setPrimaryClip(ClipData.newPlainText("NextTV 播放诊断", snapshot.copyText))
+            Toast.makeText(context, "播放诊断已复制", Toast.LENGTH_SHORT).show()
         }
+
+        LaunchedEffect(hostView, inWindow) {
+            awaitModalFocusWindow(hostView, inWindow)
+            detailFocus.requestFocus()
+        }
+        BackHandler(enabled = diagnosticsOpen) { diagnosticsOpen = false }
+
         Column(
             Modifier.weight(1f, fill = false).fillMaxWidth()
-                .focusRequester(focus)
-                .onPreviewKeyEvent { it.nativeKeyEvent.action == KeyEvent.ACTION_DOWN && navigate(it.nativeKeyEvent.keyCode) }
+                .focusRequester(detailFocus)
+                .onPreviewKeyEvent { event ->
+                    event.nativeKeyEvent.action == KeyEvent.ACTION_DOWN && navigate(event.nativeKeyEvent.keyCode)
+                }
                 .focusable()
-                .appVerticalScroll(scroll),
-            verticalArrangement = Arrangement.spacedBy(8.dp * scale),
+                .appVerticalScroll(detailScroll),
+            verticalArrangement = Arrangement.spacedBy(4.dp * scale),
         ) {
-            rows.forEach { (label, value) ->
-                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(12.dp * scale)) {
-                    AppText(label, Modifier.width(96.dp * scale), color = NextTvStyle.Muted, fontSize = InteractionStyle.caption * scale)
-                    AppText(value, Modifier.weight(1f), color = NextTvStyle.Text,
-                        fontSize = InteractionStyle.body * scale, fontWeight = FontWeight.Medium)
+            AppText(
+                snapshot.subtitle,
+                Modifier.fillMaxWidth(),
+                color = NextTvStyle.Muted,
+                fontSize = 10.5.sp * scale,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp * scale)) {
+                SummaryCard(snapshot.resolution, Modifier.weight(1f), scale)
+                SummaryCard(snapshot.bitrate, Modifier.weight(1f), scale)
+                SummaryCard(snapshot.decode, Modifier.weight(1f), scale)
+            }
+            if (diagnosticsOpen) {
+                DiagnosticsBody(snapshot, scale, singleColumn)
+            } else {
+                NormalBody(snapshot, scale, singleColumn)
+            }
+        }
+        DiagnosticsBar(
+            open = diagnosticsOpen,
+            summary = snapshot.diagnosticSummary,
+            focusRequester = diagnosticsFocus,
+            detailFocus = detailFocus,
+            scale = scale,
+            onOpen = { diagnosticsOpen = true },
+            onCopy = ::copyDiagnostics,
+        )
+        AppText(
+            if (diagnosticsOpen) "按 OK 复制诊断 · 按返回收起" else "按 OK 展开诊断 · 按返回关闭",
+            Modifier.fillMaxWidth(),
+            color = NextTvStyle.Muted,
+            fontSize = 9.5.sp * scale,
+            textAlign = TextAlign.Center,
+            maxLines = 1,
+        )
+    }
+}
+
+@Composable
+private fun SummaryCard(metric: Metric, modifier: Modifier, scale: Float) {
+    val shape = RoundedCornerShape(9.dp)
+    Row(
+        modifier.height(78.dp)
+            .clip(shape)
+            .background(NextTvStyle.SpecNeutralFill)
+            .border(1.dp, NextTvStyle.SpecNeutralStroke, shape),
+    ) {
+        Box(Modifier.width(2.dp).fillMaxHeight().background(metric.tone.copy(alpha = .62f)))
+        Column(Modifier.weight(1f).padding(start = 9.dp, end = 9.dp, top = 7.dp, bottom = 7.dp)) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                AppText(
+                    metric.label,
+                    Modifier.weight(1f),
+                    color = NextTvStyle.Muted,
+                    fontSize = 9.5.sp * scale,
+                    maxLines = 1,
+                )
+                MetricGlyph(metric.glyph, metric.tone)
+            }
+            Spacer(Modifier.weight(1f))
+            AppText(
+                metric.value,
+                color = metric.tone,
+                fontSize = 21.sp * scale,
+                fontWeight = FontWeight.Bold,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+            AppText(
+                metric.context,
+                color = NextTvStyle.Muted,
+                fontSize = 9.5.sp * scale,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+        }
+    }
+}
+
+@Composable
+private fun MetricGlyph(glyph: GlyphKind, tone: Color) {
+    Canvas(Modifier.size(15.dp)) {
+        val w = size.width
+        val h = size.height
+        when (glyph) {
+            GlyphKind.Screen -> {
+                drawRoundRect(
+                    color = tone,
+                    topLeft = Offset(1f, 1.5f),
+                    size = Size(w - 2f, h * .62f),
+                    cornerRadius = CornerRadius(2.5f),
+                )
+                drawLine(tone, Offset(w * .43f, h * .65f), Offset(w * .57f, h * .65f), strokeWidth = 1.4f)
+                drawLine(tone, Offset(w * .32f, h * .9f), Offset(w * .68f, h * .9f), strokeWidth = 1.4f)
+            }
+            GlyphKind.Wave -> {
+                val path = Path().apply {
+                    moveTo(0f, h * .62f)
+                    lineTo(w * .22f, h * .32f)
+                    lineTo(w * .44f, h * .7f)
+                    lineTo(w * .66f, h * .28f)
+                    lineTo(w * .84f, h * .58f)
+                    lineTo(w, h * .42f)
+                }
+                drawPath(path, tone, style = Stroke(width = 1.35f))
+            }
+            GlyphKind.Chip -> {
+                drawRoundRect(
+                    color = tone,
+                    topLeft = Offset(2.5f, 3.5f),
+                    size = Size(w - 5f, h - 7f),
+                    cornerRadius = CornerRadius(2f),
+                )
+                for (i in 0..2) {
+                    val x = w * (.28f + i * .22f)
+                    drawLine(tone, Offset(x, 0f), Offset(x, 3f), strokeWidth = 1.2f)
+                    drawLine(tone, Offset(x, h - 3f), Offset(x, h), strokeWidth = 1.2f)
                 }
             }
         }
     }
 }
 
-private fun PlaybackSession.detailRows(): List<Pair<String, String>> {
+@Composable
+private fun NormalBody(snapshot: DetailSnapshot, scale: Float, singleColumn: Boolean) {
+    if (singleColumn) {
+        Column(verticalArrangement = Arrangement.spacedBy(2.dp * scale)) {
+            DetailSection("视频", snapshot.videoRows, scale)
+            DetailSection("传输", snapshot.transferRows, scale)
+            DetailSection("音频", snapshot.audioRows, scale)
+            DetailSection("播放状态", snapshot.statusRows, scale)
+        }
+    } else {
+        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(16.dp * scale)) {
+            Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp * scale)) {
+                DetailSection("视频", snapshot.videoRows, scale)
+                DetailSection("传输", snapshot.transferRows, scale)
+            }
+            Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp * scale)) {
+                DetailSection("音频", snapshot.audioRows, scale)
+                DetailSection("播放状态", snapshot.statusRows, scale)
+            }
+        }
+    }
+}
+
+@Composable
+private fun DiagnosticsBody(snapshot: DetailSnapshot, scale: Float, singleColumn: Boolean) {
+    Column(verticalArrangement = Arrangement.spacedBy(2.dp * scale)) {
+        StartupSection(snapshot.startup, scale)
+        if (singleColumn) {
+            DetailSection("稳定性", snapshot.stabilityRows, scale)
+            DetailSection("线路与协议", snapshot.routeRows, scale)
+            DetailSection("运行环境", snapshot.environmentRows, scale)
+        } else {
+            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(16.dp * scale)) {
+                Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp * scale)) {
+                    DetailSection("稳定性", snapshot.stabilityRows, scale)
+                    DetailSection("线路与协议", snapshot.routeRows, scale)
+                }
+                Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp * scale)) {
+                    DetailSection("运行环境", snapshot.environmentRows, scale)
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun StartupSection(startup: Startup, scale: Float) {
+    SectionHeader("起播阶段", scale)
+    DetailRow("首帧总耗时", if (startup.totalMs > 0) secondsLabel(startup.totalMs) else "起播中", scale)
+    Row(
+        Modifier.fillMaxWidth().height(5.dp)
+            .clip(RoundedCornerShape(3.dp))
+            .background(NextTvStyle.Divider),
+    ) {
+        if (startup.totalMs > 0) {
+            PhaseBarSegment(startup.prepareMs, NextTvStyle.SpecWarmText)
+            PhaseBarSegment(startup.packetMs, NextTvStyle.Accent)
+            PhaseBarSegment(startup.frameMs, NextTvStyle.SpecCoolText)
+        }
+    }
+    Row(
+        Modifier.fillMaxWidth().padding(top = 1.dp),
+        horizontalArrangement = Arrangement.SpaceBetween,
+    ) {
+        AppText("解析 ${secondsLabel(startup.prepareMs)}", color = NextTvStyle.Muted, fontSize = 8.5.sp * scale, maxLines = 1)
+        AppText("首包 ${secondsLabel(startup.packetMs)}", color = NextTvStyle.Muted, fontSize = 8.5.sp * scale, maxLines = 1)
+        AppText("首帧 ${secondsLabel(startup.frameMs)}", color = NextTvStyle.Muted, fontSize = 8.5.sp * scale, maxLines = 1)
+    }
+}
+
+@Composable
+private fun RowScope.PhaseBarSegment(ms: Long, tone: Color) {
+    if (ms <= 0) return
+    Box(Modifier.weight(ms.toFloat()).fillMaxHeight().background(tone.copy(alpha = .82f)))
+}
+
+@Composable
+private fun DetailSection(title: String, rows: List<Pair<String, String>>, scale: Float) {
+    SectionHeader(title, scale)
+    rows.forEach { (label, value) -> DetailRow(label, value, scale) }
+}
+
+@Composable
+private fun SectionHeader(title: String, scale: Float) {
+    Row(
+        Modifier.fillMaxWidth().padding(top = 5.dp * scale, bottom = 1.dp * scale),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        AppText(title, color = NextTvStyle.Text, fontSize = 10.5.sp * scale, fontWeight = FontWeight.Bold, maxLines = 1)
+        Spacer(Modifier.width(7.dp))
+        Box(Modifier.weight(1f).height(1.dp).background(NextTvStyle.Divider))
+    }
+}
+
+@Composable
+private fun DetailRow(label: String, value: String, scale: Float) {
+    Row(
+        Modifier.fillMaxWidth().padding(vertical = .5.dp * scale),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        AppText(
+            label,
+            Modifier.width(66.dp * scale),
+            color = NextTvStyle.Muted,
+            fontSize = 9.5.sp * scale,
+            maxLines = 1,
+        )
+        AppText(
+            value,
+            Modifier.weight(1f),
+            color = NextTvStyle.Text,
+            fontSize = 10.5.sp * scale,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+        )
+    }
+}
+
+@Composable
+private fun DiagnosticsBar(
+    open: Boolean,
+    summary: String,
+    focusRequester: FocusRequester,
+    detailFocus: FocusRequester,
+    scale: Float,
+    onOpen: () -> Unit,
+    onCopy: () -> Unit,
+) {
+    var focused by remember { mutableStateOf(false) }
+    val shape = RoundedCornerShape(7.dp)
+    Row(
+        Modifier.fillMaxWidth().height(31.dp)
+            .clip(shape)
+            .background(if (focused) NextTvStyle.Focus else NextTvStyle.SpecNeutralFill)
+            .border(1.dp, if (focused) NextTvStyle.Accent else NextTvStyle.SpecNeutralStroke, shape)
+            .focusRequester(focusRequester)
+            .onFocusChanged { focused = it.isFocused }
+            .onPreviewKeyEvent { event ->
+                if (event.nativeKeyEvent.action != KeyEvent.ACTION_DOWN) false
+                else when {
+                    event.nativeKeyEvent.keyCode == KeyEvent.KEYCODE_DPAD_UP -> {
+                        detailFocus.requestFocus()
+                        true
+                    }
+                    TvInput.confirm(event.nativeKeyEvent.keyCode) -> {
+                        if (open) onCopy() else onOpen()
+                        true
+                    }
+                    else -> false
+                }
+            }
+            .focusable()
+            .padding(horizontal = 10.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Column(Modifier.weight(1f)) {
+            AppText("诊断信息", color = NextTvStyle.Text, fontSize = 10.5.sp * scale, fontWeight = FontWeight.Bold, maxLines = 1)
+            AppText(summary, color = NextTvStyle.Muted, fontSize = 8.5.sp * scale, maxLines = 1, overflow = TextOverflow.Ellipsis)
+        }
+        Spacer(Modifier.width(8.dp))
+        AppText(
+            if (open) "复制诊断" else "展开",
+            color = NextTvStyle.AccentText,
+            fontSize = 9.5.sp * scale,
+            fontWeight = FontWeight.Medium,
+            maxLines = 1,
+        )
+    }
+}
+
+private fun PlaybackSession.detailSnapshot(displayLabel: String): DetailSnapshot {
     val video = player.videoFormat
     val audio = player.audioFormat
     val route = current.playbackRoutes.getOrNull(routeIndex)
     val programme = replay ?: app.epg.nowNext(current).first
-    val address = if (replay == null) route?.url else player.currentMediaItem?.localConfiguration?.uri?.toString()
     val failure = currentFailureRecord()
-    return buildList {
-        add("频道名" to Ui.displayName(current.name))
-        add("分组" to current.groupName)
-        add("线路" to routeLabel)
-        add("节目" to programme?.title.orEmpty())
-        add("上次失败" to (failure?.let {
-            "${failureTime(it.at)} · ${it.code} · ${it.message}"
-        } ?: "暂无记录"))
-        add("地址" to address.orEmpty())
-        add("视频" to (videoCodecLabel(video?.sampleMimeType) ?: video?.sampleMimeType.orEmpty()))
-        add("分辨率" to (video?.takeIf { it.width > 0 && it.height > 0 }
-            ?.let { "${resolutionLabel(it.height)} · ${it.width} × ${it.height}" }.orEmpty()))
-        add("视频解码器" to videoDecoderLabel)
-        add("音频" to (audioCodecLabel(audio?.sampleMimeType) ?: audio?.sampleMimeType.orEmpty()))
-        add("声道" to audioChannelLabel(audio?.channelCount ?: 0))
-        add("采样率" to (audio?.sampleRate?.takeIf { it > 0 }?.let { "$it Hz" }.orEmpty()))
-        add("音频解码器" to audioDecoderLabel)
-        add("缓冲" to String.format(Locale.ROOT, "%.1f 秒", player.totalBufferedDuration.coerceAtLeast(0) / 1000.0))
-        add("播放器" to "Media3 ExoPlayer ${MediaLibraryInfo.VERSION}")
-        add("解码策略" to when (selectedDecoderId) {
-            "hardware" -> "硬件解码"
-            "software" -> "软件解码"
-            else -> "自动（优先硬解）"
-        })
-    }.map { (label, value) -> label to value.ifBlank { "—" } }
+    val stats = playbackStats
+    val decodedSoftware = softwareVideoDecoder
+    val softwareAttempts = softwareAttemptCount
+    val bitrate = video?.bitrate?.takeIf { it > 0 } ?: 0
+    val peak = peakVideoBitrateBps.takeIf { it > 0 }
+    val totalMs = firstFrameMillis
+    val startup = Startup(
+        totalMs = totalMs,
+        prepareMs = startupPrepareMillis,
+        packetMs = startupPacketMillis,
+        frameMs = startupFrameMillis,
+    )
+    val resolutionValue = video?.takeIf { it.height > 0 && it.width > 0 }?.let {
+        resolutionLabel(it.height)
+    } ?: "—"
+    val resolutionContext = video?.takeIf { it.width > 0 && it.height > 0 }?.let {
+        "${it.width} × ${it.height}"
+    } ?: "—"
+    val bitrateValue = bitrate.takeIf { it > 0 }?.let(::bitrateLabel) ?: "—"
+    val bitrateContext = when {
+        peak != null -> "峰值 ${bitrateLabel(peak)}"
+        bitrate > 0 -> "当前轨道"
+        else -> "—"
+    }
+    val decodeValue = if (decodedSoftware) "软解" else "硬解"
+    val decodeContext = if (softwareAttempts > 0) "回退 $softwareAttempts 次" else "无解码回退"
+    val routeText = routeLabel
+    val protocol = protocolLabel(route?.url, replay != null)
+    val lastLoadMs = lastLoadMillis
+    val lastRebufferMs = lastRebufferAtMillis
+    val rebufferCount = stats?.totalRebufferCount ?: 0
+    val rebufferTimeMs = stats?.totalRebufferTimeMs ?: 0L
+    val droppedFrames = stats?.totalDroppedFrames ?: 0
+    val audioChannels = audio?.channelCount ?: 0
+    val audioChannel = listOfNotNull(
+        audioChannelLabel(audioChannels),
+        audio?.sampleRate?.takeIf { it > 0 }?.let { "$it Hz" },
+    ).joinToString(" · ")
+    val liveOffset = liveOffsetLabel(player, replay != null)
+    val videoRows = listOf(
+        "编码" to listOfNotNull(
+            videoCodecLabel(video?.sampleMimeType)?.let { if (it == "AVC") "H.264 / AVC" else it },
+            avcProfileLevel(video?.codecs),
+        ).joinToString(" · ").ifBlank { "—" },
+        "帧率" to frameRateLabel(video?.frameRate ?: 0f),
+        "色彩" to colorLabel(video?.colorInfo),
+        "解码器" to videoDecoderLabel.ifBlank { "—" },
+        "画幅" to aspectName(aspect),
+    )
+    val transferRows = listOf(
+        "实时速率" to transferRateLabel(bytesPerSecond),
+        "协议" to protocol,
+        "最近加载" to if (lastLoadMs > 0) "$lastLoadMs ms" else "—",
+    )
+    val audioRows = listOf(
+        "编码" to (audioCodecLabel(audio?.sampleMimeType) ?: audio?.sampleMimeType ?: "—"),
+        "声道" to audioChannel,
+        "解码器" to audioDecoderLabel.ifBlank { "—" },
+    )
+    val statusRows = listOf(
+        "缓冲" to secondsLabel(player.totalBufferedDuration.coerceAtLeast(0)),
+        "重缓冲" to "$rebufferCount 次 · ${secondsLabel(rebufferTimeMs)}",
+        "丢帧" to "$droppedFrames 帧",
+        "直播延迟" to liveOffset,
+        "显示输出" to displayLabel,
+    )
+    val stabilityRows = listOf(
+        "重缓冲" to "$rebufferCount 次 · ${secondsLabel(rebufferTimeMs)}",
+        "最近重缓冲" to agoLabel(lastRebufferMs),
+        "解码回退" to "$softwareAttempts 次",
+        "音频重试" to "${audioRetryCount} 次",
+        "预加载" to if (warmHitCount > 0) "命中 $warmHitCount" else "未命中",
+    )
+    val routeRows = listOf(
+        "线路" to routeText,
+        "协议" to protocol,
+        "最近加载" to if (lastLoadMs > 0) "$lastLoadMs ms" else "—",
+        "上次失败" to (failure?.let { "${it.code} · ${failureTime(it.at)}" } ?: "无记录"),
+    )
+    val environmentRows = listOf(
+        "渲染" to if (aspect == ASPECT_FILL) "TextureView" else "SurfaceView",
+        "设备" to (Build.SUPPORTED_ABIS.firstOrNull() ?: "—"),
+        "播放器" to "ExoPlayer ${MediaLibraryInfo.VERSION}",
+        "显示" to displayLabel,
+    )
+    val subtitle = listOfNotNull(
+        Ui.displayName(current.name),
+        programme?.title?.takeIf { it.isNotBlank() },
+        if (replay != null) "回放" else "直播",
+    ).joinToString(" · ")
+    val diagnosticSummary = "起播 ${if (totalMs > 0) secondsLabel(totalMs) else "起播中"} · 线路 $routeText · 地址已隐藏"
+    val copyText = buildString {
+        appendLine("NextTV 播放诊断")
+        appendLine("频道：$subtitle")
+        appendLine("线路：$routeText · $protocol")
+        appendLine("视频：${videoRows.joinToString(" | ") { "${it.first} ${it.second}" }}")
+        appendLine("音频：${audioRows.joinToString(" | ") { "${it.first} ${it.second}" }}")
+        appendLine("起播：总计 ${secondsLabel(totalMs)}，解析 ${secondsLabel(startup.prepareMs)}，首包 ${secondsLabel(startup.packetMs)}，首帧 ${secondsLabel(startup.frameMs)}")
+        appendLine("状态：重缓冲 $rebufferCount 次 / ${secondsLabel(rebufferTimeMs)}，丢帧 $droppedFrames，直播延迟 $liveOffset")
+        appendLine("稳定性：解码回退 $softwareAttempts，音频重试 $audioRetryCount，预加载 ${if (warmHitCount > 0) "命中 $warmHitCount" else "未命中"}")
+        appendLine("环境：${environmentRows.joinToString(" | ") { "${it.first} ${it.second}" }}")
+        append(diagnostics())
+    }
+    return DetailSnapshot(
+        subtitle = subtitle,
+        resolution = Metric("分辨率", resolutionValue, resolutionContext, NextTvStyle.SpecWarmText, GlyphKind.Screen),
+        bitrate = Metric("码率", bitrateValue, bitrateContext, NextTvStyle.AccentText, GlyphKind.Wave),
+        decode = Metric("解码", decodeValue, decodeContext, NextTvStyle.SpecCoolText, GlyphKind.Chip),
+        videoRows = videoRows,
+        transferRows = transferRows,
+        audioRows = audioRows,
+        statusRows = statusRows,
+        startup = startup,
+        stabilityRows = stabilityRows,
+        routeRows = routeRows,
+        environmentRows = environmentRows,
+        diagnosticSummary = diagnosticSummary,
+        copyText = copyText,
+    )
+}
+
+private fun bitrateLabel(bitsPerSecond: Int): String = when {
+    bitsPerSecond >= 1_000_000 -> String.format(Locale.ROOT, "%.1f Mbps", bitsPerSecond / 1_000_000.0)
+    bitsPerSecond > 0 -> String.format(Locale.ROOT, "%.0f Kbps", bitsPerSecond / 1_000.0)
+    else -> "—"
+}
+
+private fun frameRateLabel(fps: Float): String = when {
+    fps <= 0f -> "—"
+    fps % 1f == 0f -> String.format(Locale.ROOT, "%.0f fps", fps)
+    else -> String.format(Locale.ROOT, "%.2f fps", fps)
+}
+
+private fun secondsLabel(ms: Long): String =
+    if (ms <= 0) "—" else String.format(Locale.ROOT, "%.1f s", ms / 1000.0)
+
+private fun agoLabel(at: Long): String {
+    if (at <= 0L) return "—"
+    val delta = (android.os.SystemClock.elapsedRealtime() - at).coerceAtLeast(0)
+    return when {
+        delta < 1000 -> "刚刚"
+        delta < 60_000 -> "${delta / 1000} 秒前"
+        else -> "${delta / 60_000} 分钟前"
+    }
+}
+
+private fun protocolLabel(url: String?, replay: Boolean): String {
+    val path = url?.substringBefore('?')?.lowercase(Locale.ROOT).orEmpty()
+    val protocol = when {
+        path.startsWith("http") && path.contains(".m3u8") -> "HLS"
+        path.startsWith("http") && path.contains(".mpd") -> "DASH"
+        path.startsWith("http") -> "HTTP"
+        path.isNotBlank() -> "本地"
+        else -> "—"
+    }
+    return if (protocol == "—") protocol else "$protocol · ${if (replay) "回放" else "直播"}"
+}
+
+private fun colorLabel(info: ColorInfo?): String {
+    if (info == null) return "—"
+    val transfer = when (info.colorTransfer) {
+        C.COLOR_TRANSFER_ST2084 -> "HDR10"
+        C.COLOR_TRANSFER_HLG -> "HLG"
+        C.COLOR_TRANSFER_SDR -> "SDR"
+        else -> ""
+    }
+    val space = when (info.colorSpace) {
+        C.COLOR_SPACE_BT709 -> "BT.709"
+        C.COLOR_SPACE_BT2020 -> "BT.2020"
+        C.COLOR_SPACE_BT601 -> "BT.601"
+        else -> ""
+    }
+    val depth = info.lumaBitdepth.takeIf { it > 0 }?.let { "${it}bit" }
+    return listOf(transfer, space, depth).filterNotNull().filter { it.isNotBlank() }.joinToString(" · ").ifBlank { "—" }
+}
+
+private fun avcProfileLevel(codecs: String?): String? {
+    if (codecs == null || !codecs.startsWith("avc1.")) return null
+    val hex = codecs.removePrefix("avc1.").take(6)
+    if (hex.length < 6) return null
+    val profile = hex.substring(0, 2).toIntOrNull(16)
+    val level = hex.substring(4, 6).toIntOrNull(16)?.div(10.0)
+    val profileName = when (profile) {
+        66 -> "Baseline"
+        77 -> "Main"
+        88 -> "Extended"
+        100 -> "High"
+        110 -> "High 10"
+        122 -> "High 4:2:2"
+        244 -> "High 4:4:4"
+        else -> null
+    } ?: return null
+    return if (level != null) "$profileName @ L${String.format(Locale.ROOT, "%.1f", level)}" else profileName
+}
+
+private fun liveOffsetLabel(player: Player, replay: Boolean): String {
+    if (replay) return "回放"
+    val value = runCatching {
+        player.javaClass.methods.firstOrNull { it.name == "getCurrentLiveOffset" && it.parameterCount == 0 }
+            ?.invoke(player) as? Long
+    }.getOrNull()
+    return if (value != null && value >= 0) secondsLabel(value) else "—"
 }
 
 private fun failureTime(at: Long): String =

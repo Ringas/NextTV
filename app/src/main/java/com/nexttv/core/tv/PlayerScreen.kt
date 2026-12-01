@@ -344,7 +344,7 @@ private fun aspectSummary(mode:Int)=aspectName(mode)
  val density=LocalDensity.current
  val facts=playbackIdentityFacts(engine.visibleRouteCount,engine.visibleRouteIndex,engine.player.videoFormat?.height?:0,engine.player.audioFormat?.channelCount?:0,engine.bytesPerSecond.takeIf{it>0||engine.player.videoFormat!=null||engine.player.audioFormat!=null})
  val factWidths=remember(textMeasurer,badgeStyle,density,routeDigits,facts){
-  val samples=listOf(listOf("8".repeat(routeDigits)+"/"+"8".repeat(routeDigits)),listOf("1080P","1440P","4K"),listOf("立体声","单声道","99声道"),listOf("888.8 MB/s","8888 KB/s","88.8 GB/s"))
+  val samples=listOf(listOf("8".repeat(routeDigits)+"/"+"8".repeat(routeDigits)),listOf("1080P","1440P","4K"),listOf("立体声","单声道","5.1","7.1","6声道"),listOf("888.8 MB/s","8888 KB/s","88.8 GB/s"))
   samples.map{sample->with(density){sample.maxOf{textMeasurer.measure(it,badgeStyle).size.width}.toDp()}+13.dp}
  }
  val timelineDuration=engine.player.duration.takeIf{it>0}?:current?.let{it.stop-it.start}?:0L

@@ -7,7 +7,7 @@ fun resolutionLabel(height: Int): String = when {
     else -> "—"
 }
 
-fun audioChannelLabel(channels:Int):String=when{channels==1->"单声道";channels==2->"立体声";channels>2->"${channels}声道";else->"—"}
+fun audioChannelLabel(channels:Int):String=when(channels){1->"单声道";2->"立体声";6->"5.1";7->"6.1";8->"7.1";in 3..Int.MAX_VALUE->"${channels}声道";else->"—"}
 fun videoCodecLabel(mime:String?):String?=when(mime){"video/hevc"->"HEVC";"video/avc"->"AVC";"video/av01"->"AV1";"video/mpeg2"->"MPEG-2";"video/mp4v-es"->"MPEG-4";"video/x-vnd.on2.vp9"->"VP9";else->null}
 fun transferRateLabel(bytes:Long?,showBytes:Boolean=true):String=when{
  bytes==null||bytes<0->"—"
