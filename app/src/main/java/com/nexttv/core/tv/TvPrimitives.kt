@@ -275,9 +275,8 @@ internal val LocalStableDialogHost=staticCompositionLocalOf{false}
 
 }
 
-@Composable fun TvDialog(title:String,onDismiss:()->Unit,onKeyboardDismiss:(()->Unit)?=null,width:Dp=520.dp,onKeyboardNavigate:((Int)->Boolean)?=null,keyboardSession:Int=0,titleScale:Float=1f,titleTrailing:(@Composable RowScope.()->Unit)?=null,content:@Composable ColumnScope.()->Unit){
+@Composable fun TvDialog(title:String,onDismiss:()->Unit,onKeyboardDismiss:(()->Unit)?=null,width:Dp=520.dp,onKeyboardNavigate:((Int)->Boolean)?=null,keyboardSession:Int=0,denseLayout:Boolean=keyboardSession>0,titleScale:Float=1f,titleTrailing:(@Composable RowScope.()->Unit)?=null,content:@Composable ColumnScope.()->Unit){
  val embedded=LocalStableDialogHost.current
- val denseSession=keyboardSession>0
  val inWindow=LocalInWindowModal.current||LocalModalController.current!=null
  val session=remember{DialogWindowSession()}
  DisposableEffect(Unit){onDispose{session.disposed=true}}
@@ -293,7 +292,7 @@ internal val LocalStableDialogHost=staticCompositionLocalOf{false}
  val body:@Composable ()->Unit={
   val keyboard=LocalSoftwareKeyboardController.current
   val focusManager=androidx.compose.ui.platform.LocalFocusManager.current
-  val dense=keyboardSession>0
+  val dense=denseLayout
   val imeVisible=WindowInsets.isImeVisible
   var imeHiding by remember{mutableStateOf(false)}
   val view=LocalView.current
@@ -349,6 +348,6 @@ internal val LocalStableDialogHost=staticCompositionLocalOf{false}
    content()
   }
  }
- val align=if(denseSession)Alignment.TopCenter else Alignment.Center
+ val align=if(denseLayout)Alignment.TopCenter else Alignment.Center
  if(embedded)body()else if(LocalModalController.current!=null)AppModalContent{CenteredDialogContent({latestBackDismiss()},alignment=align){body()}}else Dialog(onDismissRequest={if(session.disposed||dismissing)hostActivity?.continueBackAfterDialog()else{dismissing=true;latestOnDismiss()}},properties=androidx.compose.ui.window.DialogProperties(usePlatformDefaultWidth=false,dismissOnClickOutside=true,dismissOnBackPress=true)){CenteredDialogContent({latestBackDismiss()},alignment=align){body()}}
 }
