@@ -45,6 +45,9 @@ import kotlinx.coroutines.flow.first
 import kotlin.math.roundToInt
 
 private const val EXIT_NOTICE="再按一次退出播放"
+// PixelCopy is asynchronous and a 4K surface can take longer than two frames.
+// Keep the old live surface visible until the copy really finishes.
+private const val RETAINED_FRAME_WAIT_MS=400L
 internal fun playbackErrorTitle(message:String)=message.lineSequence().firstOrNull{it.isNotBlank()}?.trim().orEmpty()
 private val ASPECT_NAMES=mapOf(
  ASPECT_ORIGINAL to "原始",
@@ -75,7 +78,7 @@ private fun aspectSummary(mode:Int)=aspectName(mode)
    if(fresh||retained.bitmap==null){
     val captureVersion=retained.captureVersion
     retained.capture(replace=fresh){!engine.rendered&&keepFrame}
-    withTimeoutOrNull(80){snapshotFlow{retained.captureVersion>captureVersion}.first{it}}
+    withTimeoutOrNull(RETAINED_FRAME_WAIT_MS){snapshotFlow{retained.captureVersion>captureVersion}.first{it}}
     if(retained.captureVersion>captureVersion)frameOpacity.snapTo(1f)
     else if(fresh)retained.clear() // Never revive an older channel's fading snapshot.
    }
