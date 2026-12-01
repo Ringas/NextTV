@@ -203,19 +203,78 @@ Rust 引擎把**单路起播**做快之后，邻台预热仍可能有收益（�
 
 ## 架构与实现
 
-**主路径（默认）：** Kotlin + Jetpack Compose for TV + Media3/ExoPlayer，播放会话、预加载、自愈、EPG/回看等均在 `com.nexttv.core.tv` 等包中。
+### 技术栈（本分支）
 
-**本分支实验路径：**
+| 层级 | 技术 | 说明 |
+|------|------|------|
+| 语言 / UI | Kotlin · Jetpack Compose for TV | 遥控器焦点、首页、设置、播放页壳层 |
+| 默认播放 | AndroidX Media3 ExoPlayer **1.9.x**（含 HLS） | 现网主路径：起播、预加载、多线路、自愈、回看 |
+| 实验播放 | **Rust** `nexttv_engine`（cdylib）+ JNI | 本分支新增；骨架阶段，默认不启用 |
+| 解码上屏 | 系统 **MediaCodec** + Surface | 两路径最终都依赖硬解能力；Rust 路径设计为硬解优先、失败明确报错 |
+| 异步 | Kotlin Coroutines · StateFlow | UI/会话状态；Rust 侧 Phase 1 用事件队列 + Kotlin poll |
+| 工程 | Android Gradle Plugin · 双 ABI（arm64-v8a / armeabi-v7a so） | Rust 产出 `libnexttv_engine.so` 至 `app/src/main/jniLibs/` |
+| 许可 | GPL-3.0-only | 与仓库一致 |
+
+主业务代码仍在 `com.nexttv` / `com.nexttv.core.*`（数据、订阅、EPG、TV 交互）。  
+实验引擎封装在 `com.nexttv.engine`（`NativeEngine` / `PlayerEngine`），与 `com.nexttv.core.tv`（如 `PlaybackSession`、`PlaybackPreloader`、`PlayerScreen`）并存。
+
+### 双路径结构
 
 ```
-Compose / ViewModel
-    → com.nexttv.engine.PlayerEngine
-    → JNI
-    → Rust nexttv_engine (demux / 起播策略)
-    → MediaCodec (硬解) → Surface
+                    ┌─────────────────────────────────────┐
+                    │     Compose UI / 设置 / 频道列表      │
+                    └─────────────────┬───────────────────┘
+                                      │
+                    ┌─────────────────▼───────────────────┐
+                    │   播放入口（未来：useRustEngine 开关）  │
+                    └───────────┬─────────────┬───────────┘
+                                │             │
+              默认 ▼                           ▼ 实验（本分支骨架）
+┌─────────────────────────────┐   ┌─────────────────────────────┐
+│ Media3 / ExoPlayer          │   │ PlayerEngine → JNI          │
+│ PlaybackSession / Preloader │   │ Rust: protocol → demux      │
+│ 多线路 · 自愈 · 回看 · EPG  │   │ → MediaCodec → Surface      │
+└──────────────┬──────────────┘   └──────────────┬──────────────┘
+               │                                 │
+               └──────────── 硬解 / Surface ──────┘
 ```
 
-现有预加载、换台保留画面、多线路自愈等能力仍由主路径负责；Rust 引擎先聚焦「单路起播与硬解效率」。
+- **Media3 路径：** 承担完整产品能力（预加载、换台保留画面、线路/音轨降级、回看等）。  
+- **Rust 路径：** 先聚焦「单路拉流 → 解封装 → 关键帧起播 → 硬解出画」与起播耗时统计；不在 Phase 1 重写整套自愈与 EPG。
+
+### 实现原理（要点）
+
+**1. 默认路径（Media3）**
+
+- 使用官方 Media3 管线处理 HLS/进度与缓冲策略。  
+- 换台通过邻台预加载、保留上一画面等降低黑屏感（见设置项）。  
+- 失败时按既有策略在线路 / 解码 / 音频等维度降级与重试。
+
+**2. 实验路径（Rust，本分支）**
+
+- **短链路：** 网络字节流 → 自研/轻量 demux → 尽早找到可解码关键帧 → 配置 MediaCodec → 送入 Surface，减少中间层与通用播放器开销。  
+- **硬解优先：** 视频默认只走硬件解码；无硬解时返回明确错误码，Phase 1 **禁止**自动软解视频。  
+- **会话世代（generation）：** 快速换台时作废旧会话回调，避免画面/事件串台。  
+- **事件模型：** Rust 维护事件队列，Kotlin 轮询 `poll_events`（第一帧、状态、错误等），降低 JNI 反向回调复杂度。  
+- **统计：** `StartupTimings`（connect / keyframe / decoder / first_frame）与是否硬解，便于和 Media3 对比。
+
+**3. 与换台预热的关系**
+
+- 预热优化的是「换台前多准备一路」；Rust 优化的是「当前这一路有多快」。  
+- 两者可并存；Rust 为主时预热默认应减弱（关闭或仅下一台），功能保留。详见上文「换台预热策略」与规格第 10 节。
+
+**4. 职责边界（避免重复造轮子）**
+
+| 职责 | Media3 路径 | Rust 路径（目标） |
+|------|-------------|-------------------|
+| UI / 订阅 / EPG / 回看 UI | ✅ | 复用同一套 UI |
+| 多线路自愈、复杂降级 | ✅ | Phase 1 不做 |
+| 邻台预加载策略 | ✅（现网） | 可选轻预热，默认关 |
+| 单路起播延迟、硬解路径可控 | 通用管线 | ✅ 重点 |
+| 解封装与关键帧策略 | ExoPlayer 内部 | ✅ demux 模块显式控制 |
+
+更细的模块划分、C ABI、错误码与 Phase 1 验收：  
+[docs/rust-engine/AI_DEVELOPMENT_SPEC.md](docs/rust-engine/AI_DEVELOPMENT_SPEC.md)
 
 ---
 
