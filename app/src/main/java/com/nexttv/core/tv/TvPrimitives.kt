@@ -275,7 +275,7 @@ internal val LocalStableDialogHost=staticCompositionLocalOf{false}
 
 }
 
-@Composable fun TvDialog(title:String,onDismiss:()->Unit,onKeyboardDismiss:(()->Unit)?=null,width:Dp=520.dp,onKeyboardNavigate:((Int)->Boolean)?=null,keyboardSession:Int=0,denseLayout:Boolean=keyboardSession>0,titleScale:Float=1f,titleTrailing:(@Composable RowScope.()->Unit)?=null,content:@Composable ColumnScope.()->Unit){
+@Composable fun TvDialog(title:String,onDismiss:()->Unit,onKeyboardDismiss:(()->Unit)?=null,width:Dp=520.dp,onKeyboardNavigate:((Int)->Boolean)?=null,keyboardSession:Int=0,denseLayout:Boolean=keyboardSession>0,titleScale:Float=1f,titleTrailing:(@Composable RowScope.()->Unit)?=null,bottomPadding:Dp?=null,content:@Composable ColumnScope.()->Unit){
  val embedded=LocalStableDialogHost.current
  val inWindow=LocalInWindowModal.current||LocalModalController.current!=null
  val session=remember{DialogWindowSession()}
@@ -340,7 +340,7 @@ internal val LocalStableDialogHost=staticCompositionLocalOf{false}
    onDispose{if(window!=null&&window.callback===callback&&original!=null)window.callback=original}
   }
   androidx.activity.compose.BackHandler{if(imeHiding){if(imeSettled)latestDismiss()else dismissAfterIme=true}else if(imeVisible){hideInput()}else latestDismiss()}
-  Column(Modifier.semantics{isTraversalGroup=true;paneTitle=title}.onPreInterceptKeyBeforeSoftKeyboard{handleKey(it.nativeKeyEvent)}.onPreviewKeyEvent{handleKey(it.nativeKeyEvent)}.width(minOf(width,(androidx.compose.ui.platform.LocalConfiguration.current.screenWidthDp.dp-48.dp).coerceAtLeast(240.dp))).heightIn(max=(androidx.compose.ui.platform.LocalConfiguration.current.screenHeightDp.dp-(if(dense)8.dp else 48.dp)).coerceIn(120.dp,480.dp)).then(if(embedded)Modifier else Modifier.dialogSurface(RoundedCornerShape(InteractionStyle.panelRadius))).padding(if(dense)12.dp else 22.dp),verticalArrangement=Arrangement.spacedBy(if(dense)6.dp else 10.dp)){
+  Column(Modifier.semantics{isTraversalGroup=true;paneTitle=title}.onPreInterceptKeyBeforeSoftKeyboard{handleKey(it.nativeKeyEvent)}.onPreviewKeyEvent{handleKey(it.nativeKeyEvent)}.width(minOf(width,(androidx.compose.ui.platform.LocalConfiguration.current.screenWidthDp.dp-48.dp).coerceAtLeast(240.dp))).heightIn(max=(androidx.compose.ui.platform.LocalConfiguration.current.screenHeightDp.dp-(if(dense)8.dp else 48.dp)).coerceIn(120.dp,480.dp)).then(if(embedded)Modifier else Modifier.dialogSurface(RoundedCornerShape(InteractionStyle.panelRadius))).padding(start=if(dense)12.dp else 22.dp,top=if(dense)12.dp else 22.dp,end=if(dense)12.dp else 22.dp,bottom=bottomPadding?:if(dense)12.dp else 22.dp),verticalArrangement=Arrangement.spacedBy(if(dense)6.dp else 10.dp)){
    if(title.isNotBlank())Row(Modifier.fillMaxWidth(),verticalAlignment=Alignment.Top){
     AppText(title,Modifier.weight(1f).semantics{heading()},color=NextTvStyle.Text,fontSize=InteractionStyle.heading*titleScale,fontWeight=FontWeight.Bold,maxLines=2,overflow=androidx.compose.ui.text.style.TextOverflow.Ellipsis)
     titleTrailing?.invoke(this)

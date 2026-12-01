@@ -133,6 +133,7 @@ internal fun PlaybackDetailsDialog(engine: PlaybackSession, onDismiss: () -> Uni
         width = dialogWidth,
         onKeyboardNavigate = ::navigate,
         titleScale = scale,
+        bottomPadding = 3.dp,
     ) {
         val inWindow = LocalInWindowModal.current
         val context = LocalContext.current
@@ -209,7 +210,8 @@ internal fun PlaybackDetailsDialog(engine: PlaybackSession, onDismiss: () -> Uni
             Spacer(Modifier.height(3.dp))
             DiagnosticsBar(open = diagnosticsOpen, summary = snapshot.diagnosticSummary, scale = scale)
             AppText(
-                if (diagnosticsOpen) "按 OK 收起 · 长按 OK 复制诊断" else "按 OK 展开诊断 · 按返回关闭",
+                if (diagnosticsOpen) "按 OK 收起诊断 · 长按 OK 复制诊断 · 上下移动查看详情 · 按返回关闭"
+                else "按 OK 展开诊断 · 上下移动查看详情 · 按返回关闭",
                 Modifier.fillMaxWidth().padding(vertical = 3.dp),
                 color = NextTvStyle.Muted,
                 fontSize = 8.5.sp * scale,
@@ -450,7 +452,7 @@ private fun DiagnosticsBar(
         )
         Spacer(Modifier.width(6.dp))
         AppText(
-            if (open) "OK 收起" else "OK 展开",
+            if (open) "收起" else "展开",
             color = NextTvStyle.AccentText,
             fontSize = 9.5.sp * scale,
             fontWeight = FontWeight.Medium,

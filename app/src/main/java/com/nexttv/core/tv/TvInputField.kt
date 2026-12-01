@@ -1,6 +1,9 @@
 // SPDX-License-Identifier: GPL-3.0-only
 package com.nexttv.core.tv
 
+import androidx.compose.animation.core.animateDpAsState
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.interaction.MutableInteractionSource
@@ -16,10 +19,13 @@ import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 
 /**
- * A labelled, bordered single-line field on top of BasicTextField.
+ * A single-line outlined field with a floating label.
  *
+ * The label rests inside the box while idle and rises onto the outline once the
+ * field enters editing, matching the pre-Alpha.88 OutlinedTextField behaviour.
  * The modifier chain belongs to the text field itself, so existing focus
  * requesters, key routing and pointer handlers keep working unchanged.
  */
@@ -35,11 +41,18 @@ internal fun TvInputField(
 ) {
     val interaction = remember { MutableInteractionSource() }
     val focused by interaction.collectIsFocusedAsState()
+    val floated = value.isNotEmpty() || (focused && !readOnly)
+    val labelTop by animateDpAsState(if (floated) 0.dp else 22.dp, tween(140), label = "labelTop")
+    val labelSize by animateFloatAsState(
+        if (floated) InteractionStyle.caption.value else InteractionStyle.body.value,
+        tween(140),
+        label = "labelSize",
+    )
     val shape = RoundedCornerShape(InteractionStyle.radius)
     BasicTextField(
         value = value,
         onValueChange = onValueChange,
-        modifier = modifier.heightIn(min = 78.dp),
+        modifier = modifier.heightIn(min = 56.dp),
         textStyle = TextStyle(
             color = NextTvStyle.Text,
             fontSize = InteractionStyle.body,
@@ -51,28 +64,28 @@ internal fun TvInputField(
         keyboardOptions = keyboardOptions,
         interactionSource = interaction,
         decorationBox = { innerTextField ->
-            Box(Modifier.fillMaxWidth().heightIn(min = 78.dp)) {
+            Box(Modifier.fillMaxWidth().height(56.dp)) {
                 Box(
                     Modifier
                         .matchParentSize()
                         .padding(top = 8.dp)
-                        .border(1.dp, if (focused) NextTvStyle.Muted else NextTvStyle.Stroke, shape)
-                        .background(NextTvStyle.Surface.copy(alpha = if (focused) .16f else .08f), shape),
+                        .border(1.dp, if (focused) NextTvStyle.Muted else NextTvStyle.Stroke, shape),
                 )
                 AppText(
                     label,
                     Modifier
-                        .padding(start = 18.dp, top = 10.dp)
+                        .padding(start = 12.dp)
+                        .offset(y = labelTop)
                         .background(NextTvStyle.Surface)
                         .padding(horizontal = 4.dp),
-                    fontSize = InteractionStyle.caption,
+                    fontSize = labelSize.sp,
                     color = if (focused) NextTvStyle.Text else NextTvStyle.Muted,
                     maxLines = 1,
                 )
                 Box(
                     Modifier
-                        .fillMaxWidth()
-                        .padding(start = 16.dp, end = 16.dp, top = 34.dp, bottom = 10.dp),
+                        .fillMaxSize()
+                        .padding(start = 16.dp, end = 16.dp, top = 8.dp),
                     contentAlignment = Alignment.CenterStart,
                 ) {
                     innerTextField()
