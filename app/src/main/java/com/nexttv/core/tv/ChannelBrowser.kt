@@ -78,19 +78,10 @@ import kotlinx.coroutines.flow.first
 }
 
 /** One rail, channel stack on top and the programme stack underneath. */
-@Composable internal fun ProgrammeSideSheet(width:Dp,candidate:Channel,channels:List<Channel>,showLogos:Boolean,list:LazyListState,requests:MutableMap<String,FocusRequester>,programs:List<Program>,epgList:LazyListState,epgRequests:MutableMap<Long,FocusRequester>,days:List<Int>,dateList:LazyListState,dateRequests:Map<Int,FocusRequester>,epgDay:Int,now:Long,region:BrowserRegion,onChannelFocus:(Channel)->Unit,onChannelClick:(Channel)->Unit,onProgramFocus:(Program)->Unit,onProgramClick:(Channel,Program)->Unit,onDate:(Int)->Unit,onDateFocus:(Int)->Unit,reduced:Boolean=false,enabled:Boolean=true){
+@Composable internal fun ProgrammeSideSheet(width:Dp,candidate:Channel,channels:List<Channel>,showLogos:Boolean,list:LazyListState,requests:MutableMap<String,FocusRequester>,programs:List<Program>,epgList:LazyListState,epgRequests:MutableMap<Long,FocusRequester>,days:List<Int>,dateList:LazyListState,dateRequests:Map<Int,FocusRequester>,epgDay:Int,now:Long,region:BrowserRegion,onChannelFocus:(Channel)->Unit,onChannelClick:(Channel)->Unit,onProgramFocus:(Program)->Unit,onProgramClick:(Channel,Program)->Unit,onDate:(Int)->Unit,onDateFocus:(Int)->Unit,enabled:Boolean=true){
  val scale=androidx.compose.ui.platform.LocalDensity.current.fontScale
  val density=androidx.compose.ui.platform.LocalDensity.current
  val logoWidth=(width.value*.14f).coerceIn(24f,44f).coerceAtMost(width.value*.4f).dp
- // Entering the EPG shrinks the channel viewport; keep the active channel fully visible above the programme stack.
- LaunchedEffect(candidate.id,channels.size){
-  val index=channels.indexOfFirst{it.id==candidate.id}
-  if(index>=0){
-   snapshotFlow{list.layoutInfo.totalItemsCount>0}.first{it}
-   withFrameNanos{}
-   list.revealFocusRow(index,animated=!reduced)
-  }
- }
  Box(Modifier.width(width).fillMaxHeight().playerSidebarSurface{with(density){width.toPx()}}){
   Column(Modifier.fillMaxSize().padding(horizontal=12.dp,vertical=12.dp)){
    Row(Modifier.fillMaxWidth().padding(start=10.dp),verticalAlignment=Alignment.Top){
@@ -208,7 +199,7 @@ private suspend fun LazyListState.revealFocusRow(index: Int, animated: Boolean =
  LaunchedEffect(days){if(epgDay !in days)epgDay=0}
  val epgPrograms=remember(candidate,epgDay,app.epg.revision,now){app.epg.programsForDay(candidate,epgDay)}
  val initialProgram=epgPrograms.indexOfFirst{it.stop>now}.coerceAtLeast(0)
- val epgList=remember(candidate.id,epgDay,epgPrograms.isEmpty()){LazyListState(initialProgram)}
+ val epgList=remember(candidate.id,epgDay){LazyListState(initialProgram)}
  var epgFocusStart by remember(candidate.id,epgDay){mutableStateOf<Long?>(null)}
  val latestEpgList by rememberUpdatedState(epgList)
  val latestEpgFocusStart by rememberUpdatedState(epgFocusStart)
@@ -244,14 +235,23 @@ private suspend fun LazyListState.revealFocusRow(index: Int, animated: Boolean =
   // back under the viewport before the programme column starts moving, otherwise
   // the last channels appear to jump once their sheet is mounted.
   val channelAt=latestChannels.indexOfFirst{it.id==candidateId}
-  if(channelAt>=0){snapshotFlow{epgChannelList.layoutInfo.totalItemsCount>0}.first{it};epgChannelList.revealFocusRow(channelAt,animated=!reducedMotion)}
+  if(channelAt>=0){
+   snapshotFlow{epgChannelList.layoutInfo.visibleItemsInfo.isNotEmpty()}.first{it}
+   epgChannelList.revealFocusRow(channelAt,animated=!reducedMotion)
+  }
   val programs=app.epg.programsForDay(candidate,epgDay)
+  if(programs.isNotEmpty())snapshotFlow{latestEpgList.layoutInfo.visibleItemsInfo.isNotEmpty()}.first{it}
   val layout=latestEpgList.layoutInfo
   val visible=layout.visibleItemsInfo.filter{it.offset>=layout.viewportStartOffset+layout.beforeContentPadding&&it.offset+it.size<=layout.viewportEndOffset-layout.afterContentPadding}
   val saved=programs.indexOfFirst{it.start==latestEpgFocusStart}
   val live=programs.indexOfFirst{System.currentTimeMillis() in it.start until it.stop}
   val index=if(preferLive)live.takeIf{it>=0}?:programs.indexOfFirst{it.stop>System.currentTimeMillis()}.coerceAtLeast(0)else if(visible.any{it.index==saved})saved else visible.firstOrNull()?.index?:latestEpgList.firstVisibleItemIndex
-  if(preferLive&&programs.isNotEmpty()&&visible.none{it.index==index}){latestEpgList.revealFocusRow(index,animated=!reducedMotion);withFrameNanos{}}
+  val firstPlacement=latestEpgFocusStart==null
+  if(preferLive&&programs.isNotEmpty()&&visible.none{it.index==index}){
+   latestEpgList.revealFocusRow(index,animated=!reducedMotion&&!firstPlacement)
+   snapshotFlow{latestEpgList.layoutInfo.visibleItemsInfo.any{it.index==index}}.first{it}
+   withFrameNanos{}
+  }
   val target=programs.getOrNull(index.coerceIn(0,programs.lastIndex.coerceAtLeast(0)))
   if(target!=null){epgFocusStart=target.start;snapshotFlow{epgRequests[target.start]!=null}.first{it};withFrameNanos{};if(navigation.region.wire=="epg"){(epgRequests[target.start]?:epgRequests.values.firstOrNull())?.let{runCatching{it.requestFocus()}}}}else if(navigation.region.wire=="epg"){navigation=BrowserNavigation.Dates;withFrameNanos{};dateRequests[epgDay]?.requestFocus()}
  }}
@@ -319,7 +319,7 @@ private suspend fun LazyListState.revealFocusRow(index: Int, animated: Boolean =
  // Finish the first programme placement when the data lands so the last channels
  // get the same entry motion instead of remaining parked on an empty rail.
  LaunchedEffect(candidate.id,epgDay,epgPrograms.isNotEmpty(),navigation.pane){
-  if(navigation.pane==BrowserPane.PROGRAMMES&&epgFocusStart==null&&epgPrograms.isNotEmpty())focusEpg(preferLive=true)
+  if(navigation.pane==BrowserPane.PROGRAMMES&&epgFocusStart==null&&epgPrograms.isNotEmpty()&&focusJob?.isActive!=true)focusEpg(preferLive=true)
  }
  SideEffect {
   controller.move = { horizontal(it) }
@@ -400,7 +400,7 @@ private suspend fun LazyListState.revealFocusRow(index: Int, animated: Boolean =
     onProgramClick=onProgram,
     onDate={day->if(navigation.pane==BrowserPane.PROGRAMMES){epgDay=day;dateFocus=day;navigation=BrowserNavigation.Programmes;focusEpg(preferLive=true)}},
     onDateFocus={day->if(navigation.pane==BrowserPane.PROGRAMMES){navigation=BrowserNavigation.Dates;dateFocus=day}},
-    reduced=reduced,enabled=epgVisible
+    enabled=epgVisible
    )
   }
  }
