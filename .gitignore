@@ -22,3 +22,7 @@ signing.properties
 /design/
 /logs/
 /research/
+
+# Rust engine build
+rust_engine/target/
+app/src/main/jniLibs/**/*.so
