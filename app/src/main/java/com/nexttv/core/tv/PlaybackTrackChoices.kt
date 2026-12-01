@@ -13,7 +13,7 @@ internal fun videoDecoderChoices(context:Context,format:Format?,memoryClass:Int)
   val clear=format!=null&&format.drmInitData==null&&format.cryptoType==C.CRYPTO_TYPE_NONE
   val mime=format?.sampleMimeType
   val codecs=if(clear&&mime!=null)runCatching{androidx.media3.exoplayer.mediacodec.MediaCodecUtil.getDecoderInfos(mime,false,false).filter{it.isFormatSupported(context,format)}}.getOrDefault(emptyList())else emptyList()
-  val hardware=codecs.any{it.hardwareAccelerated&&!softwareCodec(it)}
+  val hardware=codecs.any{!softwareCodec(it)}
   val software=clear&&format!=null&&softwareVideoBudget(mime,format.width,format.height,format.frameRate,memoryClass,Runtime.getRuntime().availableProcessors(),false)&&codecs.any{softwareCodec(it)}
   return listOf(
    DecoderChoice("hardware","硬件解码",if(hardware)"使用硬件，降低处理器占用"else if(format==null)"加载视频后可选"else "当前视频暂不可用",hardware),

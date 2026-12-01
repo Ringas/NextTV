@@ -9,9 +9,9 @@ package com.nexttv.core.tv
 internal object ProbeGatePolicy {
     enum class Mode { IDLE, PLAYING, RECOVERING }
 
-    fun mode(playbackActive: Boolean, starting: Boolean, quietRecovery: Boolean): Mode = when {
+    fun mode(playbackActive: Boolean, starting: Boolean, quietRecovery: Boolean, uhd: Boolean = false): Mode = when {
         !playbackActive -> Mode.IDLE
-        starting || quietRecovery -> Mode.RECOVERING
+        starting || quietRecovery || uhd -> Mode.RECOVERING
         else -> Mode.PLAYING
     }
 

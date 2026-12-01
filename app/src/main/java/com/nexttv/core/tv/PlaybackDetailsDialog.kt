@@ -568,7 +568,7 @@ private fun PlaybackSession.detailSnapshot(displayLabel: String): DetailSnapshot
         "上次失败" to (failure?.let { "${it.code} · ${failureTime(it.at)}" } ?: "无记录"),
     )
     val environmentRows = listOf(
-        "渲染" to if (aspect == ASPECT_FILL) "TextureView" else "SurfaceView",
+        "渲染" to if (aspect == ASPECT_FILL && !uhd) "TextureView" else "SurfaceView",
         "设备" to (Build.SUPPORTED_ABIS.firstOrNull() ?: "—"),
         "播放器" to "ExoPlayer ${MediaLibraryInfo.VERSION}",
         "显示" to displayLabel,

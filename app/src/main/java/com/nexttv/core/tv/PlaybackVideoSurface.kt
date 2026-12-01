@@ -56,9 +56,11 @@ internal fun playbackFrameAspect(aspect:Int, sourceAspect:Float):Float = when(as
  else -> 0f
 }
 
-internal fun playerResizeMode(aspect: Int): Int = when (aspect.coerceIn(0,ASPECT_MAX)) {
+internal fun playerResizeMode(aspect: Int, forceSurface: Boolean = false): Int = when (aspect.coerceIn(0,ASPECT_MAX)) {
  ASPECT_ORIGINAL -> AspectRatioVideoLayout.RESIZE_FIT
- ASPECT_FILL -> AspectRatioVideoLayout.RESIZE_FILL
+ // A codec SurfaceView cannot stretch. For UHD use crop instead of TextureView,
+ // otherwise every 4K frame pays a GPU copy just to fill the frame.
+ ASPECT_FILL -> if (forceSurface) AspectRatioVideoLayout.RESIZE_ZOOM else AspectRatioVideoLayout.RESIZE_FILL
  else -> AspectRatioVideoLayout.RESIZE_ZOOM
 }
 
@@ -118,6 +120,7 @@ internal fun playbackContentScale(aspect: Int): ContentScale = when (aspect.coer
  aspect: Int,
  sourceAspect: Float,
  retained: RetainedVideoFrame,
+ forceSurface: Boolean = false,
 ) {
  val context = LocalContext.current
  val root = LocalView.current
@@ -135,7 +138,8 @@ internal fun playbackContentScale(aspect: Int): ContentScale = when (aspect.coer
    modifier = Modifier.fillMaxSize().clipToBounds(),
    update = { view ->
     view.attachPlayer(player)
-    view.resizeMode = playerResizeMode(aspect)
+    view.forceSurface = forceSurface
+    view.resizeMode = playerResizeMode(aspect, forceSurface)
     view.videoAspect = sourceAspect
    },
   )

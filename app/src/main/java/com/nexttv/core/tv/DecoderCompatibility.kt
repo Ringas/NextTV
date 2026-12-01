@@ -27,16 +27,28 @@ internal fun softwareVideoBudget(mime:String?,width:Int,height:Int,fps:Float,hea
  }
 }
 internal object DecoderCompatibility {
- fun renderers(context:Context,preferences:DecoderPreferences=DecoderPreferences(),preferredName:(String)->String?={null}):DefaultRenderersFactory =
+ fun renderers(context:Context,preferences:DecoderPreferences=DecoderPreferences(),videoPrewarm:Boolean=false,preferredName:(String)->String?={null}):DefaultRenderersFactory =
   NextTvRenderersFactory(context,preferences.preferMp2Software,preferences.forcePcm).setEnableDecoderFallback(true)
+   .also{factory->if(videoPrewarm)factory.experimentalSetEnableMediaCodecVideoRendererPrewarming(true)}
    .setMediaCodecSelector{mime,secure,tunnel->
     val codecs=MediaCodecUtil.getDecoderInfos(mime,secure,tunnel)
     val preferred=preferredName(mime)
-    if(mime.startsWith("video/")&&preferences.videoHardwareOnly)codecs.filter{it.hardwareAccelerated&&!softwareCodec(it)}
+    if(mime.startsWith("video/")&&preferences.videoHardwareOnly)codecs.filter{!softwareCodec(it)}
     else if(mime.startsWith("video/")&&preferences.videoSoftwareMime!=null){if(!secure&&!tunnel&&mime==preferences.videoSoftwareMime)codecs.filter{softwareCodec(it)}else emptyList()}
 
     else if(!secure&&!tunnel&&mime==preferences.audioSoftwareMime)codecs.filter{softwareCodec(it)}
-    else codecs.sortedBy{(if(it.name in preferences.discouragedVideoNames)10 else 0)+when{softwareCodec(it)->4;it.hardwareAccelerated->0;else->2}+(if(it.name==preferred)0 else 1)}
+    // Keep the OEM codec order. The old sort promoted codecs by an unreliable
+    // hardware flag and demoted a vendor decoder after one failure; on TV boxes
+    // that is how a working 4K decoder gets replaced by a software/less capable
+    // one. Prefer the last known-good codec, then put discouraged codecs last,
+    // but never let the score-based ordering reinvent the vendor list.
+    else codecs.sortedWith(
+     compareBy<androidx.media3.exoplayer.mediacodec.MediaCodecInfo>(
+      { if(it.name==preferred)0 else 1 },
+      { if(it.name in preferences.discouragedVideoNames)1 else 0 },
+      { if(softwareCodec(it))1 else 0 },
+     ),
+    )
    }
  fun softwareSupports(context:Context,format:Format):Boolean {
   if(format.drmInitData!=null||format.cryptoType!=androidx.media3.common.C.CRYPTO_TYPE_NONE)return false

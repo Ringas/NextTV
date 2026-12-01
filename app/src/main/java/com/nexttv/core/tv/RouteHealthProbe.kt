@@ -85,6 +85,7 @@ internal object RouteHealthProbe {
                 playbackActive = session != null,
                 starting = session?.starting == true,
                 quietRecovery = session?.quietRecovery == true,
+                uhd = session?.uhdSettling == true,
             )
             if (gate == ProbeGatePolicy.Mode.RECOVERING) {
                 delay(2_000)
