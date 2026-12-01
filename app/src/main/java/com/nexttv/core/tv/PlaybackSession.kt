@@ -71,7 +71,14 @@ class PlaybackSession(private val context:Context,initial:Channel,private val sc
  private var rateSampleAt=android.os.SystemClock.elapsedRealtime()
  var bytesPerSecond by mutableLongStateOf(0);private set
  private var byteCount=0L;private var rateJob:Job?=null
- private val transfer=object:androidx.media3.datasource.TransferListener{override fun onTransferInitializing(s:androidx.media3.datasource.DataSource,d:androidx.media3.datasource.DataSpec,n:Boolean){};override fun onTransferStart(s:androidx.media3.datasource.DataSource,d:androidx.media3.datasource.DataSpec,n:Boolean){};override fun onBytesTransferred(s:androidx.media3.datasource.DataSource,d:androidx.media3.datasource.DataSpec,n:Boolean,b:Int){if(n)synchronized(this@PlaybackSession){byteCount+=b}};override fun onTransferEnd(s:androidx.media3.datasource.DataSource,d:androidx.media3.datasource.DataSpec,n:Boolean){}}
+ private val transfer=object:androidx.media3.datasource.TransferListener{
+  override fun onTransferInitializing(s:androidx.media3.datasource.DataSource,d:androidx.media3.datasource.DataSpec,n:Boolean){}
+  override fun onTransferStart(s:androidx.media3.datasource.DataSource,d:androidx.media3.datasource.DataSpec,n:Boolean){}
+  override fun onBytesTransferred(s:androidx.media3.datasource.DataSource,d:androidx.media3.datasource.DataSpec,n:Boolean,b:Int){
+   if(n){synchronized(this@PlaybackSession){byteCount+=b};if(firstByteAt==0L)firstByteAt=android.os.SystemClock.elapsedRealtime()}
+  }
+  override fun onTransferEnd(s:androidx.media3.datasource.DataSource,d:androidx.media3.datasource.DataSpec,n:Boolean){}
+ }
  private val resources=context.getSystemService(Context.ACTIVITY_SERVICE) as android.app.ActivityManager
  private val sourceFactory=PlaybackSourceFactory(app,transfer){id,index,replayStart->
   current.id==id&&routeIndex==index&&replay?.start==replayStart
@@ -84,6 +91,25 @@ class PlaybackSession(private val context:Context,initial:Channel,private val sc
  private val softwareAttempts=mutableSetOf<String>()
  private var tuneStarted=0L
  private var firstFrameMs=0L
+ private var firstByteAt=0L
+ private var readyAt=0L
+ private var firstFrameAt=0L
+ private var lastRebufferAt=0L
+ private var peakVideoBitrate=0
+ private var lastLoadMs=0L
+ private var statsListener:androidx.media3.exoplayer.analytics.PlaybackStatsListener?=null
+ internal val firstFrameMillis get()=firstFrameMs
+ internal val startupPrepareMillis get()=if(tuneStarted==0L||firstByteAt<=0L)0L else (firstByteAt-tuneStarted).coerceAtLeast(0L)
+ internal val startupPacketMillis get()=if(firstByteAt<=0L||readyAt<=0L)0L else (readyAt-firstByteAt).coerceAtLeast(0L)
+ internal val startupFrameMillis get()=if(readyAt<=0L||firstFrameAt<=0L)0L else (firstFrameAt-readyAt).coerceAtLeast(0L)
+ internal val peakVideoBitrateBps get()=peakVideoBitrate
+ internal val lastLoadMillis get()=lastLoadMs
+ internal val lastRebufferAtMillis get()=lastRebufferAt
+ internal val softwareAttemptCount get()=softwareAttempts.size
+ internal val softwareVideoDecoder get()=softwareDecoder
+ internal val audioRetryCount get()=audioRecoveryAttempts.size
+ internal val warmHitCount get()=warmHits
+ internal val playbackStats get()=statsListener?.playbackStats
  private var decoderName=""
  private var softwareDecoder=false
  private val recentFailures=java.util.ArrayDeque<String>()
@@ -222,8 +248,9 @@ class PlaybackSession(private val context:Context,initial:Channel,private val sc
  private fun listen(target:ExoPlayer,serial:Int)=object:Player.Listener {
   private fun valid()=target===player&&!closed&&serial==tuneSerial
   override fun onPlaybackStateChanged(state:Int){if(!valid())return;ready=state==Player.STATE_READY
+   if(ready&&readyAt==0L)readyAt=android.os.SystemClock.elapsedRealtime()
    if(ready){if(rendered){timeoutJob?.cancel();recoveryBudget.pause()};loadingJob?.cancel();loading=false;if(!recovering&&target.playWhenReady)error=""}
-   if(state==Player.STATE_BUFFERING){stableJob?.cancel();if(warmJob?.isActive==true){warmJob?.cancel();clearWarm()};if(foreground&&target.playWhenReady)watch(serial)}
+   if(state==Player.STATE_BUFFERING){if(rendered&&target.playWhenReady)lastRebufferAt=android.os.SystemClock.elapsedRealtime();stableJob?.cancel();if(warmJob?.isActive==true){warmJob?.cancel();clearWarm()};if(foreground&&target.playWhenReady)watch(serial)}
    if(ready&&rendered){stableJob?.cancel();stableJob=scope.launch{delay(30000);if(valid()&&target.isPlaying){exhausted.clear();recoveryBudget.reset();videoFailedRoutes.clear();resetAutoHopWindow();recovery.reset(routeIndex);replayRecovery.reset(replayRoutes().indexOf(routeIndex))}};if(foreground&&replay==null&&warmJob?.isActive!=true)warmJob=scope.launch{delay(150);warm()}}
    if(state==Player.STATE_ENDED){
     // A normal end of a live feed is not a route failure. Recording it here
@@ -239,7 +266,7 @@ class PlaybackSession(private val context:Context,initial:Channel,private val sc
     }
    }
   }
-  override fun onRenderedFirstFrame(){if(!valid())return;rendered=true;surfaceHasFrame=true;recordVideoAspect(target.videoSize.width,target.videoSize.height,target.videoSize.pixelWidthHeightRatio);quietRecovery=false;currentRoute?.let(RouteHealth::markPlaybackSuccess);RouteFailureJournal.clear(routeKey(current,routeIndex));recentFailures.clear();recoveryBudget.pause();lastVideoFormat=target.videoFormat;target.videoFormat?.let{decoderHistory.success(routeKey(current,routeIndex),it.sampleMimeType.orEmpty(),decoderName)};lastGoodRoutes[current.id]=routeKey(current,routeIndex);preloadPool.releaseBorrowed();firstFrameMs=android.os.SystemClock.elapsedRealtime()-tuneStarted;timeoutJob?.cancel();loadingJob?.cancel();loading=false;stableJob?.cancel();stableJob=scope.launch{delay(30000);if(valid()&&target.isPlaying){exhausted.clear();recoveryBudget.reset();videoFailedRoutes.clear();resetAutoHopWindow();recovery.reset(routeIndex);replayRecovery.reset(replayRoutes().indexOf(routeIndex))}};warmJob?.cancel();warmJob=scope.launch{delay(150);warm()}}
+  override fun onRenderedFirstFrame(){if(!valid())return;rendered=true;surfaceHasFrame=true;recordVideoAspect(target.videoSize.width,target.videoSize.height,target.videoSize.pixelWidthHeightRatio);quietRecovery=false;currentRoute?.let(RouteHealth::markPlaybackSuccess);RouteFailureJournal.clear(routeKey(current,routeIndex));recentFailures.clear();recoveryBudget.pause();lastVideoFormat=target.videoFormat;target.videoFormat?.let{decoderHistory.success(routeKey(current,routeIndex),it.sampleMimeType.orEmpty(),decoderName)};lastGoodRoutes[current.id]=routeKey(current,routeIndex);preloadPool.releaseBorrowed();val frameNow=android.os.SystemClock.elapsedRealtime();firstFrameAt=frameNow;firstFrameMs=frameNow-tuneStarted;timeoutJob?.cancel();loadingJob?.cancel();loading=false;stableJob?.cancel();stableJob=scope.launch{delay(30000);if(valid()&&target.isPlaying){exhausted.clear();recoveryBudget.reset();videoFailedRoutes.clear();resetAutoHopWindow();recovery.reset(routeIndex);replayRecovery.reset(replayRoutes().indexOf(routeIndex))}};warmJob?.cancel();warmJob=scope.launch{delay(150);warm()}}
   override fun onVideoSizeChanged(videoSize:VideoSize){if(valid())recordVideoAspect(videoSize.width,videoSize.height,videoSize.pixelWidthHeightRatio)}
   override fun onPlayWhenReadyChanged(playWhenReady:Boolean,reason:Int){if(!valid())return
    if(!playWhenReady){timeoutJob?.cancel();recoveryBudget.pause()}
@@ -393,7 +420,7 @@ class PlaybackSession(private val context:Context,initial:Channel,private val sc
   synchronized(this){byteCount=0;transferWindow.clear();rateSampleAt=android.os.SystemClock.elapsedRealtime()};bytesPerSecond=0
   current=channel;routeIndex=index;app.prefs.lastChannelId=channel.playbackRoutes.getOrNull(index)?.originalId?:channel.id;error="";ready=false;rendered=false;loading=false
   val serial=tuneSerial
-  tuneStarted=android.os.SystemClock.elapsedRealtime();firstFrameMs=0
+  tuneStarted=android.os.SystemClock.elapsedRealtime();firstFrameMs=0;firstByteAt=0;readyAt=0;firstFrameAt=0;lastRebufferAt=0;peakVideoBitrate=0;lastLoadMs=0;statsListener=null
   val old=activePlayer
   val cached=if(replay==null&&decoderPreferences.defaultSelection)preloadPool.take(channel.id,index)else null
   val target=makePlayer()
@@ -401,6 +428,7 @@ class PlaybackSession(private val context:Context,initial:Channel,private val sc
   if(cached!=null){warmHits++;if(cached.ready)warmReadyHits++}else warmMisses++
   clearWarm()
   old?.release();preloadPool.releaseBorrowed();decoderName="";softwareDecoder=false;audioDecoderName="";audioSoftwareDecoder=false
+  val playbackStats=androidx.media3.exoplayer.analytics.PlaybackStatsListener(false){_,_->};statsListener=playbackStats;target.addAnalyticsListener(playbackStats)
   target.addAnalyticsListener(object:androidx.media3.exoplayer.analytics.AnalyticsListener {
    override fun onAudioDecoderInitialized(eventTime:androidx.media3.exoplayer.analytics.AnalyticsListener.EventTime,name:String,initializedTimestampMs:Long,initializationDurationMs:Long){
     if(target!==player||serial!=tuneSerial)return
@@ -411,6 +439,14 @@ class PlaybackSession(private val context:Context,initial:Channel,private val sc
     if(target!==player||serial!=tuneSerial)return
     decoderName=name
     softwareDecoder=knownSoftwareDecoder(name,false)||target.videoFormat?.sampleMimeType?.let{mime->runCatching{androidx.media3.exoplayer.mediacodec.MediaCodecUtil.getDecoderInfos(mime,false,false).firstOrNull{it.name==name}?.softwareOnly}.getOrNull()}?:name.startsWith("c2.android.")||name.startsWith("OMX.google.")
+   }
+   override fun onLoadCompleted(eventTime:androidx.media3.exoplayer.analytics.AnalyticsListener.EventTime,loadEventInfo:androidx.media3.exoplayer.source.LoadEventInfo,mediaLoadData:androidx.media3.exoplayer.source.MediaLoadData){
+    if(target!==player||serial!=tuneSerial)return
+    lastLoadMs=loadEventInfo.loadDurationMs
+   }
+   override fun onDownstreamFormatChanged(eventTime:androidx.media3.exoplayer.analytics.AnalyticsListener.EventTime,mediaLoadData:androidx.media3.exoplayer.source.MediaLoadData){
+    if(target!==player||serial!=tuneSerial)return
+    if(mediaLoadData.trackType==androidx.media3.common.C.TRACK_TYPE_VIDEO)mediaLoadData.trackFormat?.bitrate?.let{rate->if(rate>0)peakVideoBitrate=maxOf(peakVideoBitrate,rate)}
    }
   })
   target.addListener(listen(target,serial));target.volume=1f;target.playWhenReady=foreground&&autoplay
