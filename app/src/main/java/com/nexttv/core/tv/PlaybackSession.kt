@@ -167,6 +167,14 @@ class PlaybackSession(private val context:Context,initial:Channel,private val sc
  private var decoderName=""
  private var softwareDecoder=false
  private val recentFailures=java.util.ArrayDeque<String>()
+ /**
+  * Why the current attempt died, kept apart from the persisted route journal.
+  * `player.videoFormat` is null after a decode error, so the panel would show
+  * "—" everywhere; remember the renderer format so the failed spec stays visible.
+  */
+ internal data class FailureInfo(val code:String,val message:String,val format:Format?)
+ private var failureInfo:FailureInfo?=null
+ internal val lastFailure get()=failureInfo
  private fun recordFailure(code:String,message:String){
   if(recentFailures.size>=16)recentFailures.removeFirst()
   recentFailures.addLast("${current.name}[${visibleRouteIndex+1}] "+code.take(160))
@@ -323,7 +331,7 @@ class PlaybackSession(private val context:Context,initial:Channel,private val sc
     }
    }
   }
-  override fun onRenderedFirstFrame(){if(!valid())return;rendered=true;surfaceHasFrame=true;recordVideoAspect(target.videoSize.width,target.videoSize.height,target.videoSize.pixelWidthHeightRatio);quietRecovery=false;currentRoute?.let(RouteHealth::markPlaybackSuccess);RouteFailureJournal.clear(routeKey(current,routeIndex));recentFailures.clear();recoveryBudget.pause();lastVideoFormat=target.videoFormat;target.videoFormat?.let{decoderHistory.success(routeKey(current,routeIndex),it.sampleMimeType.orEmpty(),decoderName)};lastGoodRoutes[current.id]=routeKey(current,routeIndex);preloadPool.releaseBorrowed();val frameNow=android.os.SystemClock.elapsedRealtime();firstFrameAt=frameNow;firstFrameMs=frameNow-tuneStarted;timeoutJob?.cancel();loadingJob?.cancel();loading=false;stableJob?.cancel();stableJob=scope.launch{delay(30000);if(valid()&&target.isPlaying){exhausted.clear();recoveryBudget.reset();videoFailedRoutes.clear();resetAutoHopWindow();recovery.reset(routeIndex);replayRecovery.reset(replayRoutes().indexOf(routeIndex))}};warmJob?.cancel()
+  override fun onRenderedFirstFrame(){if(!valid())return;rendered=true;failureInfo=null;surfaceHasFrame=true;recordVideoAspect(target.videoSize.width,target.videoSize.height,target.videoSize.pixelWidthHeightRatio);quietRecovery=false;currentRoute?.let(RouteHealth::markPlaybackSuccess);RouteFailureJournal.clear(routeKey(current,routeIndex));recentFailures.clear();recoveryBudget.pause();lastVideoFormat=target.videoFormat;target.videoFormat?.let{decoderHistory.success(routeKey(current,routeIndex),it.sampleMimeType.orEmpty(),decoderName)};lastGoodRoutes[current.id]=routeKey(current,routeIndex);preloadPool.releaseBorrowed();val frameNow=android.os.SystemClock.elapsedRealtime();firstFrameAt=frameNow;firstFrameMs=frameNow-tuneStarted;timeoutJob?.cancel();loadingJob?.cancel();loading=false;stableJob?.cancel();stableJob=scope.launch{delay(30000);if(valid()&&target.isPlaying){exhausted.clear();recoveryBudget.reset();videoFailedRoutes.clear();resetAutoHopWindow();recovery.reset(routeIndex);replayRecovery.reset(replayRoutes().indexOf(routeIndex))}};warmJob?.cancel()
    if(uhd){
     uhdSettled=false;uhdSettleJob?.cancel();clearWarm()
     uhdSettleJob=scope.launch{
@@ -355,6 +363,8 @@ class PlaybackSession(private val context:Context,initial:Channel,private val sc
    val http=generateSequence<Throwable>(e){it.cause}.take(8).filterIsInstance<androidx.media3.datasource.HttpDataSource.InvalidResponseCodeException>().firstOrNull()?.responseCode
    val message=playbackFailureMessage(e,e.errorCode)
    recordFailure(e.errorCodeName+(http?.let{" HTTP $it"}?:""),message)
+   val format=(e as? ExoPlaybackException)?.rendererFormat?:lastVideoFormat
+   failureInfo=FailureInfo(e.errorCodeName,message,format)
    val definitive=isDefinitiveRouteFailure(e)
    if(!tryDecoderRecovery(e))failed(message,serial,definitive)
   }}
@@ -495,7 +505,7 @@ class PlaybackSession(private val context:Context,initial:Channel,private val sc
   synchronized(this){byteCount=0;transferWindow.clear();rateSampleAt=android.os.SystemClock.elapsedRealtime()};bytesPerSecond=0
   current=channel;routeIndex=index;app.prefs.lastChannelId=channel.playbackRoutes.getOrNull(index)?.originalId?:channel.id;error="";ready=false;rendered=false;loading=false
   val serial=tuneSerial
-  tuneStarted=android.os.SystemClock.elapsedRealtime();firstFrameMs=0;firstByteAt=0;readyAt=0;firstFrameAt=0;videoSampleAt=0;decoderInitAt=0;decoderInitMs=0;lastRebufferAt=0;peakVideoBitrate=0;lastLoadMs=0;statsListener=null
+  tuneStarted=android.os.SystemClock.elapsedRealtime();firstFrameMs=0;failureInfo=null;firstByteAt=0;readyAt=0;firstFrameAt=0;videoSampleAt=0;decoderInitAt=0;decoderInitMs=0;lastRebufferAt=0;peakVideoBitrate=0;lastLoadMs=0;statsListener=null
   val old=activePlayer
   val cached=if(replay==null&&decoderPreferences.defaultSelection)preloadPool.take(channel.id,index)else null
   val target=makePlayer()
