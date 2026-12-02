@@ -37,3 +37,24 @@ internal fun startupPhases(
     val frame = (total - prepare - packet).coerceAtLeast(0L)
     return StartupPhases(total, prepare, packet, frame)
 }
+
+/**
+ * Splits the byte-to-frame window into transfer and decode.
+ *
+ * [sampleAt] is the first video sample handed to the renderer: everything before
+ * it is still pulling, everything after it is decoder init plus first frame. When
+ * [sampleAt] is missing the whole window is charged to transfer, which is the
+ * conservative reading — it never invents decode time we did not observe.
+ */
+internal fun startupTransferSplit(
+    firstByteAt: Long,
+    sampleAt: Long,
+    firstFrameAt: Long,
+): Pair<Long, Long> {
+    if (firstByteAt <= 0L || firstFrameAt <= firstByteAt) return 0L to 0L
+    val window = firstFrameAt - firstByteAt
+    if (sampleAt <= firstByteAt) return window to 0L
+    if (sampleAt >= firstFrameAt) return (window).toLong() to 0L
+    val pull = sampleAt - firstByteAt
+    return pull to (window - pull)
+}

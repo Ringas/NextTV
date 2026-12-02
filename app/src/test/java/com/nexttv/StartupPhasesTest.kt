@@ -1,6 +1,7 @@
 package com.nexttv
 
 import com.nexttv.core.tv.startupPhases
+import com.nexttv.core.tv.startupTransferSplit
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -54,5 +55,37 @@ class StartupPhasesTest {
   val phases = startupPhases(tuneStarted = 1_000, firstByteAt = 1_200, readyAt = 1_300, firstFrameAt = 0)
   assertEquals(0, phases.totalMs)
   assertEquals(0, phases.prepareMs)
+ }
+
+ // 4K case from the field: 0.1 s to first byte, 1.8 s more to a rendered frame.
+ @Test fun transferSplitFindsTheDecodeShare() {
+  val (pull, decode) = startupTransferSplit(firstByteAt = 100, sampleAt = 1_300, firstFrameAt = 1_900)
+  assertEquals(1_200, pull)
+  assertEquals(600, decode)
+ }
+
+ @Test fun missingSampleTimestampChargesEverythingToTransfer() {
+  val (pull, decode) = startupTransferSplit(firstByteAt = 100, sampleAt = 0, firstFrameAt = 1_900)
+  assertEquals(1_800, pull)
+  assertEquals(0, decode)
+ }
+
+ @Test fun sampleAfterFirstFrameIsNotDecodeTime() {
+  val (pull, decode) = startupTransferSplit(firstByteAt = 100, sampleAt = 2_500, firstFrameAt = 1_900)
+  assertEquals(1_800, pull)
+  assertEquals(0, decode)
+ }
+
+ @Test fun transferSplitWithoutFrameOrByteReportsNothing() {
+  assertEquals(0L to 0L, startupTransferSplit(0, 1_300, 1_900))
+  assertEquals(0L to 0L, startupTransferSplit(100, 1_300, 0))
+ }
+
+ // 4K run where the sample event never landed inside the window: the caller
+ // falls back to the decoder-ready instant, which still splits the 0.8 s.
+ @Test fun decoderReadyBoundaryStillSplits() {
+  val (pull, decode) = startupTransferSplit(firstByteAt = 400, sampleAt = 1_100, firstFrameAt = 1_200)
+  assertEquals(700, pull)
+  assertEquals(100, decode)
  }
 }

@@ -82,6 +82,10 @@ private data class Startup(
     val prepareMs: Long,
     val packetMs: Long,
     val frameMs: Long,
+    val packetNote: String = "",
+    val pullMs: Long = 0L,
+    val decodeMs: Long = 0L,
+    val decoderInitMs: Long = 0L,
 )
 
 private data class DetailSnapshot(
@@ -363,6 +367,12 @@ private fun DiagnosticsBody(snapshot: DetailSnapshot, scale: Float, singleColumn
     }
 }
 
+private fun packetLabel(startup: Startup): String = when {
+    startup.packetMs > 0L -> secondsLabel(startup.packetMs)
+    startup.packetNote.isBlank() -> "—"
+    else -> "—（${startup.packetNote}）"
+}
+
 @Composable
 private fun StartupSection(startup: Startup, scale: Float) {
     SectionHeader("起播阶段", scale)
@@ -383,8 +393,16 @@ private fun StartupSection(startup: Startup, scale: Float) {
         horizontalArrangement = Arrangement.SpaceBetween,
     ) {
         AppText("首字节 ${secondsLabel(startup.prepareMs)}", color = NextTvStyle.Muted, fontSize = 8.5.sp * scale, maxLines = 1)
-        AppText("首包 ${secondsLabel(startup.packetMs)}", color = NextTvStyle.Muted, fontSize = 8.5.sp * scale, maxLines = 1)
+        AppText("首包 ${packetLabel(startup)}", color = NextTvStyle.Muted, fontSize = 8.5.sp * scale, maxLines = 1)
         AppText("首帧 ${secondsLabel(startup.frameMs)}", color = NextTvStyle.Muted, fontSize = 8.5.sp * scale, maxLines = 1)
+    }
+    if (startup.totalMs > 0 && (startup.pullMs > 0 || startup.decodeMs > 0)) {
+        val init = if (startup.decoderInitMs > 0) "（解码器初始化 ${secondsLabel(startup.decoderInitMs)}）" else ""
+        AppText(
+            "其中 拉流 ${secondsLabel(startup.pullMs)} · 解码 ${secondsLabel(startup.decodeMs)}$init",
+            modifier = Modifier.padding(top = 2.dp),
+            color = NextTvStyle.Muted, fontSize = 8.5.sp * scale, maxLines = 1,
+        )
     }
 }
 
@@ -494,11 +512,22 @@ private fun PlaybackSession.detailSnapshot(displayLabel: String): DetailSnapshot
     val bitrate = video?.bitrate?.takeIf { it > 0 } ?: 0
     val peak = peakVideoBitrateBps.takeIf { it > 0 }
     val totalMs = firstFrameMillis
+    // A dash without a reason reads as a sampling gap, so say which case it is.
+    val packetNote = when {
+        startupPacketMillis > 0L -> ""
+        readyAtMillis <= 0L -> "未见 READY"
+        firstFrameAtMillis > 0L && readyAtMillis >= firstFrameAtMillis -> "READY 晚于出画"
+        else -> ""
+    }
     val startup = Startup(
         totalMs = totalMs,
         prepareMs = startupPrepareMillis,
         packetMs = startupPacketMillis,
         frameMs = startupFrameMillis,
+        packetNote = packetNote,
+        pullMs = startupPullMillis,
+        decodeMs = startupDecodeMillis,
+        decoderInitMs = startupDecoderInitMillis,
     )
     val resolutionValue = video?.takeIf { it.height > 0 && it.width > 0 }?.let {
         resolutionLabel(it.height)
@@ -598,7 +627,11 @@ private fun PlaybackSession.detailSnapshot(displayLabel: String): DetailSnapshot
         appendLine("线路：$routeText · $protocol")
         appendLine("视频：${videoRows.joinToString(" | ") { "${it.first} ${it.second}" }}")
         appendLine("音频：${audioRows.joinToString(" | ") { "${it.first} ${it.second}" }}")
-        appendLine("起播：总计 ${secondsLabel(totalMs)}，首字节 ${secondsLabel(startup.prepareMs)}，首包 ${secondsLabel(startup.packetMs)}，首帧 ${secondsLabel(startup.frameMs)}")
+        appendLine("起播：总计 ${secondsLabel(totalMs)}，首字节 ${secondsLabel(startup.prepareMs)}，首包 ${packetLabel(startup)}，首帧 ${secondsLabel(startup.frameMs)}")
+        if (startup.totalMs > 0 && (startup.pullMs > 0 || startup.decodeMs > 0)) {
+            val init = if (startup.decoderInitMs > 0) "，其中解码器初始化 ${secondsLabel(startup.decoderInitMs)}" else ""
+            appendLine("细分：拉流 ${secondsLabel(startup.pullMs)}，解码 ${secondsLabel(startup.decodeMs)}$init")
+        }
         appendLine("状态：重缓冲 $rebufferCount 次 / ${secondsLabel(rebufferTimeMs)}，丢帧 $droppedFrames，直播延迟 $liveOffset")
         appendLine("稳定性：解码回退 $softwareAttempts，音频重试 $audioRetryCount，预加载 $preloadLabel")
         appendLine("环境：${environmentRows.joinToString(" | ") { "${it.first} ${it.second}" }}")

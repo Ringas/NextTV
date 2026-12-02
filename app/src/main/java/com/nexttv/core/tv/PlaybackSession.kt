@@ -112,6 +112,11 @@ class PlaybackSession(private val context:Context,initial:Channel,private val sc
  private var firstByteAt=0L
  private var readyAt=0L
  private var firstFrameAt=0L
+ // Boundary between pulling and decoding: the first video sample handed to the
+ // renderer, plus the decoder's own init cost reported by ExoPlayer.
+ private var videoSampleAt=0L
+ private var decoderInitAt=0L
+ private var decoderInitMs=0L
  private var lastRebufferAt=0L
  private var peakVideoBitrate=0
  private var lastLoadMs=0L
@@ -123,6 +128,19 @@ class PlaybackSession(private val context:Context,initial:Channel,private val sc
  internal val startupPrepareMillis get()=startupPhases.prepareMs
  internal val startupPacketMillis get()=startupPhases.packetMs
  internal val startupFrameMillis get()=startupPhases.frameMs
+ internal val readyAtMillis get()=readyAt
+ internal val firstFrameAtMillis get()=firstFrameAt
+ // Same byte-to-frame window as the dialog's frame phase, split at the first
+ // sample the renderer accepted. That event is unreliable on 4K (it can land at
+ // or after the first frame), so fall back to the decoder-ready instant.
+ private val startupBoundaryAt get()=when{
+  videoSampleAt>firstByteAt&&videoSampleAt<firstFrameAt->videoSampleAt
+  decoderInitAt>firstByteAt&&decoderInitAt<firstFrameAt->decoderInitAt
+  else->0L
+ }
+ internal val startupPullMillis get()=startupTransferSplit(firstByteAt,startupBoundaryAt,firstFrameAt).first
+ internal val startupDecodeMillis get()=startupTransferSplit(firstByteAt,startupBoundaryAt,firstFrameAt).second
+ internal val startupDecoderInitMillis get()=decoderInitMs
  internal val peakVideoBitrateBps get()=peakVideoBitrate
  internal val lastLoadMillis get()=lastLoadMs
  internal val lastRebufferAtMillis get()=lastRebufferAt
@@ -157,7 +175,7 @@ class PlaybackSession(private val context:Context,initial:Channel,private val sc
  private var warmHits=0
  private var warmReadyHits=0
  private var warmMisses=0
- fun diagnostics()="channel=${current.name}#${current.number} route=$routeIndex video=${videoWidth}x${videoHeight} uhd=$uhd settled=$uhdSettled warmSlots=$warmSlots prepared=${preloadPool.size()} deep=${preloadPool.deepCount()} shallow=${preloadPool.shallowCount()} readyIds=${preloadPool.readyIds()} confirmedWarmFailures=${preloader.confirmedFailureCount} hits=$warmHits readyHits=$warmReadyHits misses=$warmMisses firstFrameMs=$firstFrameMs softwareAttempts=${softwareAttempts.size} decoder=$decoderName software=$softwareDecoder audioDecoder=$audioDecoderName audioSoftware=$audioSoftwareDecoder pcm=${decoderPreferences.forcePcm} audioRetries=${audioRecoveryAttempts.size} failures=${recentFailures.joinToString(" | ")}"
+ fun diagnostics()="channel=${current.name}#${current.number} route=$routeIndex video=${videoWidth}x${videoHeight} uhd=$uhd settled=$uhdSettled warmSlots=$warmSlots prepared=${preloadPool.size()} deep=${preloadPool.deepCount()} shallow=${preloadPool.shallowCount()} readyIds=${preloadPool.readyIds()} confirmedWarmFailures=${preloader.confirmedFailureCount} hits=$warmHits readyHits=$warmReadyHits misses=$warmMisses firstFrameMs=$firstFrameMs pullMs=${startupPullMillis} decodeMs=${startupDecodeMillis} decInitMs=${startupDecoderInitMillis} softwareAttempts=${softwareAttempts.size} decoder=$decoderName software=$softwareDecoder audioDecoder=$audioDecoderName audioSoftware=$audioSoftwareDecoder pcm=${decoderPreferences.forcePcm} audioRetries=${audioRecoveryAttempts.size} failures=${recentFailures.joinToString(" | ")}"
  internal fun currentFailureRecord(): RouteFailureRecord? = currentRoute?.let{RouteFailureJournal.get(routeKey(current,routeIndex))}
  internal fun recentFailureRecords(limit:Int=1): List<RouteFailureRecord> = RouteFailureJournal.recent(limit)
  fun trimMemory(){warmJob?.cancel();clearWarm();preloader.clearFailures()}
@@ -462,7 +480,7 @@ class PlaybackSession(private val context:Context,initial:Channel,private val sc
   synchronized(this){byteCount=0;transferWindow.clear();rateSampleAt=android.os.SystemClock.elapsedRealtime()};bytesPerSecond=0
   current=channel;routeIndex=index;app.prefs.lastChannelId=channel.playbackRoutes.getOrNull(index)?.originalId?:channel.id;error="";ready=false;rendered=false;loading=false
   val serial=tuneSerial
-  tuneStarted=android.os.SystemClock.elapsedRealtime();firstFrameMs=0;firstByteAt=0;readyAt=0;firstFrameAt=0;lastRebufferAt=0;peakVideoBitrate=0;lastLoadMs=0;statsListener=null
+  tuneStarted=android.os.SystemClock.elapsedRealtime();firstFrameMs=0;firstByteAt=0;readyAt=0;firstFrameAt=0;videoSampleAt=0;decoderInitAt=0;decoderInitMs=0;lastRebufferAt=0;peakVideoBitrate=0;lastLoadMs=0;statsListener=null
   val old=activePlayer
   val cached=if(replay==null&&decoderPreferences.defaultSelection)preloadPool.take(channel.id,index)else null
   val target=makePlayer()
@@ -479,6 +497,7 @@ class PlaybackSession(private val context:Context,initial:Channel,private val sc
    }
    override fun onVideoDecoderInitialized(eventTime:androidx.media3.exoplayer.analytics.AnalyticsListener.EventTime,name:String,initializedTimestampMs:Long,initializationDurationMs:Long){
     if(target!==player||serial!=tuneSerial)return
+    if(decoderInitAt==0L){decoderInitAt=android.os.SystemClock.elapsedRealtime();decoderInitMs=initializationDurationMs.coerceAtLeast(0L)}
     decoderName=name
     softwareDecoder=knownSoftwareDecoder(name,false)||target.videoFormat?.sampleMimeType?.let{mime->runCatching{androidx.media3.exoplayer.mediacodec.MediaCodecUtil.getDecoderInfos(mime,false,false).firstOrNull{it.name==name}?.softwareOnly}.getOrNull()}?:name.startsWith("c2.android.")||name.startsWith("OMX.google.")
    }
@@ -488,7 +507,10 @@ class PlaybackSession(private val context:Context,initial:Channel,private val sc
    }
    override fun onDownstreamFormatChanged(eventTime:androidx.media3.exoplayer.analytics.AnalyticsListener.EventTime,mediaLoadData:androidx.media3.exoplayer.source.MediaLoadData){
     if(target!==player||serial!=tuneSerial)return
-    if(mediaLoadData.trackType==androidx.media3.common.C.TRACK_TYPE_VIDEO)mediaLoadData.trackFormat?.bitrate?.let{rate->if(rate>0)peakVideoBitrate=maxOf(peakVideoBitrate,rate)}
+    if(mediaLoadData.trackType==androidx.media3.common.C.TRACK_TYPE_VIDEO){
+     if(videoSampleAt==0L&&!rendered)videoSampleAt=android.os.SystemClock.elapsedRealtime()
+     mediaLoadData.trackFormat?.bitrate?.let{rate->if(rate>0)peakVideoBitrate=maxOf(peakVideoBitrate,rate)}
+    }
    }
   })
   target.addListener(listen(target,serial));target.volume=1f;target.playWhenReady=foreground&&autoplay
