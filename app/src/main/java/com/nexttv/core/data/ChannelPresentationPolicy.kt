@@ -10,10 +10,16 @@ package com.nexttv.core.data
  * that still has at least one usable route stays in its normal group; individual
  * dead routes do not create a hidden channel.
  *
- * A disabled subscription leaves permanent gaps in the numbering space, and a
- * hidden group removes cards from the normal sequence. Whenever either happens
- * the remaining normal channels are renumbered from 1 so numeric shortcuts can
- * never target a missing/hidden channel.
+ * Numbers are a permanent per-channel property: [ChannelRepository] assigns one
+ * number per stable channel id and stores it in prefs. Hiding a channel after a
+ * route probe, or disabling a source, therefore leaves a gap in the numbering
+ * space instead of renumbering every neighbour. The old compaction ran on every
+ * health revision, which is what made the same station appear as #23, #97 and
+ * #19 within one session, and it could change the number while a shortcut was
+ * still being typed.
+ *
+ * A gap is not a problem for shortcuts: [ChannelNumberPolicy] resolves a missing
+ * number to its nearest live neighbour.
  */
 internal object ChannelPresentationPolicy {
     const val GROUP_HIDDEN = "隐藏"
@@ -21,21 +27,19 @@ internal object ChannelPresentationPolicy {
     data class Presentation(
         val normal: List<Channel>,
         val hidden: List<Channel>,
-        val renumbered: Boolean,
     )
 
     fun build(
         channels: List<Channel>,
         hideUnavailable: Boolean,
-        hasDisabledSource: Boolean,
         isAvailable: (Channel) -> Boolean,
     ): Presentation {
-        val allHidden = if (hideUnavailable) channels.filterNot(isAvailable) else emptyList()
         val normal = if (hideUnavailable) channels.filter(isAvailable) else channels
-        val hidden = allHidden
-            .map { it.copy(group = GROUP_HIDDEN, number = 0) }
-        val renumber = hasDisabledSource || allHidden.isNotEmpty()
-        val numbered = if (renumber) normal.mapIndexed { index, channel -> channel.copy(number = index + 1) } else normal
-        return Presentation(numbered, hidden, renumber)
+        val hidden = if (hideUnavailable) {
+            channels.filterNot(isAvailable).map { it.copy(group = GROUP_HIDDEN, number = 0) }
+        } else {
+            emptyList()
+        }
+        return Presentation(normal, hidden)
     }
 }

@@ -62,7 +62,6 @@ class ChannelRepository(private val context: Context, private val prefs: Prefs) 
     private var displayCacheRevision = -1
     private var displayCacheHide = false
     private var displayCacheSource: List<Channel>? = null
-    private var displayCacheDisabledSources = false
 
     private val presentation: ChannelPresentationPolicy.Presentation
         get() {
@@ -74,18 +73,15 @@ class ChannelRepository(private val context: Context, private val prefs: Prefs) 
             if (healthRevision != health) healthRevision = health
             val hide = prefs.hideUnavailableRoutes
             val source = channels
-            val hasDisabled = sources.any { !it.enabled }
             val cached = presentationCache
             if (cached == null || displayCacheSource !== source || displayCacheRevision != health ||
-                displayCacheHide != hide || displayCacheDisabledSources != hasDisabled) {
+                displayCacheHide != hide) {
                 displayCacheSource = source
                 displayCacheRevision = health
                 displayCacheHide = hide
-                displayCacheDisabledSources = hasDisabled
                 presentationCache = ChannelPresentationPolicy.build(
                     channels = source,
                     hideUnavailable = hide,
-                    hasDisabledSource = hasDisabled,
                     isAvailable = RouteHealth::isChannelAvailable,
                 )
             }
@@ -97,6 +93,13 @@ class ChannelRepository(private val context: Context, private val prefs: Prefs) 
 
     /** Playable channels from the synthetic 隐藏 group; empty when hiding is off. */
     val hiddenGroupChannels: List<Channel> get() = presentation.hidden
+
+    /**
+     * Channel a numeric shortcut typed [number] should land on. Numbers are
+     * permanent and gaps are allowed, so a missing number resolves to its nearest
+     * live neighbour instead of failing the press.
+     */
+    fun channelForNumber(number: Int): Channel? = ChannelNumberPolicy.resolve(number, displayChannels)
 
     /** 分组顺序（按首次出现顺序，4K 专区固定排在最后） */
     var groups: List<String> = emptyList()
