@@ -213,6 +213,9 @@ class PlaybackSession(private val context:Context,initial:Channel,private val sc
  fun trimMemory(){warmJob?.cancel();clearWarm();preloader.clearFailures()}
  private fun clearWarm(){preloadPool.clear()}
  private var prepareJob:Job?=null;private var warmJob:Job?=null;private var retryJob:Job?=null;private var loadingJob:Job?=null;private var timeoutJob:Job?=null;private var watchSerial=0
+ // Merged zap burst: the destination the viewer asked for, plus the timer that
+ // executes it once the presses stop.
+ private var burstAnchor:Channel?=null;private var burstSteps=0
  private var stableJob:Job?=null
  private var waitingForNetwork=false
  private var networkLost=false
@@ -455,7 +458,7 @@ class PlaybackSession(private val context:Context,initial:Channel,private val sc
  fun applyPreloadSetting(){warmJob?.cancel();clearWarm();preloader.clearFailures();warmJob=scope.launch{warm()}}
  fun playReplay(channel:Channel,program:Program):Boolean{recoveryBudget.reset();videoFailedRoutes.clear();resetAutoHopWindow();val i=preferredReplayRoute(channel,program,System.currentTimeMillis());if(i<0)return false;resumePosition=0;pendingPosition=null;replay=program;current=channel;replayRecovery.reset(replayRoutes().indexOf(i));exhausted.clear();recovery.reset(i);attempt(channel,i);return true}
  fun returnLive(){replay=null;tune(current)}
- fun tune(channel:Channel){direction=1;lastManualZapAt=android.os.SystemClock.elapsedRealtime();tuneChannel(channel)}
+ fun tune(channel:Channel){cancelZapBurst();direction=1;lastManualZapAt=android.os.SystemClock.elapsedRealtime();tuneChannel(channel)}
  private fun tuneChannel(channel:Channel){if(closed)return;recoveryBudget.reset();videoFailedRoutes.clear();resetAutoHopWindow();error="";recovering=false;quietRecovery=false;if(channel.id!=current.id){manualDecoderMode="auto";manualDecoderMime=null;lastVideoFormat=null;deepWarmBlockedUntil=0L};recentFailures.clear();if(channel.id!=current.id){softwareAttempts.clear();audioRecoveryAttempts.clear()};replay=null;pendingPosition=null;resumePosition=0;exhausted.clear()
   val index=preferredRoute(channel)
   recovery.reset(index);attempt(channel,index)
@@ -653,17 +656,45 @@ class PlaybackSession(private val context:Context,initial:Channel,private val sc
   }
  }
  fun zap(delta:Int) {
+  if(closed||delta==0)return
   val channels=app.channels.displayChannels
-  if(channels.isEmpty()||delta==0)return
+  if(channels.isEmpty())return
   direction=if(delta<0)-1 else 1
   lastManualZapAt=android.os.SystemClock.elapsedRealtime()
-  val target=zapCandidate(
-   directional=fallbackCandidates(current,channels),
-   all=channels,
-   currentId=current.id,
+  // 连按只保留“最终目的地”：锚点钉在这次连按的起点，步数在锚点上累加。
+  // 上一跳还没出画时直接改跳最终目标，而不是把每次按键都排成一次换台
+  // （4K 一跳 4~6 s，排队会让整串按键滞后十几秒）。
+  if(rendered||burstAnchor==null)beginBurst()
+  burstSteps=(burstSteps+delta).coerceIn(-ZapBurstPolicy.MAX_STEPS,ZapBurstPolicy.MAX_STEPS)
+  applyBurst()
+ }
+ /** 频道列表里点中某个频道：同样只保留最新目标，快速划过列表不会为每一行换台。 */
+ fun zapTo(channel:Channel){
+  if(closed)return
+  direction=1
+  lastManualZapAt=android.os.SystemClock.elapsedRealtime()
+  burstAnchor=null;burstSteps=0
+  if(channel.id!=current.id)tuneChannel(channel)
+ }
+ private fun beginBurst(){burstAnchor=current;burstSteps=0}
+ private fun applyBurst(){
+  val anchor=burstAnchor?:return
+  if(burstSteps==0)return
+  val dir=if(burstSteps>0)1 else -1
+  val target=ZapBurstPolicy.target(
+   from=anchor,
+   direction=dir,
+   steps=kotlin.math.abs(burstSteps),
+   all=app.channels.channels,
+   ordered=app.channels.displayChannels,
    blocked=preloader::confirmedUnavailable,
-  )?:return
+  )
+  if(target.id==current.id)return
   tuneChannel(target)
+ }
+ private fun cancelZapBurst(){
+  burstAnchor=null
+  burstSteps=0
  }
  /** Retry the current channel/route without leaving the player. */
  fun retryCurrent(){

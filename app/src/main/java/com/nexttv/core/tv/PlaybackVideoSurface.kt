@@ -198,11 +198,18 @@ internal fun playbackContentScale(aspect: Int): ContentScale = when (aspect.coer
  // arrives. This second effect runs again on that arrival.
  LaunchedEffect(generation, player) {
   activePlayer = player
-  // Only hide the new layer when a retained previous layer is covering the
-  // screen. Cold start / no hand-off must prepare VISIBLE so software and
-  // emulator paths can composite the first frame.
-  val hideUntilFrame = previousIndex >= 0 && previousIndex != activeIndex
-  layers[activeIndex].prepareLayer(hideUntilFrame = hideUntilFrame)
+
+  // Never hide the new layer. An INVISIBLE TextureView/SurfaceView never reports
+  // a first frame, so hiding it until it renders is a deadlock: entering 4K
+  // (bitmap retain) or leaving 4K (surface retain) both froze on the old picture
+  // until the app was restarted. The retained layer is kept on top by z-order
+  // instead, which hides the empty new surface just as well but lets it render.
+  val previous = previousIndex
+  if (previous >= 0 && previous != activeIndex) {
+   layers[previous].showRetained()
+   layers[previous].bringToFront()
+  }
+  layers[activeIndex].prepareLayer(hideUntilFrame = false)
   layers[activeIndex].resetVideoSize()
   // Host policy first, attach second: attaching before the TextureView/SurfaceView
   // decision forced a mid-stream host swap on every tune.
@@ -214,8 +221,12 @@ internal fun playbackContentScale(aspect: Int): ContentScale = when (aspect.coer
  // layer. `rendered` is engine-wide and can still be true from the old
  // channel; using it here released the retained layer before the new player
  // had drawn, exposing a stale buffer from an earlier use of the active layer.
- LaunchedEffect(activePlayer, activeIndex, generation) {
+ // `rendered` is a key: a fast 720p channel can paint before this effect has
+ // re-attached its listener, and a missed callback used to leave the retained
+ // layer on screen forever (the new channel played behind a frozen picture).
+ LaunchedEffect(activePlayer, activeIndex, generation, rendered) {
   val target = activePlayer ?: return@LaunchedEffect
+
   val firstFrame = CompletableDeferred<Unit>()
   val listener = object : Player.Listener {
    override fun onRenderedFirstFrame() {
@@ -226,6 +237,9 @@ internal fun playbackContentScale(aspect: Int): ContentScale = when (aspect.coer
    }
   }
   target.addListener(listener)
+  // The session already knows this generation painted; the listener above only
+  // covers callbacks that arrive later.
+  if (rendered && target === activePlayer) firstFrame.complete(Unit)
   try {
    val gotFrame = withTimeoutOrNull(30_000) { firstFrame.await() } != null
    if (gotFrame && target === activePlayer) {
@@ -234,22 +248,29 @@ internal fun playbackContentScale(aspect: Int): ContentScale = when (aspect.coer
     // retained layer is removed. Two frames was not enough on TCL Android 11
     // where the previous surface could disappear one beat early.
     revealedGeneration = generation
+
     layers[activeIndex].revealLayer()
-    val previous = previousIndex
-    if (previous >= 0 && previous != activeIndex) {
-     repeat(4) { withFrameNanos {} }
-     if (revealedGeneration == generation && activeIndex != previous) {
-      layers[previous].releaseLayer()
-      previousIndex = -1
-      previousPlayer?.release()
-      previousPlayer = null
-     }
-    }
    }
    // Timeout deliberately keeps the old layer. The session watchdog will
    // retune; a long hold is better than flashing a stale/empty buffer.
   } finally {
    target.removeListener(listener)
+  }
+ }
+
+ // Dropping the retained layer lives in its own effect: this one is keyed on
+ // `revealedGeneration`, so the restart caused by `rendered` flipping true can
+ // no longer cancel the frame wait and leave the old layer on screen.
+ LaunchedEffect(revealedGeneration, generation) {
+  if (revealedGeneration != generation) return@LaunchedEffect
+  val previous = previousIndex
+  if (previous < 0 || previous == activeIndex) return@LaunchedEffect
+  repeat(4) { withFrameNanos {} }
+  if (revealedGeneration == generation && previousIndex == previous) {
+   layers[previous].releaseLayer()
+   previousIndex = -1
+   previousPlayer?.release()
+   previousPlayer = null
   }
  }
 
@@ -302,8 +323,8 @@ internal fun playbackContentScale(aspect: Int): ContentScale = when (aspect.coer
     layers.forEachIndexed { index, target ->
      when {
       index == activeIndex -> {
-       val hideUntilFrame = previous >= 0 && previous != activeIndex && revealedGeneration != generation
-       if (revealedGeneration == generation) target.revealLayer() else target.prepareLayer(hideUntilFrame = hideUntilFrame)
+       // Always visible: the retained layer above is what hides an empty buffer.
+       if (revealedGeneration == generation) target.revealLayer() else target.prepareLayer(hideUntilFrame = false)
        target.configure(forceSurface, preferTexture, playerResizeMode(aspect, forceSurface), sourceAspect)
        target.attachPlayer(activePlayer)
        if (rendered) target.setVideoSize(videoWidth, videoHeight)
