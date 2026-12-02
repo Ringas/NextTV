@@ -2,11 +2,9 @@
 @file:androidx.annotation.OptIn(androidx.media3.common.util.UnstableApi::class)
 package com.nexttv.core.tv
 
-import android.graphics.Color
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxScope
-import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -14,7 +12,14 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.width
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.SideEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clipToBounds
@@ -23,6 +28,11 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.media3.common.Player
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.withTimeoutOrNull
+import android.graphics.Color
+import android.view.View
+import android.widget.FrameLayout
 
 /**
  * Six display choices. Values 0..2 keep the old persisted meaning so existing
@@ -109,38 +119,170 @@ internal fun playbackContentScale(aspect: Int): ContentScale = when (aspect.coer
 }
 
 /**
- * Real video resize policy through the lean [AspectRatioVideoLayout].
+ * Two alternating SurfaceViews keep the previous channel's last decoded frame
+ * on screen while the next player starts.
  *
- * The Compose frame owns the black bars; resizeMode only decides how the source
- * fills that target frame. Keep-last-frame is handled by the retained bitmap
- * overlay, so no PlayerView shutter is needed.
+ * PixelCopy cannot read TCL's 4K HLG layer (it returns pure black), so the old
+ * *surface* itself is the retained frame. The new player is attached to the
+ * other layer; the old layer stays composed above it until the new layer has
+ * rendered its first frame.
+ *
+ * When 换台保留画面 is off the active layer is reused and the player detaches
+ * from it, so a switch goes through black immediately as requested.
  */
 @Composable internal fun PlaybackVideoSurface(
  player: Player,
  aspect: Int,
  sourceAspect: Float,
  retained: RetainedVideoFrame,
+ generation: Int,
+ keepFrame: Boolean,
+ rendered: Boolean,
+ videoWidth: Int = 0,
+ videoHeight: Int = 0,
  forceSurface: Boolean = false,
+ onPreviousFrame: (Boolean) -> Unit = {},
 ) {
  val context = LocalContext.current
  val root = LocalView.current
- val videoView = remember(context) { AspectRatioVideoLayout(context) }
- DisposableEffect(root, videoView, retained) {
-  retained.surfaceRoot = videoView
-  onDispose {
-   if (retained.surfaceRoot === videoView) retained.surfaceRoot = null
-   videoView.attachPlayer(null)
+ val layers = remember(context) { listOf(AspectRatioVideoLayout(context), AspectRatioVideoLayout(context)) }
+ // Both SurfaceViews must be siblings in ONE AndroidView. A bringToFront() on
+ // a view only reorders it inside its own parent; two separate AndroidView
+ // wrappers therefore cannot change the window order of the two SurfaceViews.
+ // Keeping both layers in this FrameLayout is what makes the hand-off real.
+ val layerHost = remember(context) {
+  FrameLayout(context).apply {
+   setBackgroundColor(Color.BLACK)
+   clipChildren = true
+   layers.forEach { layer ->
+    addView(layer, FrameLayout.LayoutParams(FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT))
+   }
   }
  }
+ var activeIndex by remember { mutableIntStateOf(0) }
+ var previousIndex by remember { mutableIntStateOf(-1) }
+ var activePlayer by remember { mutableStateOf<Player?>(null) }
+ var previousPlayer by remember { mutableStateOf<Player?>(null) }
+ var activeHasFrame by remember { mutableStateOf(false) }
+ var revealedGeneration by remember { mutableIntStateOf(-1) }
+
+ LaunchedEffect(generation) {
+  val hadFrame = activeHasFrame
+  activeHasFrame = false
+  revealedGeneration = -1
+  if (keepFrame && hadFrame) {
+   // Keep the layer that really showed a frame; start the new player on the
+   // other layer so the old buffer is never detached or resized.
+   previousIndex = activeIndex
+   previousPlayer = activePlayer
+   activeIndex = 1 - activeIndex
+  } else if (!keepFrame) {
+   previousIndex = -1
+   previousPlayer = null
+  }
+  activePlayer = player
+ }
+
+ // Bind on player identity as well as generation. tuneSerial changes before the
+ // new ExoPlayer instance exists, so a generation-only effect can attach the
+ // old player to the new layer and never correct itself when the new player
+ // arrives. This second effect runs again on that arrival.
+ LaunchedEffect(generation, player) {
+  activePlayer = player
+  // Prepare, do not show. The new layer stays transparent above/below the
+  // retained frame until its own decoder reports a real first frame.
+  layers[activeIndex].prepareLayer()
+  layers[activeIndex].resetVideoSize()
+  layers[activeIndex].attachPlayer(player)
+ }
+
+ // Only the new player's own first-frame callback may drop the previous
+ // layer. `rendered` is engine-wide and can still be true from the old
+ // channel; using it here released the retained layer before the new player
+ // had drawn, exposing a stale buffer from an earlier use of the active layer.
+ LaunchedEffect(activePlayer, activeIndex, generation) {
+  val target = activePlayer ?: return@LaunchedEffect
+  val firstFrame = CompletableDeferred<Unit>()
+  val listener = object : Player.Listener {
+   override fun onRenderedFirstFrame() {
+    // A late callback from the outgoing player must not reveal the new layer.
+    if (target !== activePlayer) return
+    activeHasFrame = true
+    if (!firstFrame.isCompleted) firstFrame.complete(Unit)
+   }
+  }
+  target.addListener(listener)
+  try {
+   val gotFrame = withTimeoutOrNull(30_000) { firstFrame.await() } != null
+   if (gotFrame && target === activePlayer) {
+    // First frame really exists in the new layer. Swap in one step: show it,
+    // then give the composer two frames before killing the retained layer.
+    revealedGeneration = generation
+    layers[activeIndex].revealLayer()
+    val previous = previousIndex
+    if (previous >= 0 && previous != activeIndex) {
+     withFrameNanos {}
+     withFrameNanos {}
+     if (revealedGeneration == generation && activeIndex != previous) {
+      layers[previous].releaseLayer()
+      previousIndex = -1
+      previousPlayer = null
+     }
+    }
+   }
+   // Timeout deliberately keeps the old layer. The session watchdog will
+   // retune; a long hold is better than flashing a stale/empty buffer.
+  } finally {
+   target.removeListener(listener)
+  }
+ }
+
+ LaunchedEffect(keepFrame) {
+  if (!keepFrame) {
+   previousIndex = -1
+   previousPlayer = null
+  }
+ }
+
+ DisposableEffect(root, retained, activeIndex) {
+  retained.surfaceRoot = layers[activeIndex]
+  onDispose {
+   if (retained.surfaceRoot === layers[activeIndex]) retained.surfaceRoot = null
+  }
+ }
+
+ SideEffect { onPreviousFrame(previousIndex >= 0) }
+
  Box(Modifier.fillMaxSize().clipToBounds(), contentAlignment = Alignment.Center) {
   AndroidView(
-   factory = { videoView },
+   factory = { layerHost },
    modifier = Modifier.fillMaxSize().clipToBounds(),
-   update = { view ->
-    view.attachPlayer(player)
-    view.forceSurface = forceSurface
-    view.resizeMode = playerResizeMode(aspect, forceSurface)
-    view.videoAspect = sourceAspect
+   update = {
+    // Visibility is part of the hand-off, not only an optimisation. Once the
+    // previous layer is dropped, making it GONE removes its SurfaceView window
+    // even if the window compositor ignored the sibling reorder. That is the
+    // difference between "previousSurface=false" and the old 4K frame still
+    // being visible on screen.
+    layers.forEachIndexed { index, target ->
+     when {
+      index == activeIndex -> {
+       if (revealedGeneration == generation) target.revealLayer() else target.prepareLayer()
+       target.attachPlayer(activePlayer)
+       target.forceSurface = forceSurface
+       target.resizeMode = playerResizeMode(aspect, forceSurface)
+       target.videoAspect = sourceAspect
+       if (rendered) target.setVideoSize(videoWidth, videoHeight)
+      }
+      index == previousIndex -> {
+       // Do not touch player, aspect or buffer size: this SurfaceView is the
+       // retained frame and any reattach can clear it. Keep it above the new
+       // layer only while the new player is still transparent.
+       target.showRetained()
+       if (revealedGeneration != generation) target.bringToFront()
+      }
+      else -> target.releaseLayer()
+     }
+    }
    },
   )
  }

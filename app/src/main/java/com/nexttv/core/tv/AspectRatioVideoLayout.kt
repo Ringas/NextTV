@@ -4,6 +4,7 @@ package com.nexttv.core.tv
 import android.content.Context
 import android.graphics.Color
 import android.graphics.PixelFormat
+import android.view.SurfaceHolder
 import android.view.SurfaceView
 import android.view.TextureView
 import android.view.View
@@ -18,8 +19,12 @@ import kotlin.math.roundToInt
  * spike in the channel rail or EPG no longer drops video frames. The trade-off
  * is that SurfaceView cannot stretch a 4:3 source to a 16:9 window, so 填充
  * keeps the old TextureView path (identity transform = stretch). All other
- * modes use SurfaceView sized to the source aspect and cropped by the frame's
+ * modes use SurfaceView sized to the source video and cropped by the frame's
  * black masks.
+ *
+ * The holder's buffer is pinned to the decoded width/height. HS/HLG 4K streams
+ * on TCL otherwise allocate a 1920x1080 buffer and let the composer stretch it,
+ * which makes Media3's 3840x2160 content crop disagree with the buffer.
  */
 internal class AspectRatioVideoLayout(context: Context) : FrameLayout(context) {
     companion object {
@@ -41,6 +46,10 @@ internal class AspectRatioVideoLayout(context: Context) : FrameLayout(context) {
     }
     private var attachedPlayer: Player? = null
     private var hostMode:Boolean?=null
+    private var videoWidth=0
+    private var videoHeight=0
+    /** 只有收到新播放器自己的首帧后才允许显示，避免空 Surface 盖住保留画面。 */
+    private var revealed=false
 
     var resizeMode = RESIZE_FIT
         set(value) {
@@ -74,8 +83,101 @@ internal class AspectRatioVideoLayout(context: Context) : FrameLayout(context) {
     init {
         setBackgroundColor(Color.BLACK)
         clipChildren = false
+        surface.holder.addCallback(object : SurfaceHolder.Callback {
+            override fun surfaceCreated(holder: SurfaceHolder) {
+                // A SurfaceView can be recreated (density/frame change) without
+                // Media3 knowing. Re-attach now that the surface is real; a player
+                // attached before recreation would otherwise never get a frame.
+                if (hostMode == true) return
+                hostMode = null
+                syncHost()
+            }
+            override fun surfaceChanged(holder: SurfaceHolder, format: Int, width: Int, height: Int) {}
+            override fun surfaceDestroyed(holder: SurfaceHolder) {}
+        })
         addView(surface, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.MATCH_PARENT))
         addView(texture, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.MATCH_PARENT))
+    }
+
+    /**
+     * Pin the Surface buffer to the real decoded frame. Without this a HDR 4K
+     * channel gets a screen-sized buffer and a 4K content crop on the same layer.
+     */
+    fun setVideoSize(width: Int, height: Int) {
+        if (width <= 0 || height <= 0) return
+        if (videoWidth == width && videoHeight == height) return
+        videoWidth = width
+        videoHeight = height
+        runCatching { surface.holder.setFixedSize(width, height) }
+        requestLayout()
+    }
+
+    /**
+     * A recycled layer must not inherit the previous channel's fixed buffer.
+     * Binding a 4K decoder to a stale 1280x720 holder produced a running codec
+     * with no first frame on the phone. Reset to the layout size before the new
+     * player attaches; the real videoSize is pinned only after it is known.
+     */
+    fun resetVideoSize() {
+        if (videoWidth == 0 && videoHeight == 0) return
+        videoWidth = 0
+        videoHeight = 0
+        runCatching { surface.holder.setSizeFromLayout() }
+        requestLayout()
+    }
+
+    /**
+     * Prepare a recycled layer without showing it. The surface must exist so the
+     * new decoder can render into it, but alpha stays 0 until the player reports
+     * its own first frame. Showing an empty opaque SurfaceView here was the
+     * source of the short black flash on every channel switch.
+     */
+    fun prepareLayer() {
+        revealed = false
+        visibility = View.VISIBLE
+        applyAlpha()
+    }
+
+    /** Show the layer only after its new player has produced a frame. */
+    fun revealLayer() {
+        revealed = true
+        visibility = View.VISIBLE
+        applyAlpha()
+        bringToFront()
+    }
+
+    /**
+     * Keep a previous frame on screen while the next player warms up. Alpha
+     * hides the layer but preserves its last buffer.
+     */
+    fun showRetained() {
+        revealed = true
+        visibility = View.VISIBLE
+        applyAlpha()
+    }
+
+    /**
+     * Drop the retained layer after the hand-off. Keeping a second 4K Surface
+     * alive with alpha 0 forces an extra composited layer and costs bandwidth
+     * on phones, so the steady state must return to one video layer.
+     */
+    fun releaseLayer() {
+        revealed = false
+        surface.alpha = 0f
+        texture.alpha = 0f
+        visibility = View.GONE
+    }
+
+    private fun applyAlpha() {
+        if (hostMode == true) {
+            surface.alpha = 0f
+            texture.alpha = if (revealed) 1f else 0f
+            texture.visibility = View.VISIBLE
+        } else {
+            texture.alpha = 0f
+            surface.alpha = if (revealed) 1f else 0f
+            surface.visibility = View.VISIBLE
+        }
     }
 
     fun attachPlayer(player: Player?) {
@@ -89,8 +191,10 @@ internal class AspectRatioVideoLayout(context: Context) : FrameLayout(context) {
     }
 
     private fun detachHost() {
-        attachedPlayer?.clearVideoSurfaceView(surface)
-        attachedPlayer?.clearVideoTextureView(texture)
+        // The previous layer is deliberately left attached when a channel switch
+        // keeps its last frame. Its player may already be released by then.
+        runCatching { attachedPlayer?.clearVideoSurfaceView(surface) }
+        runCatching { attachedPlayer?.clearVideoTextureView(texture) }
         hostMode = null
     }
 
@@ -98,20 +202,23 @@ internal class AspectRatioVideoLayout(context: Context) : FrameLayout(context) {
     private fun syncHost() {
         val player = attachedPlayer ?: return
         val wantTexture = resizeMode == RESIZE_FILL && !forceSurface
-        if (hostMode == wantTexture) return
+        // A destroyed/recreated SurfaceView is not usable yet. Leave the player
+        // attached and let surfaceCreated() call back into syncHost() when valid.
+        if (!wantTexture && !surface.holder.surface.isValid) return
+        if (hostMode == wantTexture) {
+            applyAlpha()
+            return
+        }
         hostMode = wantTexture
         if (wantTexture) {
-            player.clearVideoSurfaceView(surface)
-            surface.visibility = View.GONE
-            texture.visibility = View.VISIBLE
+            runCatching { player.clearVideoSurfaceView(surface) }
             texture.setTransform(null)
-            player.setVideoTextureView(texture)
+            runCatching { player.setVideoTextureView(texture) }
         } else {
-            player.clearVideoTextureView(texture)
-            texture.visibility = View.GONE
-            surface.visibility = View.VISIBLE
-            player.setVideoSurfaceView(surface)
+            runCatching { player.clearVideoTextureView(texture) }
+            runCatching { player.setVideoSurfaceView(surface) }
         }
+        applyAlpha()
         requestLayout()
     }
 
