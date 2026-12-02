@@ -19,6 +19,8 @@ class Prefs(context: Context) {
 
     private val appContext = context.applicationContext
     private val sp = appContext.getSharedPreferences("nexttv", Context.MODE_PRIVATE)
+    /** Compose-observable so switching 换台保留画面 applies to the running player. */
+    private var keepFrameState by androidx.compose.runtime.mutableStateOf(sp.getBoolean("keep_last_frame", true))
     private val secrets = SecretStore(context)
     private val secretCache = HashMap<String, Pair<String, String>>()
 
@@ -83,7 +85,9 @@ class Prefs(context: Context) {
     /** 启动时自动更新节目单 */
     var autoUpdateEpg by booleanSetting("auto_update_epg", true)
 
-    var keepLastFrame by booleanSetting("keep_last_frame", true)
+    var keepLastFrame:Boolean
+        get()=keepFrameState
+        set(value){keepFrameState=value;sp.edit{putBoolean("keep_last_frame",value)}}
 
     /** 在线路选择中隐藏最近确认失效的线路；加载慢或暂时超时的线路不算失效。 */
     var hideUnavailableRoutes by booleanSetting("hide_unavailable_routes", false)

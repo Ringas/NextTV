@@ -20,6 +20,8 @@ class PlaybackSession(private val context:Context,initial:Channel,private val sc
    private set(value){activeRef=value?.let{java.lang.ref.WeakReference(it)}}
   internal var stallTimeoutMillis=12000L
   private const val UHD_SETTLE_MS=15_000L
+  /** A retained hand-off may legitimately need to download a 30-40 Mbps 4K slice. */
+  private const val RETAINED_FIRST_FRAME_BUDGET_MS=30_000L
  }
  val app=App.get()
  var current by mutableStateOf(initial);private set
@@ -58,6 +60,9 @@ class PlaybackSession(private val context:Context,initial:Channel,private val sc
  var aspect by mutableIntStateOf(initialAspect.coerceIn(0,ASPECT_MAX));private set
  /** Source display aspect from Media3; 0 until the first video size is known. */
  var videoAspect by mutableFloatStateOf(0f);private set
+ /** Real decoded video size. Surface buffers must match it or 4K is cropped/scaled twice. */
+ var videoWidth by mutableIntStateOf(0);private set
+ var videoHeight by mutableIntStateOf(0);private set
  /** True once the selected video track is 4K/UHD; drives preload/probe/surface policy. */
  var uhd by mutableStateOf(false);private set
  /** 4K is still in its settle window; preload/probe stay quiet until it is stable. */
@@ -73,6 +78,7 @@ class PlaybackSession(private val context:Context,initial:Channel,private val sc
  }
  private fun recordVideoAspect(width:Int,height:Int,ratio:Float){
   if(width>0&&height>0){
+   videoWidth=width;videoHeight=height
    videoAspect=width*ratio.coerceAtLeast(0f)/height
    uhd=isUhdVideo(width,height)
   }
@@ -102,6 +108,7 @@ class PlaybackSession(private val context:Context,initial:Channel,private val sc
  private val softwareAttempts=mutableSetOf<String>()
  private var tuneStarted=0L
  private var firstFrameMs=0L
+ private var firstFrameBudgetMs=stallTimeoutMillis
  private var firstByteAt=0L
  private var readyAt=0L
  private var firstFrameAt=0L
@@ -143,7 +150,7 @@ class PlaybackSession(private val context:Context,initial:Channel,private val sc
  private var warmHits=0
  private var warmReadyHits=0
  private var warmMisses=0
- fun diagnostics()="uhd=$uhd settled=$uhdSettled warmSlots=$warmSlots prepared=${preloadPool.size()} deep=${preloadPool.deepCount()} shallow=${preloadPool.shallowCount()} readyIds=${preloadPool.readyIds()} confirmedWarmFailures=${preloader.confirmedFailureCount} hits=$warmHits readyHits=$warmReadyHits misses=$warmMisses firstFrameMs=$firstFrameMs softwareAttempts=${softwareAttempts.size} decoder=$decoderName software=$softwareDecoder audioDecoder=$audioDecoderName audioSoftware=$audioSoftwareDecoder pcm=${decoderPreferences.forcePcm} audioRetries=${audioRecoveryAttempts.size} failures=${recentFailures.joinToString(" | ")}"
+ fun diagnostics()="channel=${current.name}#${current.number} route=$routeIndex video=${videoWidth}x${videoHeight} uhd=$uhd settled=$uhdSettled warmSlots=$warmSlots prepared=${preloadPool.size()} deep=${preloadPool.deepCount()} shallow=${preloadPool.shallowCount()} readyIds=${preloadPool.readyIds()} confirmedWarmFailures=${preloader.confirmedFailureCount} hits=$warmHits readyHits=$warmReadyHits misses=$warmMisses firstFrameMs=$firstFrameMs softwareAttempts=${softwareAttempts.size} decoder=$decoderName software=$softwareDecoder audioDecoder=$audioDecoderName audioSoftware=$audioSoftwareDecoder pcm=${decoderPreferences.forcePcm} audioRetries=${audioRecoveryAttempts.size} failures=${recentFailures.joinToString(" | ")}"
  internal fun currentFailureRecord(): RouteFailureRecord? = currentRoute?.let{RouteFailureJournal.get(routeKey(current,routeIndex))}
  internal fun recentFailureRecords(limit:Int=1): List<RouteFailureRecord> = RouteFailureJournal.recent(limit)
  fun trimMemory(){warmJob?.cancel();clearWarm();preloader.clearFailures()}
@@ -379,7 +386,7 @@ class PlaybackSession(private val context:Context,initial:Channel,private val sc
     val bytes=synchronized(this@PlaybackSession){byteCount}
     if(bytes>lastBytes){lastBytes=bytes;lastDataAt=now}
     if(runCatching{target.bufferedPosition>0}.getOrDefault(false))lastDataAt=now
-    val failure=FirstFrameWatchdogPolicy.failure(now-started,now-lastDataAt,stallTimeoutMillis)
+    val failure=FirstFrameWatchdogPolicy.failure(now-started,now-lastDataAt,firstFrameBudgetMs)
     if(failure!=null){failWithReason(failure.code,failure.message,serial);return@launch}
    }
   }
@@ -421,7 +428,11 @@ class PlaybackSession(private val context:Context,initial:Channel,private val sc
   retuneJob?.cancel();requestedAutoplay=autoplay
   timeoutJob?.cancel();retryJob?.cancel();prepareJob?.cancel();stableJob?.cancel()
   val routeChanged=current.id!=channel.id||routeIndex!=index
-  current=channel;routeIndex=index;aspect=app.prefs.routeAspect(aspectKey(channel,index));uhdSettleJob?.cancel();uhdSettled=false;if(routeChanged){videoAspect=0f;uhd=false;ready=false;rendered=false};tuneSerial++
+  val retained=beforeRetune!=null&&surfaceHasFrame
+  firstFrameBudgetMs=if(retained)RETAINED_FIRST_FRAME_BUDGET_MS else stallTimeoutMillis
+  current=channel;routeIndex=index;aspect=app.prefs.routeAspect(aspectKey(channel,index));uhdSettleJob?.cancel();uhdSettled=false
+  if(routeChanged){ready=false;rendered=false;videoWidth=0;videoHeight=0;videoAspect=0f;uhd=false}
+  tuneSerial++
   if(beforeRetune!=null&&foreground){
    rendered=false
    retuneJob=scope.launch(start=CoroutineStart.UNDISPATCHED){beforeRetune?.invoke();ensureActive();if(!closed&&foreground)attemptPrepared(channel,index,autoplay)}

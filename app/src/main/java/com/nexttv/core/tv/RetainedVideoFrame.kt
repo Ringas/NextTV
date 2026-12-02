@@ -14,6 +14,18 @@ import androidx.compose.runtime.*
 import android.view.View
 import android.view.ViewGroup
 
+/** A fully black HDR/PixelCopy result is not a usable retained frame. */
+private const val MIN_BLACK_FRAME_VARIATION=6
+private fun hasVisibleFrame(frame:Bitmap):Boolean{
+ var low=255;var high=0
+ for(y in 1..7)for(x in 1..11){
+  val pixel=frame[frame.width*x/12,frame.height*y/8]
+  val value=(android.graphics.Color.red(pixel)+android.graphics.Color.green(pixel)+android.graphics.Color.blue(pixel))/3
+  low=minOf(low,value);high=maxOf(high,value)
+ }
+ return high-low>=MIN_BLACK_FRAME_VARIATION
+}
+
 /** Captures the actual video surface, independently of PlayerView's reset shutter. */
 internal class RetainedVideoFrame {
  var surfaceRoot:View?=null
@@ -49,9 +61,10 @@ internal class RetainedVideoFrame {
    if(inFlight!=request)return
    inFlight=0
    lastCaptureMs=android.os.SystemClock.elapsedRealtime()-started
-   lastResult=if(success)"success" else "fail"
+   val usable=success&&hasVisibleFrame(output)
+   lastResult=when{!success->"fail";!usable->"black";else->"success"}
    val need=latestNeed
-   if(success&&requestedGeneration==generation&&need?.invoke()==true){bitmap=output;captureVersion++}
+   if(usable&&requestedGeneration==generation&&need?.invoke()==true){bitmap=output;captureVersion++}
    else if(requestedGeneration!=generation&&need?.invoke()==true)capture(replace=true,stillNeeded=need)
   }
   if(surface is SurfaceView&&Build.VERSION.SDK_INT>=24){
