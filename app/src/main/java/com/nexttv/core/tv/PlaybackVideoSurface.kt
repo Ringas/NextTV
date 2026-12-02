@@ -2,11 +2,9 @@
 @file:androidx.annotation.OptIn(androidx.media3.common.util.UnstableApi::class)
 package com.nexttv.core.tv
 
-import android.graphics.Color
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxScope
-import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -14,7 +12,14 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.width
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.SideEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clipToBounds
@@ -22,6 +27,7 @@ import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.viewinterop.AndroidView
+import androidx.compose.ui.zIndex
 import androidx.media3.common.Player
 
 /**
@@ -109,39 +115,108 @@ internal fun playbackContentScale(aspect: Int): ContentScale = when (aspect.coer
 }
 
 /**
- * Real video resize policy through the lean [AspectRatioVideoLayout].
+ * Two alternating SurfaceViews keep the previous channel's last decoded frame
+ * on screen while the next player starts.
  *
- * The Compose frame owns the black bars; resizeMode only decides how the source
- * fills that target frame. Keep-last-frame is handled by the retained bitmap
- * overlay, so no PlayerView shutter is needed.
+ * PixelCopy cannot read TCL's 4K HLG layer (it returns pure black), so the old
+ * *surface* itself is the retained frame. The new player is attached to the
+ * other layer; the old layer stays composed above it until the new layer has
+ * rendered its first frame.
+ *
+ * When 换台保留画面 is off the active layer is reused and the player detaches
+ * from it, so a switch goes through black immediately as requested.
  */
 @Composable internal fun PlaybackVideoSurface(
  player: Player,
  aspect: Int,
  sourceAspect: Float,
  retained: RetainedVideoFrame,
+ generation: Int,
+ keepFrame: Boolean,
+ rendered: Boolean,
+ videoWidth: Int = 0,
+ videoHeight: Int = 0,
  forceSurface: Boolean = false,
+ onPreviousFrame: (Boolean) -> Unit = {},
 ) {
  val context = LocalContext.current
  val root = LocalView.current
- val videoView = remember(context) { AspectRatioVideoLayout(context) }
- DisposableEffect(root, videoView, retained) {
-  retained.surfaceRoot = videoView
-  onDispose {
-   if (retained.surfaceRoot === videoView) retained.surfaceRoot = null
-   videoView.attachPlayer(null)
+ val layers = remember(context) { listOf(AspectRatioVideoLayout(context), AspectRatioVideoLayout(context)) }
+ var activeIndex by remember { mutableIntStateOf(0) }
+ var previousIndex by remember { mutableIntStateOf(-1) }
+ var activePlayer by remember { mutableStateOf<Player?>(null) }
+ var previousPlayer by remember { mutableStateOf<Player?>(null) }
+ var activeHasFrame by remember { mutableStateOf(false) }
+
+ LaunchedEffect(generation) {
+  val hadFrame = activeHasFrame
+  activeHasFrame = false
+  if (keepFrame && hadFrame) {
+   // Keep the layer that really showed a frame; start the new player on the
+   // other layer so the old buffer is never detached or resized.
+   previousIndex = activeIndex
+   previousPlayer = activePlayer
+   activeIndex = 1 - activeIndex
+  } else if (!keepFrame) {
+   previousIndex = -1
+   previousPlayer = null
+  }
+  activePlayer = player
+ }
+
+ LaunchedEffect(rendered, activeIndex) {
+  if (rendered) {
+   activeHasFrame = true
+   if (previousIndex == 1 - activeIndex) {
+    // Let the composer present two frames before dropping the old layer.
+    withFrameNanos {}
+    withFrameNanos {}
+    previousIndex = -1
+    previousPlayer = null
+   }
   }
  }
+
+ LaunchedEffect(keepFrame) {
+  if (!keepFrame) {
+   previousIndex = -1
+   previousPlayer = null
+  }
+ }
+
+ DisposableEffect(root, retained, activeIndex) {
+  retained.surfaceRoot = layers[activeIndex]
+  onDispose {
+   if (retained.surfaceRoot === layers[activeIndex]) retained.surfaceRoot = null
+  }
+ }
+
+ SideEffect { onPreviousFrame(previousIndex >= 0) }
+
  Box(Modifier.fillMaxSize().clipToBounds(), contentAlignment = Alignment.Center) {
-  AndroidView(
-   factory = { videoView },
-   modifier = Modifier.fillMaxSize().clipToBounds(),
-   update = { view ->
-    view.attachPlayer(player)
-    view.forceSurface = forceSurface
-    view.resizeMode = playerResizeMode(aspect, forceSurface)
-    view.videoAspect = sourceAspect
-   },
-  )
+  layers.forEachIndexed { index, view ->
+   AndroidView(
+    factory = { view },
+    modifier = Modifier.fillMaxSize().clipToBounds().zIndex(if (index == previousIndex) 1f else 0f),
+    update = { target ->
+     when {
+      index == activeIndex -> {
+       target.attachPlayer(activePlayer)
+       target.forceSurface = forceSurface
+       target.resizeMode = playerResizeMode(aspect, forceSurface)
+       target.videoAspect = sourceAspect
+       target.setVideoSize(videoWidth, videoHeight)
+       if (previousIndex < 0) target.bringToFront()
+      }
+      index == previousIndex -> {
+       // Do not touch player, aspect or buffer size: this SurfaceView is the
+       // retained frame and any reattach can clear it.
+       target.bringToFront()
+      }
+      else -> target.attachPlayer(null)
+     }
+    },
+   )
+  }
  }
 }
