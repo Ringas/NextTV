@@ -48,6 +48,8 @@ internal class AspectRatioVideoLayout(context: Context) : FrameLayout(context) {
     private var hostMode:Boolean?=null
     private var videoWidth=0
     private var videoHeight=0
+    /** 只有收到新播放器自己的首帧后才允许显示，避免空 Surface 盖住保留画面。 */
+    private var revealed=false
 
     var resizeMode = RESIZE_FIT
         set(value) {
@@ -84,10 +86,11 @@ internal class AspectRatioVideoLayout(context: Context) : FrameLayout(context) {
         surface.holder.addCallback(object : SurfaceHolder.Callback {
             override fun surfaceCreated(holder: SurfaceHolder) {
                 // A SurfaceView can be recreated (density/frame change) without
-                // Media3 knowing. Re-attach so the codec never keeps a dead surface.
-                val player = attachedPlayer ?: return
+                // Media3 knowing. Re-attach now that the surface is real; a player
+                // attached before recreation would otherwise never get a frame.
                 if (hostMode == true) return
-                runCatching { player.setVideoSurfaceView(surface) }
+                hostMode = null
+                syncHost()
             }
             override fun surfaceChanged(holder: SurfaceHolder, format: Int, width: Int, height: Int) {}
             override fun surfaceDestroyed(holder: SurfaceHolder) {}
@@ -124,28 +127,55 @@ internal class AspectRatioVideoLayout(context: Context) : FrameLayout(context) {
     }
 
     /**
-     * SurfaceView is a separate compositor layer. Hiding only this FrameLayout
-     * is not enough: the child SurfaceView keeps its layer alive in
-     * SurfaceFlinger. Hide the child explicitly so the retained 720P layer
-     * cannot stay above the new 4K layer after the hand-off.
+     * Prepare a recycled layer without showing it. The surface must exist so the
+     * new decoder can render into it, but alpha stays 0 until the player reports
+     * its own first frame. Showing an empty opaque SurfaceView here was the
+     * source of the short black flash on every channel switch.
      */
-    fun setLayerVisible(visible: Boolean) {
-        // Keep both SurfaceViews alive. Setting GONE destroys the SurfaceView
-        // window; when that layer becomes active again the player attaches to a
-        // surface that is still being recreated, and the decoder runs with no
-        // presented frame. Alpha only hides the layer while preserving its
-        // buffer and surface generation.
+    fun prepareLayer() {
+        revealed = false
         visibility = View.VISIBLE
-        if (!visible) {
+        applyAlpha()
+    }
+
+    /** Show the layer only after its new player has produced a frame. */
+    fun revealLayer() {
+        revealed = true
+        visibility = View.VISIBLE
+        applyAlpha()
+        bringToFront()
+    }
+
+    /**
+     * Keep a previous frame on screen while the next player warms up. Alpha
+     * hides the layer but preserves its last buffer.
+     */
+    fun showRetained() {
+        revealed = true
+        visibility = View.VISIBLE
+        applyAlpha()
+    }
+
+    /**
+     * Drop the retained layer after the hand-off. Keeping a second 4K Surface
+     * alive with alpha 0 forces an extra composited layer and costs bandwidth
+     * on phones, so the steady state must return to one video layer.
+     */
+    fun releaseLayer() {
+        revealed = false
+        surface.alpha = 0f
+        texture.alpha = 0f
+        visibility = View.GONE
+    }
+
+    private fun applyAlpha() {
+        if (hostMode == true) {
             surface.alpha = 0f
-            texture.alpha = 0f
-        } else if (hostMode == true) {
-            surface.alpha = 0f
-            texture.alpha = 1f
+            texture.alpha = if (revealed) 1f else 0f
             texture.visibility = View.VISIBLE
         } else {
             texture.alpha = 0f
-            surface.alpha = 1f
+            surface.alpha = if (revealed) 1f else 0f
             surface.visibility = View.VISIBLE
         }
     }
@@ -172,22 +202,23 @@ internal class AspectRatioVideoLayout(context: Context) : FrameLayout(context) {
     private fun syncHost() {
         val player = attachedPlayer ?: return
         val wantTexture = resizeMode == RESIZE_FILL && !forceSurface
-        if (hostMode == wantTexture) return
+        // A destroyed/recreated SurfaceView is not usable yet. Leave the player
+        // attached and let surfaceCreated() call back into syncHost() when valid.
+        if (!wantTexture && !surface.holder.surface.isValid) return
+        if (hostMode == wantTexture) {
+            applyAlpha()
+            return
+        }
         hostMode = wantTexture
         if (wantTexture) {
             runCatching { player.clearVideoSurfaceView(surface) }
-            surface.alpha = 0f
-            texture.alpha = 1f
-            texture.visibility = View.VISIBLE
             texture.setTransform(null)
             runCatching { player.setVideoTextureView(texture) }
         } else {
             runCatching { player.clearVideoTextureView(texture) }
-            texture.alpha = 0f
-            surface.alpha = 1f
-            surface.visibility = View.VISIBLE
             runCatching { player.setVideoSurfaceView(surface) }
         }
+        applyAlpha()
         requestLayout()
     }
 
