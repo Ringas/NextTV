@@ -4,6 +4,7 @@ package com.nexttv.core.tv
 import android.content.Context
 import android.graphics.Color
 import android.graphics.PixelFormat
+import android.view.SurfaceHolder
 import android.view.SurfaceView
 import android.view.TextureView
 import android.view.View
@@ -18,8 +19,12 @@ import kotlin.math.roundToInt
  * spike in the channel rail or EPG no longer drops video frames. The trade-off
  * is that SurfaceView cannot stretch a 4:3 source to a 16:9 window, so 填充
  * keeps the old TextureView path (identity transform = stretch). All other
- * modes use SurfaceView sized to the source aspect and cropped by the frame's
+ * modes use SurfaceView sized to the source video and cropped by the frame's
  * black masks.
+ *
+ * The holder's buffer is pinned to the decoded width/height. HS/HLG 4K streams
+ * on TCL otherwise allocate a 1920x1080 buffer and let the composer stretch it,
+ * which makes Media3's 3840x2160 content crop disagree with the buffer.
  */
 internal class AspectRatioVideoLayout(context: Context) : FrameLayout(context) {
     companion object {
@@ -41,6 +46,8 @@ internal class AspectRatioVideoLayout(context: Context) : FrameLayout(context) {
     }
     private var attachedPlayer: Player? = null
     private var hostMode:Boolean?=null
+    private var videoWidth=0
+    private var videoHeight=0
 
     var resizeMode = RESIZE_FIT
         set(value) {
@@ -74,8 +81,32 @@ internal class AspectRatioVideoLayout(context: Context) : FrameLayout(context) {
     init {
         setBackgroundColor(Color.BLACK)
         clipChildren = false
+        surface.holder.addCallback(object : SurfaceHolder.Callback {
+            override fun surfaceCreated(holder: SurfaceHolder) {
+                // A SurfaceView can be recreated (density/frame change) without
+                // Media3 knowing. Re-attach so the codec never keeps a dead surface.
+                val player = attachedPlayer ?: return
+                if (hostMode == true) return
+                runCatching { player.setVideoSurfaceView(surface) }
+            }
+            override fun surfaceChanged(holder: SurfaceHolder, format: Int, width: Int, height: Int) {}
+            override fun surfaceDestroyed(holder: SurfaceHolder) {}
+        })
         addView(surface, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.MATCH_PARENT))
         addView(texture, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.MATCH_PARENT))
+    }
+
+    /**
+     * Pin the Surface buffer to the real decoded frame. Without this a HDR 4K
+     * channel gets a screen-sized buffer and a 4K content crop on the same layer.
+     */
+    fun setVideoSize(width: Int, height: Int) {
+        if (width <= 0 || height <= 0) return
+        if (videoWidth == width && videoHeight == height) return
+        videoWidth = width
+        videoHeight = height
+        runCatching { surface.holder.setFixedSize(width, height) }
+        requestLayout()
     }
 
     fun attachPlayer(player: Player?) {
@@ -89,8 +120,10 @@ internal class AspectRatioVideoLayout(context: Context) : FrameLayout(context) {
     }
 
     private fun detachHost() {
-        attachedPlayer?.clearVideoSurfaceView(surface)
-        attachedPlayer?.clearVideoTextureView(texture)
+        // The previous layer is deliberately left attached when a channel switch
+        // keeps its last frame. Its player may already be released by then.
+        runCatching { attachedPlayer?.clearVideoSurfaceView(surface) }
+        runCatching { attachedPlayer?.clearVideoTextureView(texture) }
         hostMode = null
     }
 
@@ -101,16 +134,16 @@ internal class AspectRatioVideoLayout(context: Context) : FrameLayout(context) {
         if (hostMode == wantTexture) return
         hostMode = wantTexture
         if (wantTexture) {
-            player.clearVideoSurfaceView(surface)
+            runCatching { player.clearVideoSurfaceView(surface) }
             surface.visibility = View.GONE
             texture.visibility = View.VISIBLE
             texture.setTransform(null)
-            player.setVideoTextureView(texture)
+            runCatching { player.setVideoTextureView(texture) }
         } else {
-            player.clearVideoTextureView(texture)
+            runCatching { player.clearVideoTextureView(texture) }
             texture.visibility = View.GONE
             surface.visibility = View.VISIBLE
-            player.setVideoSurfaceView(surface)
+            runCatching { player.setVideoSurfaceView(surface) }
         }
         requestLayout()
     }

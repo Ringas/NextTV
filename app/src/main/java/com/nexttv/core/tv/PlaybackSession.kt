@@ -58,6 +58,9 @@ class PlaybackSession(private val context:Context,initial:Channel,private val sc
  var aspect by mutableIntStateOf(initialAspect.coerceIn(0,ASPECT_MAX));private set
  /** Source display aspect from Media3; 0 until the first video size is known. */
  var videoAspect by mutableFloatStateOf(0f);private set
+ /** Real decoded video size. Surface buffers must match it or 4K is cropped/scaled twice. */
+ var videoWidth by mutableIntStateOf(0);private set
+ var videoHeight by mutableIntStateOf(0);private set
  /** True once the selected video track is 4K/UHD; drives preload/probe/surface policy. */
  var uhd by mutableStateOf(false);private set
  /** 4K is still in its settle window; preload/probe stay quiet until it is stable. */
@@ -73,6 +76,7 @@ class PlaybackSession(private val context:Context,initial:Channel,private val sc
  }
  private fun recordVideoAspect(width:Int,height:Int,ratio:Float){
   if(width>0&&height>0){
+   videoWidth=width;videoHeight=height
    videoAspect=width*ratio.coerceAtLeast(0f)/height
    uhd=isUhdVideo(width,height)
   }
@@ -421,7 +425,7 @@ class PlaybackSession(private val context:Context,initial:Channel,private val sc
   retuneJob?.cancel();requestedAutoplay=autoplay
   timeoutJob?.cancel();retryJob?.cancel();prepareJob?.cancel();stableJob?.cancel()
   val routeChanged=current.id!=channel.id||routeIndex!=index
-  current=channel;routeIndex=index;aspect=app.prefs.routeAspect(aspectKey(channel,index));uhdSettleJob?.cancel();uhdSettled=false;if(routeChanged){videoAspect=0f;uhd=false;ready=false;rendered=false};tuneSerial++
+  current=channel;routeIndex=index;aspect=app.prefs.routeAspect(aspectKey(channel,index));uhdSettleJob?.cancel();uhdSettled=false;if(routeChanged){ready=false;rendered=false};tuneSerial++
   if(beforeRetune!=null&&foreground){
    rendered=false
    retuneJob=scope.launch(start=CoroutineStart.UNDISPATCHED){beforeRetune?.invoke();ensureActive();if(!closed&&foreground)attemptPrepared(channel,index,autoplay)}
