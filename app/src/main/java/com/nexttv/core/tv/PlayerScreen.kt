@@ -75,9 +75,14 @@ private fun aspectSummary(mode:Int)=aspectName(mode)
  androidx.activity.compose.ReportDrawnWhen{engine.rendered}
  val retained=remember{RetainedVideoFrame()}
  var previousSurface by remember{mutableStateOf(false)}
+ // engine.surfaceHasFrame 每次 attempt 都会清零，而画面层把旧层举到前面要等一次
+ // recomposition。中间这两帧里旧画面其实在屏上，黑幕却按"没有画面"判成 true，
+ // 于是换台会闪一下黑——用一次"曾经出过画"的粘性状态挡住这个空窗。
+ var hadFrame by remember{mutableStateOf(false)}
+ LaunchedEffect(engine.rendered,keepFrame){if(engine.rendered)hadFrame=true;if(!keepFrame)hadFrame=false}
  val frameOpacity=remember{androidx.compose.animation.core.Animatable(1f)}
  val revealOpacity=remember{androidx.compose.animation.core.Animatable(1f)}
- DisposableEffect(engine,context){val activity=context as TvActivity;activity.videoFrameDiagnostics={retained.diagnostics().put("visible",retained.bitmap!=null&&keepFrame).put("opacity",frameOpacity.value).put("captureVersion",retained.captureVersion).put("surfaceHasFrame",engine.surfaceHasFrame).put("previousSurface",previousSurface).put("blackCover",videoTransitionNeedsCover(keepFrame,retained.bitmap!=null||previousSurface,engine.surfaceHasFrame,engine.rendered)&&revealOpacity.value>.01f)};onDispose{activity.videoFrameDiagnostics=null}}
+ DisposableEffect(engine,context){val activity=context as TvActivity;activity.videoFrameDiagnostics={retained.diagnostics().put("visible",retained.bitmap!=null&&keepFrame).put("opacity",frameOpacity.value).put("captureVersion",retained.captureVersion).put("surfaceHasFrame",engine.surfaceHasFrame).put("previousSurface",previousSurface).put("blackCover",videoTransitionNeedsCover(keepFrame,retained.bitmap!=null||previousSurface||hadFrame,engine.surfaceHasFrame,engine.rendered)&&revealOpacity.value>.01f)};onDispose{activity.videoFrameDiagnostics=null}}
  // Only install the retain gate when keep-frame is active. A non-null
  // beforeRetune forces every zap through an async retune job; with keepFrame
  // off (emulator) that raced continuous channel changes into a black surface.
@@ -309,7 +314,7 @@ private fun aspectSummary(mode:Int)=aspectName(mode)
    )
    retained.bitmap?.takeIf{keepFrame}?.let{frame->androidx.compose.foundation.Image(frame.asImageBitmap(),null,Modifier.fillMaxSize().graphicsLayer{alpha=frameOpacity.value}.background(Color.Black),contentScale=playbackContentScale(engine.aspect))}
   }
-  if(videoTransitionNeedsCover(keepFrame,retained.bitmap!=null||previousSurface,engine.surfaceHasFrame,engine.rendered))Box(Modifier.fillMaxSize().graphicsLayer{alpha=revealOpacity.value}.background(Color.Black))
+  if(videoTransitionNeedsCover(keepFrame,retained.bitmap!=null||previousSurface||hadFrame,engine.surfaceHasFrame,engine.rendered))Box(Modifier.fillMaxSize().graphicsLayer{alpha=revealOpacity.value}.background(Color.Black))
   Box(Modifier.fillMaxSize().pointerInput(Unit){awaitPointerEventScope{var secondaryHeld=false;while(true){val event=awaitPointerEvent(PointerEventPass.Initial);if(event.type==PointerEventType.Press&&event.buttons.isSecondaryPressed){secondaryHeld=true;showBars(true)};if(secondaryHeld){event.changes.forEach{it.consume()};if(event.type==PointerEventType.Release)secondaryHeld=false};if(actionsVisible&&(event.type==PointerEventType.Press||event.type==PointerEventType.Scroll))deadline=System.currentTimeMillis()+InteractionStyle.actionsMillis}}}.pointerInput(side,bars){detectTapGestures(onLongPress={showBars(true)},onTap={if(side||actionsVisible)dismissOverlays()else openSide()})})
   if(engine.loading&&!(engine.quietRecovery&&(engine.surfaceHasFrame||retained.bitmap!=null||previousSurface))&&engine.error.isBlank())Column(Modifier.align(Alignment.Center).padding(horizontal=36.dp,vertical=24.dp),horizontalAlignment=Alignment.CenterHorizontally){if(app.prefs.reduceMotion)AppText("◌",fontSize=InteractionStyle.title,color=androidx.compose.ui.graphics.Color.White)else TvLoadingRing(Modifier.size(42.dp));AppText("正在连接…",shadow=androidx.compose.ui.graphics.Shadow(Color.Black,androidx.compose.ui.geometry.Offset(0f,1f),4f),fontSize=InteractionStyle.body,color=androidx.compose.ui.graphics.Color.White,modifier=Modifier.padding(top=12.dp))}
   if(engine.error.isNotBlank()){
