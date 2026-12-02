@@ -82,6 +82,10 @@ private data class Startup(
     val prepareMs: Long,
     val packetMs: Long,
     val frameMs: Long,
+    val packetNote: String = "",
+    val pullMs: Long = 0L,
+    val decodeMs: Long = 0L,
+    val decoderInitMs: Long = 0L,
 )
 
 private data class DetailSnapshot(
@@ -363,6 +367,12 @@ private fun DiagnosticsBody(snapshot: DetailSnapshot, scale: Float, singleColumn
     }
 }
 
+private fun packetLabel(startup: Startup): String = when {
+    startup.packetMs > 0L -> secondsLabel(startup.packetMs)
+    startup.packetNote.isBlank() -> "—"
+    else -> "—（${startup.packetNote}）"
+}
+
 @Composable
 private fun StartupSection(startup: Startup, scale: Float) {
     SectionHeader("起播阶段", scale)
@@ -382,9 +392,17 @@ private fun StartupSection(startup: Startup, scale: Float) {
         Modifier.fillMaxWidth().padding(top = 1.dp),
         horizontalArrangement = Arrangement.SpaceBetween,
     ) {
-        AppText("解析 ${secondsLabel(startup.prepareMs)}", color = NextTvStyle.Muted, fontSize = 8.5.sp * scale, maxLines = 1)
-        AppText("首包 ${secondsLabel(startup.packetMs)}", color = NextTvStyle.Muted, fontSize = 8.5.sp * scale, maxLines = 1)
+        AppText("首字节 ${secondsLabel(startup.prepareMs)}", color = NextTvStyle.Muted, fontSize = 8.5.sp * scale, maxLines = 1)
+        AppText("首包 ${packetLabel(startup)}", color = NextTvStyle.Muted, fontSize = 8.5.sp * scale, maxLines = 1)
         AppText("首帧 ${secondsLabel(startup.frameMs)}", color = NextTvStyle.Muted, fontSize = 8.5.sp * scale, maxLines = 1)
+    }
+    if (startup.totalMs > 0 && (startup.pullMs > 0 || startup.decodeMs > 0)) {
+        val init = if (startup.decoderInitMs > 0) "（解码器初始化 ${secondsLabel(startup.decoderInitMs)}）" else ""
+        AppText(
+            "其中 拉流 ${secondsLabel(startup.pullMs)} · 解码 ${secondsLabel(startup.decodeMs)}$init",
+            modifier = Modifier.padding(top = 2.dp),
+            color = NextTvStyle.Muted, fontSize = 8.5.sp * scale, maxLines = 1,
+        )
     }
 }
 
@@ -494,11 +512,22 @@ private fun PlaybackSession.detailSnapshot(displayLabel: String): DetailSnapshot
     val bitrate = video?.bitrate?.takeIf { it > 0 } ?: 0
     val peak = peakVideoBitrateBps.takeIf { it > 0 }
     val totalMs = firstFrameMillis
+    // A dash without a reason reads as a sampling gap, so say which case it is.
+    val packetNote = when {
+        startupPacketMillis > 0L -> ""
+        readyAtMillis <= 0L -> "未见 READY"
+        firstFrameAtMillis > 0L && readyAtMillis >= firstFrameAtMillis -> "READY 晚于出画"
+        else -> ""
+    }
     val startup = Startup(
         totalMs = totalMs,
         prepareMs = startupPrepareMillis,
         packetMs = startupPacketMillis,
         frameMs = startupFrameMillis,
+        packetNote = packetNote,
+        pullMs = startupPullMillis,
+        decodeMs = startupDecodeMillis,
+        decoderInitMs = startupDecoderInitMillis,
     )
     val resolutionValue = video?.takeIf { it.height > 0 && it.width > 0 }?.let {
         resolutionLabel(it.height)
@@ -547,8 +576,23 @@ private fun PlaybackSession.detailSnapshot(displayLabel: String): DetailSnapshot
         "声道" to audioChannel,
         "解码器" to audioDecoderLabel.ifBlank { "—" },
     )
+    val hitDetail = when {
+        warmHitCount <= 0 -> ""
+        warmReadyHitCount >= warmHitCount -> "命中 $warmHitCount（就绪）"
+        else -> "命中 $warmHitCount（就绪 $warmReadyHitCount）"
+    }
+    // A hit while no slot budget exists cannot have been prepared, so say why
+    // instead of letting it read as a successful warm-up.
+    val preloadLabel = when {
+        warmSlotCount == 0 && uhdSettling -> listOfNotNull("已暂停·4K 稳定前不预热", hitDetail.ifBlank { null }).joinToString("，")
+        warmSlotCount == 0 -> "已关闭"
+        hitDetail.isBlank() -> "未命中"
+        else -> hitDetail
+    }
     val statusRows = listOf(
-        "缓冲" to secondsLabel(player.totalBufferedDuration.coerceAtLeast(0)),
+        // The ceiling is a soft target: while loading continues a live stream can
+        // sit slightly above it, so show it as a goal rather than a ratio.
+        "缓冲" to "${secondsLabel(player.totalBufferedDuration.coerceAtLeast(0))}（目标 ${secondsLabel(bufferTargetMillis)}）",
         "重缓冲" to "$rebufferCount 次 · ${secondsLabel(rebufferTimeMs)}",
         "丢帧" to "$droppedFrames 帧",
         "直播延迟" to liveOffset,
@@ -556,10 +600,11 @@ private fun PlaybackSession.detailSnapshot(displayLabel: String): DetailSnapshot
     )
     val stabilityRows = listOf(
         "重缓冲" to "$rebufferCount 次 · ${secondsLabel(rebufferTimeMs)}",
+        "卡顿率" to percentLabel(stallRatioPct),
         "最近重缓冲" to agoLabel(lastRebufferMs),
         "解码回退" to "$softwareAttempts 次",
         "音频重试" to "${audioRetryCount} 次",
-        "预加载" to if (warmHitCount > 0) "命中 $warmHitCount" else "未命中",
+        "预加载" to preloadLabel,
     )
     val routeRows = listOf(
         "线路" to routeText,
@@ -585,9 +630,13 @@ private fun PlaybackSession.detailSnapshot(displayLabel: String): DetailSnapshot
         appendLine("线路：$routeText · $protocol")
         appendLine("视频：${videoRows.joinToString(" | ") { "${it.first} ${it.second}" }}")
         appendLine("音频：${audioRows.joinToString(" | ") { "${it.first} ${it.second}" }}")
-        appendLine("起播：总计 ${secondsLabel(totalMs)}，解析 ${secondsLabel(startup.prepareMs)}，首包 ${secondsLabel(startup.packetMs)}，首帧 ${secondsLabel(startup.frameMs)}")
-        appendLine("状态：重缓冲 $rebufferCount 次 / ${secondsLabel(rebufferTimeMs)}，丢帧 $droppedFrames，直播延迟 $liveOffset")
-        appendLine("稳定性：解码回退 $softwareAttempts，音频重试 $audioRetryCount，预加载 ${if (warmHitCount > 0) "命中 $warmHitCount" else "未命中"}")
+        appendLine("起播：总计 ${secondsLabel(totalMs)}，首字节 ${secondsLabel(startup.prepareMs)}，首包 ${packetLabel(startup)}，首帧 ${secondsLabel(startup.frameMs)}")
+        if (startup.totalMs > 0 && (startup.pullMs > 0 || startup.decodeMs > 0)) {
+            val init = if (startup.decoderInitMs > 0) "，其中解码器初始化 ${secondsLabel(startup.decoderInitMs)}" else ""
+            appendLine("细分：拉流 ${secondsLabel(startup.pullMs)}，解码 ${secondsLabel(startup.decodeMs)}$init")
+        }
+        appendLine("状态：缓冲 ${secondsLabel(player.totalBufferedDuration.coerceAtLeast(0))}（目标 ${secondsLabel(bufferTargetMillis)}），重缓冲 $rebufferCount 次 / ${secondsLabel(rebufferTimeMs)}，卡顿率 ${percentLabel(stallRatioPct)}，丢帧 $droppedFrames，直播延迟 $liveOffset")
+        appendLine("稳定性：解码回退 $softwareAttempts，音频重试 $audioRetryCount，预加载 $preloadLabel")
         appendLine("环境：${environmentRows.joinToString(" | ") { "${it.first} ${it.second}" }}")
         append(diagnostics())
     }
@@ -623,6 +672,10 @@ private fun frameRateLabel(fps: Float): String = when {
 
 private fun secondsLabel(ms: Long): String =
     if (ms <= 0) "—" else String.format(Locale.ROOT, "%.1f s", ms / 1000.0)
+
+// Negative means "no frame yet", not a zero ratio.
+private fun percentLabel(pct: Double): String =
+    if (pct < 0) "—" else String.format(Locale.ROOT, "%.1f%%", pct)
 
 private fun agoLabel(at: Long): String {
     if (at <= 0L) return "—"
