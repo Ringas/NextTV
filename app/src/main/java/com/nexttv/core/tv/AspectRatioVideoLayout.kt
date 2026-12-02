@@ -100,15 +100,22 @@ internal class AspectRatioVideoLayout(context: Context) : FrameLayout(context) {
     }
 
     /**
-     * Pin the Surface buffer to the real decoded frame. Without this a HDR 4K
-     * channel gets a screen-sized buffer and a 4K content crop on the same layer.
+     * Pin the Surface buffer to the real decoded frame on the hardware UHD path.
+     * Without this a HDR 4K channel gets a screen-sized buffer and a 4K content
+     * crop on the same layer. Software decode (emulator / forced soft) must not
+     * use setFixedSize(3840×2160): several x86/Google stacks then report a first
+     * frame while compositing pure black.
      */
     fun setVideoSize(width: Int, height: Int) {
         if (width <= 0 || height <= 0) return
         if (videoWidth == width && videoHeight == height) return
         videoWidth = width
         videoHeight = height
-        runCatching { surface.holder.setFixedSize(width, height) }
+        if (forceSurface) {
+            runCatching { surface.holder.setFixedSize(width, height) }
+        } else {
+            runCatching { surface.holder.setSizeFromLayout() }
+        }
         requestLayout()
     }
 
@@ -127,17 +134,20 @@ internal class AspectRatioVideoLayout(context: Context) : FrameLayout(context) {
     }
 
     /**
-     * Prepare a recycled layer for a new decoder without compositing it.
+     * Prepare a recycled layer for a new decoder.
      *
-     * Use [View.INVISIBLE] (not VISIBLE + alpha 0). Many TV hardware composers
-     * (notably TCL) ignore View.alpha on SurfaceView because the buffer lives
-     * in a separate layer; a "transparent" empty surface still drew solid black
-     * for one frame on every channel switch. INVISIBLE keeps the Surface
-     * buffer alive for the codec while excluding the view from composition.
+     * [hideUntilFrame] is for retained-frame hand-off only: the new layer stays
+     * [View.INVISIBLE] so an empty SurfaceView cannot flash over the previous
+     * picture (View.alpha is ignored on many TV HWCs, including TCL).
+     *
+     * Cold start / no retained layer must stay VISIBLE. Decoding into an
+     * invisible SurfaceView then revealing it produces a sustained black frame
+     * on several emulator and software-decode paths even after
+     * onRenderedFirstFrame.
      */
-    fun prepareLayer() {
+    fun prepareLayer(hideUntilFrame: Boolean = false) {
         revealed = false
-        visibility = View.INVISIBLE
+        visibility = if (hideUntilFrame) View.INVISIBLE else View.VISIBLE
         surface.alpha = 1f
         texture.alpha = 1f
         applyHostVisibility()
@@ -168,13 +178,17 @@ internal class AspectRatioVideoLayout(context: Context) : FrameLayout(context) {
     /**
      * Drop the retained layer after the hand-off. Keeping a second 4K Surface
      * alive forces an extra composited layer, so the steady state returns to
-     * one video layer.
+     * one video layer. Always clear a pinned 4K buffer so the next attach
+     * (often 1080p) does not inherit a black fixed-size surface.
      */
     fun releaseLayer() {
         revealed = false
         visibility = View.GONE
         surface.alpha = 1f
         texture.alpha = 1f
+        videoWidth = 0
+        videoHeight = 0
+        runCatching { surface.holder.setSizeFromLayout() }
     }
 
     /** Which host child is the active video sink; independent of layer show/hide. */
