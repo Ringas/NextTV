@@ -11,40 +11,64 @@ import org.junit.Test
 class ChannelSwitchPolicyTest {
     private val all = (0 until 7).map { "c$it" }
 
-    @Test fun downStaysDownAndNeverWrapsAtTheEnd() {
-        assertEquals(listOf("c4", "c5", "c6"), ChannelSwitchPolicy.directionalIds(all, all, "c3", 1))
-        assertTrue(ChannelSwitchPolicy.directionalIds(all, all, "c6", 1).isEmpty())
-        assertTrue(ChannelSwitchPolicy.directionalIds(all, all, "c0", -1).isEmpty())
+    @Test fun downWrapsFromTheLastChannelToTheFirst() {
+        assertEquals(listOf("c4", "c5", "c6", "c0", "c1", "c2"),
+            ChannelSwitchPolicy.directionalIds(all, all, "c3", 1))
+        assertEquals(listOf("c0", "c1", "c2", "c3", "c4", "c5"),
+            ChannelSwitchPolicy.directionalIds(all, all, "c6", 1))
     }
 
-    @Test fun upStaysUpAndNeverWrapsAtTheStart() {
-        assertEquals(listOf("c2", "c1", "c0"), ChannelSwitchPolicy.directionalIds(all, all, "c3", -1))
-        assertEquals(listOf("c0"), ChannelSwitchPolicy.directionalIds(all, all, "c1", -1))
-        assertTrue(ChannelSwitchPolicy.directionalIds(all, all, "c0", -1).isEmpty())
+    @Test fun upWrapsFromTheFirstChannelToTheLast() {
+        assertEquals(listOf("c6", "c5", "c4", "c3", "c2", "c1"),
+            ChannelSwitchPolicy.directionalIds(all, all, "c0", -1))
+        assertEquals(listOf("c2", "c1", "c0", "c6", "c5", "c4"),
+            ChannelSwitchPolicy.directionalIds(all, all, "c3", -1))
+    }
+
+    @Test fun everyWalkCoversTheWholeLineupExactlyOnce() {
+        for (direction in listOf(-1, 1)) {
+            for (current in all) {
+                val walk = ChannelSwitchPolicy.directionalIds(all, all, current, direction)
+                assertEquals(all.size - 1, walk.size)
+                assertEquals(all.size - 1, walk.toSet().size)
+                assertFalse(current in walk)
+            }
+        }
     }
 
     @Test fun hiddenChannelAtTheHeadStillFindsTheFirstVisibleChannel() {
         val visible = listOf("c1", "c2", "c3", "c4", "c5", "c6")
         assertEquals(listOf("c1", "c2", "c3", "c4", "c5", "c6"),
             ChannelSwitchPolicy.directionalIds(all, visible, "c0", 1))
-        assertTrue(ChannelSwitchPolicy.directionalIds(all, visible, "c0", -1).isEmpty())
+        assertEquals(listOf("c6", "c5", "c4", "c3", "c2", "c1"),
+            ChannelSwitchPolicy.directionalIds(all, visible, "c0", -1))
     }
 
-    @Test fun hiddenChannelInTheMiddleStartsAtItsTrueNeighbour() {
+    @Test fun hiddenChannelInTheMiddleKeepsItsTrueNeighbours() {
         val visible = listOf("c0", "c2", "c3", "c4", "c5", "c6")
-        assertEquals(listOf("c2", "c3", "c4", "c5", "c6"),
+        assertEquals(listOf("c2", "c3", "c4", "c5", "c6", "c0"),
             ChannelSwitchPolicy.directionalIds(all, visible, "c1", 1))
-        assertEquals(listOf("c0"), ChannelSwitchPolicy.directionalIds(all, visible, "c1", -1))
+        assertEquals(listOf("c0", "c6", "c5", "c4", "c3", "c2"),
+            ChannelSwitchPolicy.directionalIds(all, visible, "c1", -1))
     }
 
-    @Test fun hiddenChannelAtTheTailHasNoForwardCandidate() {
+    @Test fun hiddenChannelAtTheTailStillHasAForwardCandidate() {
         val visible = listOf("c0", "c1", "c2", "c3", "c4", "c5")
-        assertTrue(ChannelSwitchPolicy.directionalIds(all, visible, "c6", 1).isEmpty())
+        assertEquals(listOf("c0", "c1", "c2", "c3", "c4", "c5"),
+            ChannelSwitchPolicy.directionalIds(all, visible, "c6", 1))
         assertEquals(listOf("c5", "c4", "c3", "c2", "c1", "c0"),
             ChannelSwitchPolicy.directionalIds(all, visible, "c6", -1))
     }
 
-    @Test fun fullLineupScanIsNotTruncatedToThree() {
+    @Test fun singleChannelLineupHasNoCandidate() {
+        assertTrue(ChannelSwitchPolicy.directionalIds(listOf("c0"), listOf("c0"), "c0", 1).isEmpty())
+    }
+
+    @Test fun unknownCurrentChannelHasNoCandidate() {
+        assertTrue(ChannelSwitchPolicy.directionalIds(all, all, "missing", 1).isEmpty())
+    }
+
+    @Test fun fullLineupWalkIsNotTruncatedToThree() {
         assertEquals(89, ChannelSwitchPolicy.directionalIds(
             (0 until 90).map { "c$it" }, (0 until 90).map { "c$it" }, "c0", 1).size)
     }

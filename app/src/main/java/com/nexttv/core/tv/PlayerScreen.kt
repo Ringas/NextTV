@@ -234,7 +234,8 @@ private fun aspectSummary(mode:Int)=aspectName(mode)
    val pending=digits;val generation=digitGeneration
    delay(CHANNEL_DIGIT_WAIT_MS)
    if(!foregroundUi||side||actionsVisible||dialog.isNotBlank()||generation!=digitGeneration||pending!=digits)return@LaunchedEffect
-   val c=app.channels.displayChannels.firstOrNull{it.number==pending.toIntOrNull()};digits=""
+   // 号码是永久属性、允许空号：输入了不存在的号就落到最接近的台，而不是把按键吞掉。
+   val c=app.channels.channelForNumber(pending.toIntOrNull()?:0);digits=""
    if(c!=null)engine.tune(c)else notice="没有该频道"
   }
  }

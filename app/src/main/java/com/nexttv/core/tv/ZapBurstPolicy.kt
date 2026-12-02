@@ -8,15 +8,17 @@ import com.nexttv.core.data.Channel
  * tunes and the picture trailed the keypresses by more than ten seconds (the
  * viewer reads that as "the key did nothing, then it hopped several channels").
  *
- * The burst is now resolved into a single logical target: the first press tunes
- * immediately (so a lone press still feels instant) and every further press
- * inside the window only re-computes the destination, which is applied once the
- * presses stop.
+ * The burst is now an anchor plus a step counter: the first press pins the
+ * anchor and tunes immediately (so a lone press still feels instant), and every
+ * further press only moves the counter, which re-computes the destination and
+ * retargets the in-flight tune. The viewer therefore always lands on the final
+ * channel of the run, never on an intermediate hop.
+ *
+ * (The original 220 ms quiet-window timer was removed: adb and several remotes
+ * deliver single presses 0.5-0.8 s apart, so the timer fired between two presses
+ * and every press still landed a channel.)
  */
 internal object ZapBurstPolicy {
-    /** Quiet time after the last press before the merged target is executed. */
-    const val MERGE_WINDOW_MILLIS = 220L
-
     /**
      * A burst keeps its anchor until the viewer has been quiet this long. A whole
      * merged run must stay one sequence even if an intermediate hop happens to
