@@ -33,10 +33,16 @@ internal object PreloadActivity {
 
 /** Two data loaders share the main playback looper/allocator. They do not create video decoders. */
 internal class DataPreloadPool(private val context:Context) {
- private companion object {
+ // Playback buffer shape lives here too, so the diagnostics dialog reports the
+ // same numbers the load control actually runs with.
+ internal companion object {
   const val KIND_SOURCE=0
   const val KIND_DEEP=1
   const val KIND_SHALLOW=2
+  const val PLAYBACK_MIN_BUFFER_MS=1_000L
+  const val PLAYBACK_MAX_BUFFER_MS=20_000L
+  const val PLAYBACK_FOR_PLAYBACK_MS=350L
+  const val PLAYBACK_AFTER_REBUFFER_MS=1_000L
  }
 
  private val thread=HandlerThread("NextTV-media").apply{start()}
@@ -50,7 +56,12 @@ internal class DataPreloadPool(private val context:Context) {
  val playbackLoadControl=DefaultLoadControl.Builder()
   // minBufferMs must be >= bufferForPlaybackAfterRebufferMs. The old 800 ms
   // value with a 1 s rebuffer made Media3 throw before the first frame.
-  .setBufferDurationsMs(1000,20000,350,1000)
+  .setBufferDurationsMs(
+   DataPreloadPool.PLAYBACK_MIN_BUFFER_MS.toInt(),
+   DataPreloadPool.PLAYBACK_MAX_BUFFER_MS.toInt(),
+   DataPreloadPool.PLAYBACK_FOR_PLAYBACK_MS.toInt(),
+   DataPreloadPool.PLAYBACK_AFTER_REBUFFER_MS.toInt(),
+  )
   .build()
  // 180 ms is enough for live TS/HLS to start; a 5 s preload ceiling keeps
  // neighbor channels from holding a 4K-sized byte budget.
