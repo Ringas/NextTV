@@ -176,11 +176,15 @@ internal fun playbackContentScale(aspect: Int): ContentScale = when (aspect.coer
    // player and go GONE, then layer 0 is reused. Releasing only the peer left
    // the new player attached to a GONE layer after a retain session.
    previousIndex = -1
+   previousPlayer?.let { if (it !== activePlayer) it.release() }
    previousPlayer = null
    layers.forEach { it.releaseLayer() }
    activeIndex = plan.activeIndex
   } else {
    previousIndex = plan.previousIndex
+   // A hand-off that was still on screen when the next key arrived must be
+   // released here; the session deliberately no longer releases it.
+   previousPlayer?.let { if (it !== activePlayer && it !== player) it.release() }
    previousPlayer = activePlayer
    activeIndex = plan.activeIndex
   }
@@ -237,6 +241,7 @@ internal fun playbackContentScale(aspect: Int): ContentScale = when (aspect.coer
      if (revealedGeneration == generation && activeIndex != previous) {
       layers[previous].releaseLayer()
       previousIndex = -1
+      previousPlayer?.release()
       previousPlayer = null
      }
     }
@@ -257,6 +262,7 @@ internal fun playbackContentScale(aspect: Int): ContentScale = when (aspect.coer
    layers.forEach { it.releaseLayer() }
    activeIndex = 0
    previousIndex = -1
+   previousPlayer?.let { if (it !== current) it.release() }
    previousPlayer = null
    revealedGeneration = -1
    activeHasFrame = false

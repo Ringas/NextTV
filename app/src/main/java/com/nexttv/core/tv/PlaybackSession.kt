@@ -497,10 +497,10 @@ class PlaybackSession(private val context:Context,initial:Channel,private val sc
   tuneSerial++
   if(beforeRetune!=null&&foreground){
    rendered=false
-   retuneJob=scope.launch(start=CoroutineStart.UNDISPATCHED){beforeRetune?.invoke();ensureActive();if(!closed&&foreground)attemptPrepared(channel,index,autoplay)}
+   retuneJob=scope.launch(start=CoroutineStart.UNDISPATCHED){beforeRetune?.invoke();ensureActive();if(!closed&&foreground)attemptPrepared(channel,index,autoplay,retained)}
   }else attemptPrepared(channel,index,autoplay)
  }
- private fun attemptPrepared(channel:Channel,index:Int,autoplay:Boolean=true){
+ private fun attemptPrepared(channel:Channel,index:Int,autoplay:Boolean=true,keepOld:Boolean=false){
   if(closed)return
   if(!foreground){current=channel;routeIndex=index;return}
   if(offline()||networkLost){
@@ -524,7 +524,11 @@ class PlaybackSession(private val context:Context,initial:Channel,private val sc
   activePlayer=target;surfaceHasFrame=false
   if(cached!=null){warmHits++;if(cached.ready)warmReadyHits++}else warmMisses++
   clearWarm()
-  old?.release();preloadPool.releaseBorrowed();decoderName="";softwareDecoder=false;audioDecoderName="";audioSoftwareDecoder=false
+  preloadPool.releaseBorrowed();decoderName="";softwareDecoder=false;audioDecoderName="";audioSoftwareDecoder=false
+  // 保留画面的双层交接：旧播放器一旦 release 就会从旧 SurfaceView 上解绑，
+  // 部分电视（TCL/海信）解绑后那一层直接刷成黑底——这就是换台仍会闪黑的根因。
+  // 保留路径下只把旧播放器静音停住，等新层真正出画、旧层被释放时再由画面层释放。
+  if(keepOld&&old!=null){runCatching{old.pause()}}else old?.release()
   val playbackStats=androidx.media3.exoplayer.analytics.PlaybackStatsListener(false){_,_->};statsListener=playbackStats;target.addAnalyticsListener(playbackStats)
   target.addAnalyticsListener(object:androidx.media3.exoplayer.analytics.AnalyticsListener {
    override fun onAudioDecoderInitialized(eventTime:androidx.media3.exoplayer.analytics.AnalyticsListener.EventTime,name:String,initializedTimestampMs:Long,initializationDurationMs:Long){
@@ -674,7 +678,7 @@ class PlaybackSession(private val context:Context,initial:Channel,private val sc
   if(uhd&&!uhdSettled)return
   val serial=tuneSerial
   val direction=direction
-  preloader.warm(current.id,direction){
+  preloader.warm(current.id,direction,shallowOnly=uhd){
    serial==tuneSerial&&!closed&&foreground&&replay==null&&!offline()&&!loading&&!recovering
   }
  }

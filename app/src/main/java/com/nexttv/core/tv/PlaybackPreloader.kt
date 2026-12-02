@@ -26,7 +26,12 @@ internal class PlaybackPreloader(
  }
  val confirmedFailureCount get()=unavailableWarmChannels.size
  fun clearFailures(){unavailableWarmChannels.clear()}
- suspend fun warm(channelId:String,direction:Int,stillCurrent:()->Boolean){
+ /**
+  * [shallowOnly] 用于 4K 当前频道：40 Mbps 的 HLS 已经把 Wi-Fi 预算吃掉大半，
+  * 此时再对邻居做深预热（预取分片）会直接和当前流抢带宽，实测 4K 每 2~3 分钟
+  * 就会重缓冲一次。浅预热只解析地址与线路，按钮按下时仍然能省掉路由探测。
+  */
+ suspend fun warm(channelId:String,direction:Int,shallowOnly:Boolean=false,stillCurrent:()->Boolean){
   val mode=app.prefs.preloadMode
   if(mode==0||!stillCurrent())return
   while(currentCoroutineContext().isActive&&stillCurrent()&&app.prefs.preloadMode==mode){
@@ -44,6 +49,7 @@ internal class PlaybackPreloader(
    val now=android.os.SystemClock.elapsedRealtime()
    unavailableWarmChannels.entries.removeAll{it.value.expiresAt<=now}
    val plan=effectiveTargets(settledChannels,PreloadPolicy.plan(settledChannels.size,settledIndex,direction,mode))
+    .let{list->if(shallowOnly)list.map{it.copy(deep=false)}else list}
     .filter{!app.prefs.hideUnavailableRoutes||RouteHealth.isChannelAvailable(settledChannels[it.index])}
    if(plan.isEmpty())return
    val keepIds=plan.mapTo(hashSetOf()){settledChannels[it.index].id}
