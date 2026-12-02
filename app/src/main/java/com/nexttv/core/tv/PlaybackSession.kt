@@ -201,10 +201,12 @@ class PlaybackSession(private val context:Context,initial:Channel,private val sc
  private var warmHits=0
  private var warmReadyHits=0
  private var warmMisses=0
+ /** 4K 最近一次重缓冲后的深预热冻结时刻：链路已经吃紧，先只做浅预热。 */
+ private var deepWarmBlockedUntil=0L
  fun diagnostics():String{
   val ratio=stallRatioPct
   val stall=if(ratio<0)"-" else java.lang.String.format(java.util.Locale.ROOT,"%.1f",ratio)
-  return "channel=${current.name}#${current.number} route=$routeIndex video=${videoWidth}x${videoHeight} uhd=$uhd settled=$uhdSettled warmSlots=$warmSlots prepared=${preloadPool.size()} deep=${preloadPool.deepCount()} shallow=${preloadPool.shallowCount()} readyIds=${preloadPool.readyIds()} confirmedWarmFailures=${preloader.confirmedFailureCount} hits=$warmHits readyHits=$warmReadyHits misses=$warmMisses firstFrameMs=$firstFrameMs pullMs=${startupPullMillis} decodeMs=${startupDecodeMillis} decInitMs=${startupDecoderInitMillis} bufMs=${player.totalBufferedDuration.coerceAtLeast(0)} bufTargetMs=$bufferTargetMillis stallPct=$stall softwareAttempts=${softwareAttempts.size} decoder=$decoderName software=$softwareDecoder audioDecoder=$audioDecoderName audioSoftware=$audioSoftwareDecoder pcm=${decoderPreferences.forcePcm} audioRetries=${audioRecoveryAttempts.size} failures=${recentFailures.joinToString(" | ")}"
+  return "channel=${current.name}#${current.number} route=$routeIndex video=${videoWidth}x${videoHeight} uhd=$uhd settled=$uhdSettled warmSlots=$warmSlots prepared=${preloadPool.size()} deep=${preloadPool.deepCount()} shallow=${preloadPool.shallowCount()} deepWarm=$deepWarmLabel readyIds=${preloadPool.readyIds()} confirmedWarmFailures=${preloader.confirmedFailureCount} hits=$warmHits readyHits=$warmReadyHits misses=$warmMisses firstFrameMs=$firstFrameMs pullMs=${startupPullMillis} decodeMs=${startupDecodeMillis} decInitMs=${startupDecoderInitMillis} bufMs=${player.totalBufferedDuration.coerceAtLeast(0)} bufTargetMs=$bufferTargetMillis stallPct=$stall softwareAttempts=${softwareAttempts.size} decoder=$decoderName software=$softwareDecoder audioDecoder=$audioDecoderName audioSoftware=$audioSoftwareDecoder pcm=${decoderPreferences.forcePcm} audioRetries=${audioRecoveryAttempts.size} failures=${recentFailures.joinToString(" | ")}"
  }
  internal fun currentFailureRecord(): RouteFailureRecord? = currentRoute?.let{RouteFailureJournal.get(routeKey(current,routeIndex))}
  internal fun recentFailureRecords(limit:Int=1): List<RouteFailureRecord> = RouteFailureJournal.recent(limit)
@@ -324,7 +326,7 @@ class PlaybackSession(private val context:Context,initial:Channel,private val sc
   override fun onPlaybackStateChanged(state:Int){if(!valid())return;ready=state==Player.STATE_READY
    if(ready&&readyAt==0L)readyAt=android.os.SystemClock.elapsedRealtime()
    if(ready){if(rendered){timeoutJob?.cancel();recoveryBudget.pause()};loadingJob?.cancel();loading=false;if(!recovering&&target.playWhenReady)error=""}
-   if(state==Player.STATE_BUFFERING){if(rendered&&target.playWhenReady)lastRebufferAt=android.os.SystemClock.elapsedRealtime();stableJob?.cancel();if(uhd){uhdSettled=false;uhdSettleJob?.cancel();warmJob?.cancel();clearWarm()};if(warmJob?.isActive==true){warmJob?.cancel();clearWarm()};if(foreground&&target.playWhenReady)watch(serial)}
+   if(state==Player.STATE_BUFFERING){if(rendered&&target.playWhenReady)lastRebufferAt=android.os.SystemClock.elapsedRealtime();stableJob?.cancel();if(uhd){uhdSettled=false;uhdSettleJob?.cancel();warmJob?.cancel();clearWarm();if(rendered)deepWarmBlockedUntil=PreloadDeepPolicy.backoffUntil(android.os.SystemClock.elapsedRealtime())};if(warmJob?.isActive==true){warmJob?.cancel();clearWarm()};if(foreground&&target.playWhenReady)watch(serial)}
    if(ready&&rendered){stableJob?.cancel();stableJob=scope.launch{delay(30000);if(valid()&&target.isPlaying){exhausted.clear();recoveryBudget.reset();videoFailedRoutes.clear();resetAutoHopWindow();recovery.reset(routeIndex);replayRecovery.reset(replayRoutes().indexOf(routeIndex))}};if(foreground&&replay==null&&warmJob?.isActive!=true)warmJob=scope.launch{delay(150);warm()}}
    if(state==Player.STATE_ENDED){
     // A normal end of a live feed is not a route failure. Recording it here
@@ -454,7 +456,7 @@ class PlaybackSession(private val context:Context,initial:Channel,private val sc
  fun playReplay(channel:Channel,program:Program):Boolean{recoveryBudget.reset();videoFailedRoutes.clear();resetAutoHopWindow();val i=preferredReplayRoute(channel,program,System.currentTimeMillis());if(i<0)return false;resumePosition=0;pendingPosition=null;replay=program;current=channel;replayRecovery.reset(replayRoutes().indexOf(i));exhausted.clear();recovery.reset(i);attempt(channel,i);return true}
  fun returnLive(){replay=null;tune(current)}
  fun tune(channel:Channel){direction=1;lastManualZapAt=android.os.SystemClock.elapsedRealtime();tuneChannel(channel)}
- private fun tuneChannel(channel:Channel){if(closed)return;recoveryBudget.reset();videoFailedRoutes.clear();resetAutoHopWindow();error="";recovering=false;quietRecovery=false;if(channel.id!=current.id){manualDecoderMode="auto";manualDecoderMime=null;lastVideoFormat=null};recentFailures.clear();if(channel.id!=current.id){softwareAttempts.clear();audioRecoveryAttempts.clear()};replay=null;pendingPosition=null;resumePosition=0;exhausted.clear()
+ private fun tuneChannel(channel:Channel){if(closed)return;recoveryBudget.reset();videoFailedRoutes.clear();resetAutoHopWindow();error="";recovering=false;quietRecovery=false;if(channel.id!=current.id){manualDecoderMode="auto";manualDecoderMime=null;lastVideoFormat=null;deepWarmBlockedUntil=0L};recentFailures.clear();if(channel.id!=current.id){softwareAttempts.clear();audioRecoveryAttempts.clear()};replay=null;pendingPosition=null;resumePosition=0;exhausted.clear()
   val index=preferredRoute(channel)
   recovery.reset(index);attempt(channel,index)
  }
@@ -673,14 +675,36 @@ class PlaybackSession(private val context:Context,initial:Channel,private val sc
   attempt(current,routeIndex,true)
  }
  private suspend fun warm(){
-  // 4K 只在起播未稳定前让路；稳定后按 warmSlots 预加载 1 个邻居，
-  // 且这一路预热随时可能被换台取消（attemptPrepared 里 cancel + clearWarm）。
+  // 4K 只在起播未稳定前让路；稳定后仍只预热 1 个邻居，且默认浅预热。
+  // 深预热要链路明显有余量（≥3× 当前 4K 码率且已缓冲 ≥8 s）才开启，
+  // 这样"能预加载"与"不影响当前换台/播放"才不冲突。
   if(uhd&&!uhdSettled)return
   val serial=tuneSerial
   val direction=direction
-  preloader.warm(current.id,direction,shallowOnly=uhd){
+  preloader.warm(current.id,direction,shallowOnly=uhd&&!deepWarmAllowed()){
    serial==tuneSerial&&!closed&&foreground&&replay==null&&!offline()&&!loading&&!recovering
   }
+ }
+ /** 4K 深预热闸门：重缓冲后 10 分钟内一律只做浅预热，避免继续抢带宽。 */
+ private fun deepWarmAllowed():Boolean{
+  if(!uhd)return true
+  val bitrate=peakVideoBitrate.takeIf{it>0}?:lastVideoFormat?.bitrate?.takeIf{it>0}?:0
+  val buffered=runCatching{player.totalBufferedDuration}.getOrDefault(0L)
+  return PreloadDeepPolicy.allowsDeep(
+   uhd=true,
+   throughputBps=bytesPerSecond*8,
+   videoBitrateBps=bitrate,
+   bufferedMs=buffered,
+   blockedUntil=deepWarmBlockedUntil,
+   now=android.os.SystemClock.elapsedRealtime(),
+  )
+ }
+ /** Why 4K is shallow right now, shown in the playback details panel. */
+ internal val deepWarmLabel get():String=when{
+  !uhd->"deep"
+  deepWarmBlockedUntil>android.os.SystemClock.elapsedRealtime()->"backoff"
+  !deepWarmAllowed()->"shallow"
+  else->"deep"
  }
  data class DecoderChoice(val id:String,val label:String,val detail:String,val enabled:Boolean=true)
  val selectedDecoderId get()=manualDecoderMode
