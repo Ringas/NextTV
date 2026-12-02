@@ -19,9 +19,8 @@ class PlaybackSession(private val context:Context,initial:Channel,private val sc
    get()=activeRef?.get()
    private set(value){activeRef=value?.let{java.lang.ref.WeakReference(it)}}
   internal var stallTimeoutMillis=12000L
-  private const val UHD_SETTLE_MS=15_000L
+  private const val UHD_SETTLE_MS=3_000L
   /** A retained hand-off may legitimately need to download a 30-40 Mbps 4K slice. */
-  private const val RETAINED_FIRST_FRAME_BUDGET_MS=30_000L
  }
  val app=App.get()
  var current by mutableStateOf(initial);private set
@@ -101,7 +100,15 @@ class PlaybackSession(private val context:Context,initial:Channel,private val sc
   current.id==id&&routeIndex==index&&replay?.start==replayStart
  }
  private val preloader=PlaybackPreloader(app,resources,preloadPool,sourceFactory,::preferredRoute)
- private val warmSlots get()=if(uhd&&!uhdSettled)0 else if(app.prefs.preloadMode==3)2 else if(app.prefs.preloadMode==0)0 else 1
+ private val warmSlots get()=when{
+  app.prefs.preloadMode==0->0
+  // 4K 起播阶段先把槽位让给当前频道；稳定后仍只预热 1 个邻居，避免多路 4K
+  // 同时拉流把当前频道的码率预算抢走（用户要求：能预加载，但不能影响换台）。
+  uhd&&!uhdSettled->0
+  uhd->1
+  app.prefs.preloadMode==3->2
+  else->1
+ }
  private val lastGoodRoutes=mutableMapOf<String,String>()
  private fun routeKey(channel:Channel,index:Int)=channel.playbackRoutes.getOrNull(index)?.healthKey.orEmpty()
  private fun aspectKey(channel:Channel,index:Int)=channel.playbackRoutes.getOrNull(index)?.healthKey?.takeIf{it.isNotBlank()}?:"${channel.id}#$index"
@@ -249,6 +256,8 @@ class PlaybackSession(private val context:Context,initial:Channel,private val sc
  }
  private var direction=1;private var closed=false;private var recovering=false
  private var autoChannelHops=0;private var softChannelHops=0
+ /** Last time the viewer asked for another channel themselves. */
+ private var lastManualZapAt=0L
  private var foreground=true;private var resumeMain=false;private var resumePosition=0L;private var pendingPosition:Long?=null
  private val recovery get()=playbackRecovery.liveRoutes
  private val replayRecovery get()=playbackRecovery.replayRoutes
@@ -444,8 +453,8 @@ class PlaybackSession(private val context:Context,initial:Channel,private val sc
  fun applyPreloadSetting(){warmJob?.cancel();clearWarm();preloader.clearFailures();warmJob=scope.launch{warm()}}
  fun playReplay(channel:Channel,program:Program):Boolean{recoveryBudget.reset();videoFailedRoutes.clear();resetAutoHopWindow();val i=preferredReplayRoute(channel,program,System.currentTimeMillis());if(i<0)return false;resumePosition=0;pendingPosition=null;replay=program;current=channel;replayRecovery.reset(replayRoutes().indexOf(i));exhausted.clear();recovery.reset(i);attempt(channel,i);return true}
  fun returnLive(){replay=null;tune(current)}
- fun tune(channel:Channel){direction=1;tuneChannel(channel)}
- private fun tuneChannel(channel:Channel){if(closed)return;recoveryBudget.reset();videoFailedRoutes.clear();resetAutoHopWindow();if(channel.id!=current.id){manualDecoderMode="auto";manualDecoderMime=null;lastVideoFormat=null};recentFailures.clear();if(channel.id!=current.id){softwareAttempts.clear();audioRecoveryAttempts.clear()};replay=null;pendingPosition=null;resumePosition=0;exhausted.clear()
+ fun tune(channel:Channel){direction=1;lastManualZapAt=android.os.SystemClock.elapsedRealtime();tuneChannel(channel)}
+ private fun tuneChannel(channel:Channel){if(closed)return;recoveryBudget.reset();videoFailedRoutes.clear();resetAutoHopWindow();error="";recovering=false;quietRecovery=false;if(channel.id!=current.id){manualDecoderMode="auto";manualDecoderMime=null;lastVideoFormat=null};recentFailures.clear();if(channel.id!=current.id){softwareAttempts.clear();audioRecoveryAttempts.clear()};replay=null;pendingPosition=null;resumePosition=0;exhausted.clear()
   val index=preferredRoute(channel)
   recovery.reset(index);attempt(channel,index)
  }
@@ -479,7 +488,10 @@ class PlaybackSession(private val context:Context,initial:Channel,private val sc
   timeoutJob?.cancel();retryJob?.cancel();prepareJob?.cancel();stableJob?.cancel()
   val routeChanged=current.id!=channel.id||routeIndex!=index
   val retained=beforeRetune!=null&&surfaceHasFrame
-  firstFrameBudgetMs=if(retained)RETAINED_FIRST_FRAME_BUDGET_MS else stallTimeoutMillis
+  // Software HEVC/AV1 needs far longer than a hardware decoder to paint 4K. The
+  // short budget killed the exact attempt the viewer asked for and then hopped.
+  val slowDecoder=softwareDecoder||manualDecoderMode=="software"
+  firstFrameBudgetMs=FirstFrameWatchdogPolicy.budgetMillis(retained,slowDecoder,stallTimeoutMillis)
   current=channel;routeIndex=index;aspect=app.prefs.routeAspect(aspectKey(channel,index));uhdSettleJob?.cancel();uhdSettled=false
   if(routeChanged){ready=false;rendered=false;videoWidth=0;videoHeight=0;videoAspect=0f;uhd=false}
   tuneSerial++
@@ -572,7 +584,11 @@ class PlaybackSession(private val context:Context,initial:Channel,private val sc
   while(nextRoute!=null&&!RouteHealth.isAvailable(current.playbackRoutes[nextRoute]))nextRoute=recovery.next(routeCount,nextRoute)
   val channel=current
   var searchPaused=false
-  val nextChannel=if(nextRoute==null){
+  // Auto-hop is for an idle viewer stuck on a dead channel. While the viewer is
+  // pressing next/prev, hopping as well is what made a quick zap run through
+  // several channels on its own.
+  val browsing=!AutoRecoveryPolicy.settledAfterManualZap(android.os.SystemClock.elapsedRealtime(),lastManualZapAt)
+  val nextChannel=if(nextRoute==null&&!browsing){
    exhausted+=channel.id
    val hide=app.prefs.hideUnavailableRoutes
    // Keep the failing channel at its original position. Appending it to the
@@ -599,7 +615,11 @@ class PlaybackSession(private val context:Context,initial:Channel,private val sc
   if(nextRoute==null&&nextChannel==null){
    quietRecovery=false;player.pause()
    val reason=message.ifBlank{"频道暂不可用"}
-   error=if(searchPaused)"自动切换已暂停，可稍后重试\n$reason" else "$reason\n暂无可用频道"
+   error=when{
+    browsing->"$reason\n刚刚手动换台，未自动跳台"
+    searchPaused->"自动切换已暂停，可稍后重试\n$reason"
+    else->"$reason\n暂无可用频道"
+   }
    return
   }
   retryJob=scope.launch{
@@ -630,8 +650,13 @@ class PlaybackSession(private val context:Context,initial:Channel,private val sc
   val channels=app.channels.displayChannels
   if(channels.isEmpty()||delta==0)return
   direction=if(delta<0)-1 else 1
-  val candidates=fallbackCandidates(current,channels)
-  val target=candidates.firstOrNull{!preloader.confirmedUnavailable(it)}?:candidates.firstOrNull()?:return
+  lastManualZapAt=android.os.SystemClock.elapsedRealtime()
+  val target=zapCandidate(
+   directional=fallbackCandidates(current,channels),
+   all=channels,
+   currentId=current.id,
+   blocked=preloader::confirmedUnavailable,
+  )?:return
   tuneChannel(target)
  }
  /** Retry the current channel/route without leaving the player. */
@@ -644,8 +669,8 @@ class PlaybackSession(private val context:Context,initial:Channel,private val sc
   attempt(current,routeIndex,true)
  }
  private suspend fun warm(){
-  // Pause only while 4K is setting up. Once stable, resume with the user's
-  // actual preload slots; whether to shrink them is a test-driven decision.
+  // 4K 只在起播未稳定前让路；稳定后按 warmSlots 预加载 1 个邻居，
+  // 且这一路预热随时可能被换台取消（attemptPrepared 里 cancel + clearWarm）。
   if(uhd&&!uhdSettled)return
   val serial=tuneSerial
   val direction=direction

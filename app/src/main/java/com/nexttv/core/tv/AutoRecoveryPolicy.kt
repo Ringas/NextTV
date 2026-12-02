@@ -15,6 +15,19 @@ internal object AutoRecoveryPolicy {
     const val MAX_CHANNEL_HOPS = 8
     const val MAX_SOFT_CHANNEL_HOPS = 1
 
+    /**
+     * How long after a manual zap the viewer still counts as browsing.
+     *
+     * While browsing, a channel that fails immediately must not walk the lineup:
+     * the viewer is pressing next/prev and expects each press to move exactly one
+     * channel. Two seconds covers the gap between two presses on a remote.
+     */
+    const val MANUAL_ZAP_SETTLE_MILLIS = 2_000L
+
+    /** True when the viewer has stopped zapping and an automatic hop is fair. */
+    fun settledAfterManualZap(now: Long, lastManualZapAt: Long): Boolean =
+        lastManualZapAt <= 0L || now - lastManualZapAt >= MANUAL_ZAP_SETTLE_MILLIS
+
     /** Never hop past the visible list; at least one candidate remains possible. */
     fun channelHopLimit(visibleCount: Int): Int =
         minOf(MAX_CHANNEL_HOPS, (visibleCount - 1).coerceAtLeast(1))

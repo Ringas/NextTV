@@ -168,26 +168,21 @@ internal fun playbackContentScale(aspect: Int): ContentScale = when (aspect.coer
  var revealedGeneration by remember { mutableIntStateOf(-1) }
 
  LaunchedEffect(generation, keepFrame) {
-  val hadFrame = activeHasFrame
+  val plan = surfacePlan(keepFrame, activeIndex, activeHasFrame)
   activeHasFrame = false
   revealedGeneration = -1
-  if (keepFrame && hadFrame) {
-   // Keep the layer that really showed a frame; start the new player on the
-   // other layer so the old buffer is never detached or resized.
-   previousIndex = activeIndex
-   previousPlayer = activePlayer
-   activeIndex = 1 - activeIndex
-  } else {
-   // Single-layer path (emulator / keep-frame off): always use layer 0 and
-   // fully drop the other layer. Leaving activeIndex on 1 after a prior
-   // retain session, or keeping a stale peer SurfaceView, produced sustained
-   // black across continuous zaps even after first-frame callbacks.
+  if (plan.detachAll) {
+   // Single-layer path (emulator / keep-frame off): both layers forget their
+   // player and go GONE, then layer 0 is reused. Releasing only the peer left
+   // the new player attached to a GONE layer after a retain session.
    previousIndex = -1
    previousPlayer = null
-   activeIndex = 0
-   layers.forEachIndexed { index, layer ->
-    if (index != 0) layer.releaseLayer()
-   }
+   layers.forEach { it.releaseLayer() }
+   activeIndex = plan.activeIndex
+  } else {
+   previousIndex = plan.previousIndex
+   previousPlayer = activePlayer
+   activeIndex = plan.activeIndex
   }
   if (activeIndex in layers.indices) layers[activeIndex].resetVideoSize()
   activePlayer = player
@@ -205,6 +200,9 @@ internal fun playbackContentScale(aspect: Int): ContentScale = when (aspect.coer
   val hideUntilFrame = previousIndex >= 0 && previousIndex != activeIndex
   layers[activeIndex].prepareLayer(hideUntilFrame = hideUntilFrame)
   layers[activeIndex].resetVideoSize()
+  // Host policy first, attach second: attaching before the TextureView/SurfaceView
+  // decision forced a mid-stream host swap on every tune.
+  layers[activeIndex].configure(forceSurface, preferTexture, playerResizeMode(aspect, forceSurface), sourceAspect)
   layers[activeIndex].attachPlayer(player)
  }
 
@@ -251,12 +249,22 @@ internal fun playbackContentScale(aspect: Int): ContentScale = when (aspect.coer
  }
 
  LaunchedEffect(keepFrame) {
-  if (!keepFrame) {
+  // Turns off mid-session when 4K software decode makes retain unsafe. Whatever
+  // was playing may still sit on layer 1; move it to layer 0 instead of hiding
+  // the only surface that holds the picture (that was a sustained black screen).
+  if (!keepFrame && (activeIndex != 0 || previousIndex >= 0)) {
+   val current = activePlayer
+   layers.forEach { it.releaseLayer() }
+   activeIndex = 0
    previousIndex = -1
    previousPlayer = null
-   activeIndex = 0
-   layers.forEachIndexed { index, layer ->
-    if (index != 0) layer.releaseLayer()
+   revealedGeneration = -1
+   activeHasFrame = false
+   if (current != null) {
+    layers[0].prepareLayer(hideUntilFrame = false)
+    layers[0].resetVideoSize()
+    layers[0].configure(forceSurface, preferTexture, playerResizeMode(aspect, forceSurface), sourceAspect)
+    layers[0].attachPlayer(current)
    }
   }
  }
@@ -290,11 +298,8 @@ internal fun playbackContentScale(aspect: Int): ContentScale = when (aspect.coer
       index == activeIndex -> {
        val hideUntilFrame = previous >= 0 && previous != activeIndex && revealedGeneration != generation
        if (revealedGeneration == generation) target.revealLayer() else target.prepareLayer(hideUntilFrame = hideUntilFrame)
+       target.configure(forceSurface, preferTexture, playerResizeMode(aspect, forceSurface), sourceAspect)
        target.attachPlayer(activePlayer)
-       target.forceSurface = forceSurface
-       target.preferTexture = preferTexture
-       target.resizeMode = playerResizeMode(aspect, forceSurface)
-       target.videoAspect = sourceAspect
        if (rendered) target.setVideoSize(videoWidth, videoHeight)
       }
       index == previous -> Unit // already handled above
