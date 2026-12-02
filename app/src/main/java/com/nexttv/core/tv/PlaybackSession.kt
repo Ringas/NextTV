@@ -117,9 +117,12 @@ class PlaybackSession(private val context:Context,initial:Channel,private val sc
  private var lastLoadMs=0L
  private var statsListener:androidx.media3.exoplayer.analytics.PlaybackStatsListener?=null
  internal val firstFrameMillis get()=firstFrameMs
- internal val startupPrepareMillis get()=if(tuneStarted==0L||firstByteAt<=0L)0L else (firstByteAt-tuneStarted).coerceAtLeast(0L)
- internal val startupPacketMillis get()=if(firstByteAt<=0L||readyAt<=0L)0L else (readyAt-firstByteAt).coerceAtLeast(0L)
- internal val startupFrameMillis get()=if(readyAt<=0L||firstFrameAt<=0L)0L else (firstFrameAt-readyAt).coerceAtLeast(0L)
+ // Phases are derived in one place so they never overlap and always sum to the total.
+ private val startupPhases get()=startupPhases(tuneStarted,firstByteAt,readyAt,firstFrameAt)
+ internal val startupTotalMillis get()=startupPhases.totalMs
+ internal val startupPrepareMillis get()=startupPhases.prepareMs
+ internal val startupPacketMillis get()=startupPhases.packetMs
+ internal val startupFrameMillis get()=startupPhases.frameMs
  internal val peakVideoBitrateBps get()=peakVideoBitrate
  internal val lastLoadMillis get()=lastLoadMs
  internal val lastRebufferAtMillis get()=lastRebufferAt
@@ -127,6 +130,10 @@ class PlaybackSession(private val context:Context,initial:Channel,private val sc
  internal val softwareVideoDecoder get()=softwareDecoder
  internal val audioRetryCount get()=audioRecoveryAttempts.size
  internal val warmHitCount get()=warmHits
+ /** Hits that came from a fully prepared slot; a hit without ready means no speed-up. */
+ internal val warmReadyHitCount get()=warmReadyHits
+ /** Live slot budget. Zero during the 4K settle window, so a hit cannot be prepared. */
+ internal val warmSlotCount get()=warmSlots
  internal val playbackStats get()=statsListener?.playbackStats
  private var decoderName=""
  private var softwareDecoder=false
