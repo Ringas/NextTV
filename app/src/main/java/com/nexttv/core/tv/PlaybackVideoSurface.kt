@@ -164,10 +164,12 @@ internal fun playbackContentScale(aspect: Int): ContentScale = when (aspect.coer
  var activePlayer by remember { mutableStateOf<Player?>(null) }
  var previousPlayer by remember { mutableStateOf<Player?>(null) }
  var activeHasFrame by remember { mutableStateOf(false) }
+ var revealedGeneration by remember { mutableIntStateOf(-1) }
 
  LaunchedEffect(generation) {
   val hadFrame = activeHasFrame
   activeHasFrame = false
+  revealedGeneration = -1
   if (keepFrame && hadFrame) {
    // Keep the layer that really showed a frame; start the new player on the
    // other layer so the old buffer is never detached or resized.
@@ -187,50 +189,49 @@ internal fun playbackContentScale(aspect: Int): ContentScale = when (aspect.coer
  // arrives. This second effect runs again on that arrival.
  LaunchedEffect(generation, player) {
   activePlayer = player
-  layers[activeIndex].setLayerVisible(true)
+  // Prepare, do not show. The new layer stays transparent above/below the
+  // retained frame until its own decoder reports a real first frame.
+  layers[activeIndex].prepareLayer()
   layers[activeIndex].resetVideoSize()
   layers[activeIndex].attachPlayer(player)
-  if (previousIndex < 0) layers[activeIndex].bringToFront()
- }
-
- fun releasePrevious(){
-  val previous = previousIndex
-  if (previous < 0 || previous == activeIndex) return
-  // Do this directly on the View tree. Waiting for the next Compose
-  // recomposition left the old SurfaceView window on screen for seconds when
-  // the main thread was busy with preloading.
-  layers[previous].setLayerVisible(false)
-  layers[activeIndex].setLayerVisible(true)
-  layers[activeIndex].bringToFront()
-  previousIndex = -1
-  previousPlayer = null
  }
 
  // Only the new player's own first-frame callback may drop the previous
  // layer. `rendered` is engine-wide and can still be true from the old
  // channel; using it here released the retained layer before the new player
  // had drawn, exposing a stale buffer from an earlier use of the active layer.
- LaunchedEffect(activePlayer, activeIndex, generation, previousIndex) {
-  val previous = previousIndex
-  val target = activePlayer
-  if (previous < 0 || previous == activeIndex || target == null) return@LaunchedEffect
+ LaunchedEffect(activePlayer, activeIndex, generation) {
+  val target = activePlayer ?: return@LaunchedEffect
   val firstFrame = CompletableDeferred<Unit>()
   val listener = object : Player.Listener {
    override fun onRenderedFirstFrame() {
+    // A late callback from the outgoing player must not reveal the new layer.
+    if (target !== activePlayer) return
     activeHasFrame = true
     if (!firstFrame.isCompleted) firstFrame.complete(Unit)
    }
   }
   target.addListener(listener)
   try {
-   withTimeoutOrNull(30_000) { firstFrame.await() }
-   // Timeout deliberately keeps the old layer. The session watchdog will
-   // retune; dropping to a stale buffer is worse than a longer hold.
-   if (firstFrame.isCompleted) {
-    withFrameNanos {}
-    withFrameNanos {}
-    releasePrevious()
+   val gotFrame = withTimeoutOrNull(30_000) { firstFrame.await() } != null
+   if (gotFrame && target === activePlayer) {
+    // First frame really exists in the new layer. Swap in one step: show it,
+    // then give the composer two frames before killing the retained layer.
+    revealedGeneration = generation
+    layers[activeIndex].revealLayer()
+    val previous = previousIndex
+    if (previous >= 0 && previous != activeIndex) {
+     withFrameNanos {}
+     withFrameNanos {}
+     if (revealedGeneration == generation && activeIndex != previous) {
+      layers[previous].releaseLayer()
+      previousIndex = -1
+      previousPlayer = null
+     }
+    }
    }
+   // Timeout deliberately keeps the old layer. The session watchdog will
+   // retune; a long hold is better than flashing a stale/empty buffer.
   } finally {
    target.removeListener(listener)
   }
@@ -265,30 +266,23 @@ internal fun playbackContentScale(aspect: Int): ContentScale = when (aspect.coer
     layers.forEachIndexed { index, target ->
      when {
       index == activeIndex -> {
-       target.setLayerVisible(true)
+       if (revealedGeneration == generation) target.revealLayer() else target.prepareLayer()
        target.attachPlayer(activePlayer)
        target.forceSurface = forceSurface
        target.resizeMode = playerResizeMode(aspect, forceSurface)
        target.videoAspect = sourceAspect
        if (rendered) target.setVideoSize(videoWidth, videoHeight)
-       if (previousIndex < 0) target.bringToFront()
       }
       index == previousIndex -> {
        // Do not touch player, aspect or buffer size: this SurfaceView is the
-       // retained frame and any reattach can clear it.
-       target.setLayerVisible(true)
-       target.bringToFront()
+       // retained frame and any reattach can clear it. Keep it above the new
+       // layer only while the new player is still transparent.
+       target.showRetained()
+       if (revealedGeneration != generation) target.bringToFront()
       }
-      else -> {
-       // Keep the old player/surface attached. Detaching here clears the buffer
-       // and forces a surface recreation when this layer is reused.
-       target.setLayerVisible(false)
-      }
+      else -> target.releaseLayer()
      }
     }
-    // Bring the active layer to the front once the previous one is gone. The
-    // explicit call also covers recompositions where no player property changed.
-    if (previousIndex < 0) layers[activeIndex].bringToFront()
    },
   )
  }

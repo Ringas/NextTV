@@ -1,6 +1,8 @@
 @file:OptIn(androidx.tv.material3.ExperimentalTvMaterial3Api::class, androidx.compose.foundation.layout.ExperimentalLayoutApi::class, androidx.compose.ui.ExperimentalComposeUiApi::class, androidx.compose.foundation.ExperimentalFoundationApi::class)
 package com.nexttv.core.tv
 
+import android.view.Gravity
+
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.layout.boundsInRoot
 import androidx.compose.ui.semantics.isTraversalGroup
@@ -234,6 +236,22 @@ internal val LocalSurfaceFocused=compositionLocalOf{false}
   Box(Modifier.align(Alignment.Center).padding(horizontal=if(bare)8.dp else if(kind=="chip")16.dp else 18.dp,vertical=if(bare)3.dp else if(kind=="action")5.dp else 9.dp),contentAlignment=Alignment.Center){AppText(label,textAlign=androidx.compose.ui.text.style.TextAlign.Center,fontSize=InteractionStyle.body,maxLines=1,overflow=androidx.compose.ui.text.style.TextOverflow.Ellipsis)}
  }
 }
+/**
+ * Pin a Compose Dialog to a full-screen, centered window. On some TV window
+ * managers the dialog decor comes back as a WRAP_CONTENT/top-aligned window
+ * after a player or IME transition, so the card sits against the top edge.
+ * A restart only hides the symptom; fixing the window gravity removes it.
+ */
+private fun pinDialogWindow(window: android.view.Window?) {
+ if (window == null) return
+ window.setGravity(Gravity.CENTER)
+ val attrs = window.attributes
+ if (attrs.width != android.view.ViewGroup.LayoutParams.MATCH_PARENT ||
+  attrs.height != android.view.ViewGroup.LayoutParams.MATCH_PARENT) {
+  window.setLayout(android.view.ViewGroup.LayoutParams.MATCH_PARENT, android.view.ViewGroup.LayoutParams.MATCH_PARENT)
+ }
+}
+
 private class DialogWindowSession{var disposed=false}
 
 internal val LocalStableDialogHost=staticCompositionLocalOf{false}
@@ -257,6 +275,9 @@ internal val LocalStableDialogHost=staticCompositionLocalOf{false}
  DisposableEffect(Unit){onDispose{session.disposed=true}}
  val render:@Composable ()->Unit={
   val modalController=LocalModalController.current
+  val hostView=LocalView.current
+  val hostWindow=(hostView.parent as? DialogWindowProvider)?.window
+  SideEffect{pinDialogWindow(hostWindow)}
   LaunchedEffect(transitionKey){withFrameNanos{};modalController?.focusDefault?.invoke()}
   val reduced=com.nexttv.core.App.get().prefs.reduceMotion
   val reveal = remember(transitionKey) { Animatable(if (reduced) 1f else .86f) }
@@ -299,7 +320,7 @@ internal val LocalStableDialogHost=staticCompositionLocalOf{false}
   val dialogWindow=(view.parent as? DialogWindowProvider)?.window
   val latestDismiss by rememberUpdatedState(latestBackDismiss)
   val latestKeyboardNavigate by rememberUpdatedState(onKeyboardNavigate)
-  SideEffect{dialogWindow?.setWindowAnimations(0)}
+  SideEffect{dialogWindow?.setWindowAnimations(0);pinDialogWindow(dialogWindow)}
   var dismissAfterIme by remember{mutableStateOf(false)}
   var imeSettled by remember{mutableStateOf(false)}
   LaunchedEffect(keyboardSession){imeHiding=false;dismissAfterIme=false;imeSettled=false}
