@@ -14,10 +14,20 @@ internal fun videoDecoderChoices(context:Context,format:Format?,memoryClass:Int)
   val mime=format?.sampleMimeType
   val codecs=if(clear&&mime!=null)runCatching{androidx.media3.exoplayer.mediacodec.MediaCodecUtil.getDecoderInfos(mime,false,false).filter{it.isFormatSupported(context,format)}}.getOrDefault(emptyList())else emptyList()
   val hardware=codecs.any{!softwareCodec(it)}
-  val software=clear&&format!=null&&softwareVideoBudget(mime,format.width,format.height,format.frameRate,memoryClass,Runtime.getRuntime().availableProcessors(),false)&&codecs.any{softwareCodec(it)}
+  // Manual software: enabled whenever a software codec exists (including 4K).
+  // Auto recovery still uses the tight softwareVideoBudget and never picks UHD.
+  val hasSoftware=clear&&codecs.any{softwareCodec(it)}
+  val cores=Runtime.getRuntime().availableProcessors()
+  val comfortable=format!=null&&softwareVideoComfortable(mime,format.width,format.height,format.frameRate,memoryClass,cores,false)
+  val softwareDetail=when{
+   format==null->"加载视频后可选"
+   !hasSoftware->"当前视频暂不可用"
+   comfortable->"硬解异常时可尝试"
+   else->"可能严重卡顿"
+  }
   return listOf(
    DecoderChoice("hardware","硬件解码",if(hardware)"使用硬件，降低处理器占用"else if(format==null)"加载视频后可选"else "当前视频暂不可用",hardware),
-   DecoderChoice("software","软件解码",if(software)"硬解异常时可尝试"else if(format==null)"加载视频后可选"else "当前视频暂不可用",software)
+   DecoderChoice("software","软件解码",softwareDetail,hasSoftware)
   )
  }
 

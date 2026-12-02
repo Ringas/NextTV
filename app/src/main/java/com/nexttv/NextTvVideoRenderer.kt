@@ -16,9 +16,9 @@ import androidx.media3.exoplayer.video.VideoRendererEventListener
 
 /**
  * Media3 normally falls back to any decoder after a 4K decoder failure. On TV
- * boxes that often means a software decoder (or a decoder that only claims 4K),
- * which is worse than stopping and switching to another route. For UHD formats
- * keep only non-software decoders; the selector's OEM order is preserved.
+ * boxes that often means a software decoder, which is worse than stopping and
+ * switching to another route. For UHD formats keep only non-software decoders
+ * unless the user explicitly chose software ([allowUhdSoftware]).
  */
 @UnstableApi
 internal class NextTvVideoRenderer(
@@ -30,6 +30,7 @@ internal class NextTvVideoRenderer(
     eventHandler: Handler,
     eventListener: VideoRendererEventListener,
     maxDroppedFramesToNotify: Int,
+    private val allowUhdSoftware: Boolean = false,
 ) : MediaCodecVideoRenderer(
     context,
     codecAdapterFactory,
@@ -46,9 +47,10 @@ internal class NextTvVideoRenderer(
         allowingCached: Boolean,
     ): List<MediaCodecInfo> {
         val infos = super.getDecoderInfos(selector, format, allowingCached)
-        if (!isUhd(format)) return infos
-        // If the TV only advertises a software codec for this 4K stream, keep
-        // it rather than returning an empty list and killing the channel.
+        if (!isUhd(format) || allowUhdSoftware) return infos
+        // Auto / hardware path: never silently fall into software on UHD.
+        // If the device only advertises software for this 4K stream, keep it
+        // rather than returning an empty list and killing the channel.
         return infos.filterNot(::isSoftware).ifEmpty { infos }
     }
 

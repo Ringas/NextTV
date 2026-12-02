@@ -15,7 +15,11 @@ internal data class DecoderPreferences(val videoSoftwareMime:String?=null,val au
 internal fun knownSoftwareDecoder(name:String,declaredSoftware:Boolean)=declaredSoftware||name.startsWith("OMX.google.",true)||name.startsWith("c2.android.",true)
 internal fun softwareCodec(info:androidx.media3.exoplayer.mediacodec.MediaCodecInfo)=knownSoftwareDecoder(info.name,info.softwareOnly)
 
-/** Device capabilities remain authoritative; this budget only gates an additional forced retry. */
+/**
+ * Auto software-video retry budget only. Stays tight on purpose: never unlocks
+ * UHD, and only allows SD/HD when the device is likely to finish frames in time.
+ * Manual software selection does **not** use this gate.
+ */
 internal fun softwareVideoBudget(mime:String?,width:Int,height:Int,fps:Float,heapMb:Int,cores:Int,encrypted:Boolean):Boolean {
  if(encrypted||width<=0||height<=0||width.toLong()*height>1920L*1080||height>1080||heapMb<192)return false
  val rate=if(fps>0)fps else 30f
@@ -26,9 +30,29 @@ internal fun softwareVideoBudget(mime:String?,width:Int,height:Int,fps:Float,hea
   else->false
  }
 }
+
+/**
+ * Looser comfort check used only for manual software **copy**.
+ * Option stays enabled whenever a software codec exists; this only softens or
+ * hardens the subtitle (normal hint vs “可能严重卡顿”).
+ */
+internal fun softwareVideoComfortable(mime:String?,width:Int,height:Int,fps:Float,heapMb:Int,cores:Int,encrypted:Boolean):Boolean {
+ if(softwareVideoBudget(mime,width,height,fps,heapMb,cores,encrypted))return true
+ if(encrypted||width<=0||height<=0||heapMb<512||cores<6)return false
+ if(width.toLong()*height>3840L*2160L||height>2160)return false
+ val rate=if(fps>0)fps else 30f
+ return when(mime){
+  "video/avc","video/mpeg2","video/mp4v-es"->rate<=60f
+  "video/hevc","video/x-vnd.on2.vp9"->rate<=30f
+  "video/av01"->cores>=8&&rate<=30f
+  else->false
+ }
+}
+
 internal object DecoderCompatibility {
  fun renderers(context:Context,preferences:DecoderPreferences=DecoderPreferences(),videoPrewarm:Boolean=false,preferredName:(String)->String?={null}):DefaultRenderersFactory =
-  NextTvRenderersFactory(context,preferences.preferMp2Software,preferences.forcePcm).setEnableDecoderFallback(true)
+  // allowUhdSoftware only when the user explicitly forced software for this mime.
+  NextTvRenderersFactory(context,preferences.preferMp2Software,preferences.forcePcm,allowUhdSoftware=preferences.videoSoftwareMime!=null).setEnableDecoderFallback(true)
    .also{factory->if(videoPrewarm)factory.experimentalSetEnableMediaCodecVideoRendererPrewarming(true)}
    .setMediaCodecSelector{mime,secure,tunnel->
     val codecs=MediaCodecUtil.getDecoderInfos(mime,secure,tunnel)
