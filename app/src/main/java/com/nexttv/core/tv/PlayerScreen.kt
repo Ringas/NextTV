@@ -63,7 +63,15 @@ private fun aspectSummary(mode:Int)=aspectName(mode)
 @Composable fun PlayerScreen(initial:Channel,onClose:(Channel)->Unit,onHome:((Channel)->Unit)?=null,onLaunchReady:(()->Unit)?=null){
  val context=LocalContext.current;val scope=rememberCoroutineScope();val app=App.get()
  val engine=remember{PlaybackSession(context,initial,scope,app.prefs.playerAspect)}
- val keepFrame=app.prefs.keepLastFrame
+ val keepFramePref=app.prefs.keepLastFrame
+ // Software UHD on emulator often fires onRenderedFirstFrame with a black
+ // buffer. Retaining that frame poisons the next channel switch. Skip retain
+ // for the transition that leaves such a session.
+ var retainUnsafe by remember{mutableStateOf(false)}
+ val keepFrame=keepFramePref&&!retainUnsafe
+ SideEffect{
+  if(engine.rendered)retainUnsafe=engine.uhd&&engine.softwareVideoDecoder
+ }
  // A launch straight into playback must not keep the splash cover waiting for
  // the first frame: show the player shell and its connecting/error card at once.
  if(onLaunchReady!=null)SideEffect(onLaunchReady)
@@ -279,7 +287,10 @@ private fun aspectSummary(mode:Int)=aspectName(mode)
   }
  }.focusable()){
   PlaybackVideoFrame(engine.aspect,engine.videoAspect){
-   PlaybackVideoSurface(engine.player,engine.aspect,engine.videoAspect,retained,generation=engine.tuneSerial,keepFrame=keepFrame,rendered=engine.rendered,videoWidth=engine.videoWidth,videoHeight=engine.videoHeight,forceSurface=engine.uhd,onPreviousFrame={previousSurface=it})
+   // UHD hardware needs a pinned SurfaceView buffer; software (emulator / manual
+   // soft) must not force that path or setFixedSize(4K) — both produced black
+   // frames after onRenderedFirstFrame on x86 Google stacks.
+   PlaybackVideoSurface(engine.player,engine.aspect,engine.videoAspect,retained,generation=engine.tuneSerial,keepFrame=keepFrame,rendered=engine.rendered,videoWidth=engine.videoWidth,videoHeight=engine.videoHeight,forceSurface=engine.uhd&&!engine.softwareVideoDecoder,onPreviousFrame={previousSurface=it})
    retained.bitmap?.takeIf{keepFrame}?.let{frame->androidx.compose.foundation.Image(frame.asImageBitmap(),null,Modifier.fillMaxSize().graphicsLayer{alpha=frameOpacity.value}.background(Color.Black),contentScale=playbackContentScale(engine.aspect))}
   }
   if(videoTransitionNeedsCover(keepFrame,retained.bitmap!=null||previousSurface,engine.surfaceHasFrame,engine.rendered))Box(Modifier.fillMaxSize().graphicsLayer{alpha=revealOpacity.value}.background(Color.Black))

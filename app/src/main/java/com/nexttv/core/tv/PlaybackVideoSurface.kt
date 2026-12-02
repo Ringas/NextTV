@@ -176,10 +176,18 @@ internal fun playbackContentScale(aspect: Int): ContentScale = when (aspect.coer
    previousIndex = activeIndex
    previousPlayer = activePlayer
    activeIndex = 1 - activeIndex
-  } else if (!keepFrame) {
+  } else {
+   // Drop any retained black/stale layer (e.g. after software 4K reported a
+   // first frame but composited pure black) so the next channel is not covered.
+   val stale = previousIndex
    previousIndex = -1
    previousPlayer = null
+   if (stale >= 0 && stale < layers.size && stale != activeIndex) {
+    layers[stale].releaseLayer()
+   }
   }
+  // New generation always gets a clean buffer size on the layer it will use.
+  if (activeIndex in layers.indices) layers[activeIndex].resetVideoSize()
   activePlayer = player
  }
 
@@ -189,9 +197,11 @@ internal fun playbackContentScale(aspect: Int): ContentScale = when (aspect.coer
  // arrives. This second effect runs again on that arrival.
  LaunchedEffect(generation, player) {
   activePlayer = player
-  // Prepare, do not show. The new layer stays transparent above/below the
-  // retained frame until its own decoder reports a real first frame.
-  layers[activeIndex].prepareLayer()
+  // Only hide the new layer when a retained previous layer is covering the
+  // screen. Cold start / no hand-off must prepare VISIBLE so software and
+  // emulator paths can composite the first frame.
+  val hideUntilFrame = previousIndex >= 0 && previousIndex != activeIndex
+  layers[activeIndex].prepareLayer(hideUntilFrame = hideUntilFrame)
   layers[activeIndex].resetVideoSize()
   layers[activeIndex].attachPlayer(player)
  }
@@ -272,7 +282,8 @@ internal fun playbackContentScale(aspect: Int): ContentScale = when (aspect.coer
     layers.forEachIndexed { index, target ->
      when {
       index == activeIndex -> {
-       if (revealedGeneration == generation) target.revealLayer() else target.prepareLayer()
+       val hideUntilFrame = previous >= 0 && previous != activeIndex && revealedGeneration != generation
+       if (revealedGeneration == generation) target.revealLayer() else target.prepareLayer(hideUntilFrame = hideUntilFrame)
        target.attachPlayer(activePlayer)
        target.forceSurface = forceSurface
        target.resizeMode = playerResizeMode(aspect, forceSurface)
