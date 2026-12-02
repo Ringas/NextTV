@@ -64,13 +64,15 @@ private fun aspectSummary(mode:Int)=aspectName(mode)
  val context=LocalContext.current;val scope=rememberCoroutineScope();val app=App.get()
  val engine=remember{PlaybackSession(context,initial,scope,app.prefs.playerAspect)}
  val keepFramePref=app.prefs.keepLastFrame
- // Software UHD on emulator often fires onRenderedFirstFrame with a black
- // buffer. Retaining that frame poisons the next channel switch. Skip retain
- // for the transition that leaves such a session.
+ // Emulator SurfaceView (and dual-layer hand-off) often reports a first frame
+ // while compositing black. Retaining that buffer poisons the next channel and
+ // makes zap appear to need two presses. Skip retain + pinned Surface entirely
+ // on emulators; use TextureView instead.
+ val emulator=remember{LaunchPolicy.isEmulator()}
  var retainUnsafe by remember{mutableStateOf(false)}
- val keepFrame=keepFramePref&&!retainUnsafe
+ val keepFrame=keepFramePref&&!retainUnsafe&&!emulator
  SideEffect{
-  if(engine.rendered)retainUnsafe=engine.uhd&&engine.softwareVideoDecoder
+  if(engine.rendered)retainUnsafe=emulator||(engine.uhd&&engine.softwareVideoDecoder)
  }
  // A launch straight into playback must not keep the splash cover waiting for
  // the first frame: show the player shell and its connecting/error card at once.
@@ -81,19 +83,31 @@ private fun aspectSummary(mode:Int)=aspectName(mode)
  val frameOpacity=remember{androidx.compose.animation.core.Animatable(1f)}
  val revealOpacity=remember{androidx.compose.animation.core.Animatable(1f)}
  DisposableEffect(engine,context){val activity=context as TvActivity;activity.videoFrameDiagnostics={retained.diagnostics().put("visible",retained.bitmap!=null&&keepFrame).put("opacity",frameOpacity.value).put("captureVersion",retained.captureVersion).put("surfaceHasFrame",engine.surfaceHasFrame).put("previousSurface",previousSurface).put("blackCover",videoTransitionNeedsCover(keepFrame,retained.bitmap!=null||previousSurface,engine.surfaceHasFrame,engine.rendered)&&revealOpacity.value>.01f)};onDispose{activity.videoFrameDiagnostics=null}}
- DisposableEffect(engine,keepFrame){engine.beforeRetune={
-  if(keepFrame&&engine.surfaceHasFrame){
-   // 4K HLG on TCL cannot be copied (PixelCopy returns pure black). The old
-   // SurfaceView already holds that frame, so leave it alone and do not wait.
-   if(!engine.uhd){
-    val captureVersion=retained.captureVersion
-    retained.capture(replace=true){!engine.rendered&&keepFrame}
-    withTimeoutOrNull(RETAINED_FRAME_WAIT_MS){snapshotFlow{retained.captureVersion>captureVersion}.first{it}}
-    if(retained.captureVersion>captureVersion)frameOpacity.snapTo(1f)
-    else retained.clear()
+ // Only install the retain gate when keep-frame is active. A non-null
+ // beforeRetune forces every zap through an async retune job; with keepFrame
+ // off (emulator) that raced continuous channel changes into a black surface.
+ DisposableEffect(engine,keepFrame){
+  if(keepFrame){
+   engine.beforeRetune={
+    if(engine.surfaceHasFrame){
+     // 4K HLG on TCL cannot be copied (PixelCopy returns pure black). The old
+     // SurfaceView already holds that frame, so leave it alone and do not wait.
+     if(!engine.uhd){
+      val captureVersion=retained.captureVersion
+      retained.capture(replace=true){!engine.rendered&&keepFrame}
+      withTimeoutOrNull(RETAINED_FRAME_WAIT_MS){snapshotFlow{retained.captureVersion>captureVersion}.first{it}}
+      if(retained.captureVersion>captureVersion)frameOpacity.snapTo(1f)
+      else retained.clear()
+     }
+    }
    }
-  }else if(!keepFrame)retained.clear()
- };onDispose{engine.beforeRetune=null;retained.dispose()}}
+  }else{
+   engine.beforeRetune=null
+   retained.clear()
+  }
+  onDispose{engine.beforeRetune=null}
+ }
+ DisposableEffect(retained){onDispose{retained.dispose()}}
  LaunchedEffect(engine.tuneSerial,engine.rendered,keepFrame,app.prefs.reduceMotion){
   val fadeSerial=engine.tuneSerial
   if(!engine.rendered){revealOpacity.snapTo(1f);if(!keepFrame)retained.clear()}
@@ -287,10 +301,17 @@ private fun aspectSummary(mode:Int)=aspectName(mode)
   }
  }.focusable()){
   PlaybackVideoFrame(engine.aspect,engine.videoAspect){
-   // UHD hardware needs a pinned SurfaceView buffer; software (emulator / manual
-   // soft) must not force that path or setFixedSize(4K) — both produced black
-   // frames after onRenderedFirstFrame on x86 Google stacks.
-   PlaybackVideoSurface(engine.player,engine.aspect,engine.videoAspect,retained,generation=engine.tuneSerial,keepFrame=keepFrame,rendered=engine.rendered,videoWidth=engine.videoWidth,videoHeight=engine.videoHeight,forceSurface=engine.uhd&&!engine.softwareVideoDecoder,onPreviousFrame={previousSurface=it})
+   // True hardware UHD only: never pin Surface on emulator or when software is
+   // chosen/active. Emulator uses TextureView so frames actually composite.
+   val wantSoftware=engine.selectedDecoderId=="software"||engine.softwareVideoDecoder
+   PlaybackVideoSurface(
+    engine.player,engine.aspect,engine.videoAspect,retained,
+    generation=engine.tuneSerial,keepFrame=keepFrame,rendered=engine.rendered,
+    videoWidth=engine.videoWidth,videoHeight=engine.videoHeight,
+    forceSurface=engine.uhd&&!emulator&&!wantSoftware,
+    preferTexture=emulator,
+    onPreviousFrame={previousSurface=it},
+   )
    retained.bitmap?.takeIf{keepFrame}?.let{frame->androidx.compose.foundation.Image(frame.asImageBitmap(),null,Modifier.fillMaxSize().graphicsLayer{alpha=frameOpacity.value}.background(Color.Black),contentScale=playbackContentScale(engine.aspect))}
   }
   if(videoTransitionNeedsCover(keepFrame,retained.bitmap!=null||previousSurface,engine.surfaceHasFrame,engine.rendered))Box(Modifier.fillMaxSize().graphicsLayer{alpha=revealOpacity.value}.background(Color.Black))
