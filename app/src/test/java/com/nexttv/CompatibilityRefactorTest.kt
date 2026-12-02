@@ -75,4 +75,12 @@ class CompatibilityRefactorTest {
   assertTrue(softwareVideoBudget("video/av01",1920,1080,30f,256,8,false))
  }
 
+ /** Manual software may open on UHD; auto budget must stay closed. Comfort only affects copy. */
+ @Test fun manualSoftwareComfortIsLooserThanAutoBudget(){
+  assertFalse(softwareVideoBudget("video/hevc",3840,2160,30f,512,8,false))
+  assertTrue(softwareVideoComfortable("video/hevc",3840,2160,30f,512,8,false))
+  assertFalse(softwareVideoComfortable("video/hevc",3840,2160,30f,256,4,false))
+  assertTrue(softwareVideoComfortable("video/hevc",1920,1080,30f,192,4,false))
+ }
+
 }
