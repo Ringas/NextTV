@@ -123,6 +123,10 @@ private fun aspectSummary(mode:Int)=aspectName(mode)
  }
  val digitCapacity=remember(app.channels.revision,app.channels.displayRevision,app.prefs.hideUnavailableRoutes){channelDigitCapacity(app.channels.displayChannels.maxOfOrNull{it.number}?:0)}
  val browserController=remember{BrowserController()}
+ // 抽屉里移动高亮即换台：侧栏不再是"只看不改"，方向键立刻落到所选频道，
+ // 并复用引擎的连按合并窗口，快速划过 4K 簇时不会为每一行排一次换台。
+ SideEffect{browserController.onChannelFocus={candidate->if(candidate.id!=engine.current.id)engine.zapTo(candidate)}}
+ DisposableEffect(browserController){onDispose{browserController.onChannelFocus=null}}
  val root=remember{FocusRequester()};val actionFocus=remember{FocusRequester()}
  var bars by remember{mutableStateOf(true)};var actionsVisible by remember{mutableStateOf(false)};var side by remember{mutableStateOf(false)}
  var actionFocused by remember{mutableStateOf(false)};var group by remember(engine.current.id,engine.current.group){mutableStateOf<String?>(engine.current.group.takeIf{it.isNotBlank()})}
