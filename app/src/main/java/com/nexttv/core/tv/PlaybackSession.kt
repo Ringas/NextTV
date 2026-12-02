@@ -130,6 +130,17 @@ class PlaybackSession(private val context:Context,initial:Channel,private val sc
  internal val startupFrameMillis get()=startupPhases.frameMs
  internal val readyAtMillis get()=readyAt
  internal val firstFrameAtMillis get()=firstFrameAt
+ /** Buffer ceiling the load control is actually running with. */
+ internal val bufferTargetMillis get()=DataPreloadPool.PLAYBACK_MAX_BUFFER_MS
+ /**
+  * Share of the time since the first frame spent rebuffering. Absolute stall
+  * seconds say nothing without session length: 13 s is a dead stream after
+  * 20 s of playback and a blip after 20 minutes.
+  */
+ internal val stallRatioPct get():Double{
+  val sinceFirstFrame=if(firstFrameAt<=0L)0L else (android.os.SystemClock.elapsedRealtime()-firstFrameAt).coerceAtLeast(0L)
+  return stallRatioPct(playbackStats?.totalRebufferTimeMs?:0L,sinceFirstFrame)
+ }
  // Same byte-to-frame window as the dialog's frame phase, split at the first
  // sample the renderer accepted. That event is unreliable on 4K (it can land at
  // or after the first frame), so fall back to the decoder-ready instant.
@@ -175,7 +186,11 @@ class PlaybackSession(private val context:Context,initial:Channel,private val sc
  private var warmHits=0
  private var warmReadyHits=0
  private var warmMisses=0
- fun diagnostics()="channel=${current.name}#${current.number} route=$routeIndex video=${videoWidth}x${videoHeight} uhd=$uhd settled=$uhdSettled warmSlots=$warmSlots prepared=${preloadPool.size()} deep=${preloadPool.deepCount()} shallow=${preloadPool.shallowCount()} readyIds=${preloadPool.readyIds()} confirmedWarmFailures=${preloader.confirmedFailureCount} hits=$warmHits readyHits=$warmReadyHits misses=$warmMisses firstFrameMs=$firstFrameMs pullMs=${startupPullMillis} decodeMs=${startupDecodeMillis} decInitMs=${startupDecoderInitMillis} softwareAttempts=${softwareAttempts.size} decoder=$decoderName software=$softwareDecoder audioDecoder=$audioDecoderName audioSoftware=$audioSoftwareDecoder pcm=${decoderPreferences.forcePcm} audioRetries=${audioRecoveryAttempts.size} failures=${recentFailures.joinToString(" | ")}"
+ fun diagnostics():String{
+  val ratio=stallRatioPct
+  val stall=if(ratio<0)"-" else java.lang.String.format(java.util.Locale.ROOT,"%.1f",ratio)
+  return "channel=${current.name}#${current.number} route=$routeIndex video=${videoWidth}x${videoHeight} uhd=$uhd settled=$uhdSettled warmSlots=$warmSlots prepared=${preloadPool.size()} deep=${preloadPool.deepCount()} shallow=${preloadPool.shallowCount()} readyIds=${preloadPool.readyIds()} confirmedWarmFailures=${preloader.confirmedFailureCount} hits=$warmHits readyHits=$warmReadyHits misses=$warmMisses firstFrameMs=$firstFrameMs pullMs=${startupPullMillis} decodeMs=${startupDecodeMillis} decInitMs=${startupDecoderInitMillis} bufMs=${player.totalBufferedDuration.coerceAtLeast(0)} bufTargetMs=$bufferTargetMillis stallPct=$stall softwareAttempts=${softwareAttempts.size} decoder=$decoderName software=$softwareDecoder audioDecoder=$audioDecoderName audioSoftware=$audioSoftwareDecoder pcm=${decoderPreferences.forcePcm} audioRetries=${audioRecoveryAttempts.size} failures=${recentFailures.joinToString(" | ")}"
+ }
  internal fun currentFailureRecord(): RouteFailureRecord? = currentRoute?.let{RouteFailureJournal.get(routeKey(current,routeIndex))}
  internal fun recentFailureRecords(limit:Int=1): List<RouteFailureRecord> = RouteFailureJournal.recent(limit)
  fun trimMemory(){warmJob?.cancel();clearWarm();preloader.clearFailures()}

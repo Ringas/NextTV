@@ -590,7 +590,9 @@ private fun PlaybackSession.detailSnapshot(displayLabel: String): DetailSnapshot
         else -> hitDetail
     }
     val statusRows = listOf(
-        "缓冲" to secondsLabel(player.totalBufferedDuration.coerceAtLeast(0)),
+        // The ceiling is a soft target: while loading continues a live stream can
+        // sit slightly above it, so show it as a goal rather than a ratio.
+        "缓冲" to "${secondsLabel(player.totalBufferedDuration.coerceAtLeast(0))}（目标 ${secondsLabel(bufferTargetMillis)}）",
         "重缓冲" to "$rebufferCount 次 · ${secondsLabel(rebufferTimeMs)}",
         "丢帧" to "$droppedFrames 帧",
         "直播延迟" to liveOffset,
@@ -598,6 +600,7 @@ private fun PlaybackSession.detailSnapshot(displayLabel: String): DetailSnapshot
     )
     val stabilityRows = listOf(
         "重缓冲" to "$rebufferCount 次 · ${secondsLabel(rebufferTimeMs)}",
+        "卡顿率" to percentLabel(stallRatioPct),
         "最近重缓冲" to agoLabel(lastRebufferMs),
         "解码回退" to "$softwareAttempts 次",
         "音频重试" to "${audioRetryCount} 次",
@@ -632,7 +635,7 @@ private fun PlaybackSession.detailSnapshot(displayLabel: String): DetailSnapshot
             val init = if (startup.decoderInitMs > 0) "，其中解码器初始化 ${secondsLabel(startup.decoderInitMs)}" else ""
             appendLine("细分：拉流 ${secondsLabel(startup.pullMs)}，解码 ${secondsLabel(startup.decodeMs)}$init")
         }
-        appendLine("状态：重缓冲 $rebufferCount 次 / ${secondsLabel(rebufferTimeMs)}，丢帧 $droppedFrames，直播延迟 $liveOffset")
+        appendLine("状态：缓冲 ${secondsLabel(player.totalBufferedDuration.coerceAtLeast(0))}（目标 ${secondsLabel(bufferTargetMillis)}），重缓冲 $rebufferCount 次 / ${secondsLabel(rebufferTimeMs)}，卡顿率 ${percentLabel(stallRatioPct)}，丢帧 $droppedFrames，直播延迟 $liveOffset")
         appendLine("稳定性：解码回退 $softwareAttempts，音频重试 $audioRetryCount，预加载 $preloadLabel")
         appendLine("环境：${environmentRows.joinToString(" | ") { "${it.first} ${it.second}" }}")
         append(diagnostics())
@@ -669,6 +672,10 @@ private fun frameRateLabel(fps: Float): String = when {
 
 private fun secondsLabel(ms: Long): String =
     if (ms <= 0) "—" else String.format(Locale.ROOT, "%.1f s", ms / 1000.0)
+
+// Negative means "no frame yet", not a zero ratio.
+private fun percentLabel(pct: Double): String =
+    if (pct < 0) "—" else String.format(Locale.ROOT, "%.1f%%", pct)
 
 private fun agoLabel(at: Long): String {
     if (at <= 0L) return "—"
