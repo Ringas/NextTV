@@ -119,6 +119,22 @@ internal class AspectRatioVideoLayout(context: Context) : FrameLayout(context) {
      * use setFixedSize(3840×2160): several x86/Google stacks then report a first
      * frame while compositing pure black.
      */
+    /**
+     * Apply the host policy and geometry in one step, before a player is attached.
+     *
+     * The previous code attached first and flipped `preferTexture`/`forceSurface`
+     * afterwards, so every tune paid a mid-stream host swap (SurfaceView →
+     * TextureView) right at the moment the first frames arrive. On software and
+     * emulator paths that swap is where the picture went black.
+     */
+    fun configure(force: Boolean, preferTextureHost: Boolean, resize: Int, aspect: Float) {
+        forceSurface = force
+        preferTexture = preferTextureHost
+        resizeMode = resize
+        videoAspect = aspect
+        syncHost()
+    }
+
     fun setVideoSize(width: Int, height: Int) {
         if (width <= 0 || height <= 0) return
         if (videoWidth == width && videoHeight == height) return
@@ -195,6 +211,7 @@ internal class AspectRatioVideoLayout(context: Context) : FrameLayout(context) {
      * (often 1080p) does not inherit a black fixed-size surface.
      */
     fun releaseLayer() {
+        dropPlayer()
         revealed = false
         visibility = View.GONE
         surface.alpha = 1f
@@ -222,7 +239,19 @@ internal class AspectRatioVideoLayout(context: Context) : FrameLayout(context) {
         }
         detachHost()
         attachedPlayer = player
+        hostMode = null
         syncHost()
+    }
+
+    /**
+     * Forget the player entirely. Used when a layer is retired or re-created: a
+     * retired layer that keeps its player can still be the only holder of the
+     * output surface, and the next channel then renders into a GONE view.
+     */
+    fun dropPlayer() {
+        detachHost()
+        attachedPlayer = null
+        hostMode = null
     }
 
     private fun detachHost() {

@@ -64,16 +64,11 @@ private fun aspectSummary(mode:Int)=aspectName(mode)
  val context=LocalContext.current;val scope=rememberCoroutineScope();val app=App.get()
  val engine=remember{PlaybackSession(context,initial,scope,app.prefs.playerAspect)}
  val keepFramePref=app.prefs.keepLastFrame
- // Emulator SurfaceView (and dual-layer hand-off) often reports a first frame
- // while compositing black. Retaining that buffer poisons the next channel and
- // makes zap appear to need two presses. Skip retain + pinned Surface entirely
- // on emulators; use TextureView instead.
+ // 换台保留画面必须与分辨率/解码方式无关：4K 软解、模拟器此前都会把开关
+ // 强制关掉，于是同一台设备上 720P/1080P 保留、4K 却黑一下。双层交接本身
+ // 不依赖分辨率，保留用户开关；是否为 4K 走 SurfaceView 由 forceSurface 决定。
  val emulator=remember{LaunchPolicy.isEmulator()}
- var retainUnsafe by remember{mutableStateOf(false)}
- val keepFrame=keepFramePref&&!retainUnsafe&&!emulator
- SideEffect{
-  if(engine.rendered)retainUnsafe=emulator||(engine.uhd&&engine.softwareVideoDecoder)
- }
+ val keepFrame=keepFramePref
  // A launch straight into playback must not keep the splash cover waiting for
  // the first frame: show the player shell and its connecting/error card at once.
  if(onLaunchReady!=null)SideEffect(onLaunchReady)

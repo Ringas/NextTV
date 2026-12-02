@@ -14,6 +14,17 @@ internal object FirstFrameWatchdogPolicy {
     const val MAX_ZERO_DATA_WAIT_MILLIS = 10_000L
     const val MIN_ZERO_DATA_WAIT_MILLIS = 500L
 
+    /**
+     * Budget for tunes that are known to be slow: a retained-frame hand-off, a
+     * software decoder, or a manual software override. 4K HEVC in software needs
+     * far more than the normal 12 s stall timeout to put out its first frame, and
+     * killing it there is what made the next channel look black.
+     */
+    const val SLOW_FIRST_FRAME_BUDGET_MILLIS = 30_000L
+
+    fun budgetMillis(retained: Boolean, slowDecoder: Boolean, stallMillis: Long): Long =
+        if (retained || slowDecoder) SLOW_FIRST_FRAME_BUDGET_MILLIS else stallMillis
+
     data class Failure(val code: String, val message: String)
 
     fun hardWaitMillis(budgetMillis: Long): Long =
