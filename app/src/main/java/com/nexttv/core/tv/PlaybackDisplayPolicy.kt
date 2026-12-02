@@ -14,6 +14,19 @@ internal fun isUhdVideo(width: Int, height: Int): Boolean =
     height >= 2160 || width >= 3840
 
 /**
+ * Matches the host actually chosen in [PlaybackVideoSurface] / [AspectRatioVideoLayout]:
+ * emulator or software decode → TextureView; 填充 without pinned UHD surface → TextureView;
+ * otherwise SurfaceView.
+ */
+internal fun playbackRenderHostLabel(aspect: Int, uhd: Boolean, softwareDecoder: Boolean): String {
+    val emulator = LaunchPolicy.isEmulator()
+    val forceSurface = uhd && !emulator && !softwareDecoder
+    val preferTexture = emulator
+    val wantTexture = !forceSurface && (preferTexture || aspect == ASPECT_FILL)
+    return if (wantTexture) "TextureView" else "SurfaceView"
+}
+
+/**
  * Highest display mode the TV advertises, not the UI's logical dp size.
  *
  * Android TV often runs its UI at 1080p while the panel supports 4K. Using

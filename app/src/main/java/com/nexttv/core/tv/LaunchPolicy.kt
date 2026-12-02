@@ -7,10 +7,14 @@ import android.os.Build
 
 internal object LaunchPolicy {
  internal var televisionOverride:Boolean?=null
- fun classify(tvMode:Boolean,tvFeature:Boolean,touch:Boolean,hardware:String,model:String,product:String):Boolean{
+ /** Shared emulator fingerprint used by launch routing and playback surface policy. */
+ fun isEmulator(hardware:String=Build.HARDWARE,model:String=Build.MODEL,product:String=Build.PRODUCT):Boolean{
   val identity=(hardware+" "+model+" "+product).lowercase()
-  val emulator=listOf("ranchu","goldfish","cuttlefish","qemu","emulator","sdk_gphone","sdk_phone","mumu","nox","memu","vbox").any{it in identity}||model.lowercase().contains("android sdk")
-  return !emulator&&(tvMode||tvFeature||!touch)
+  return listOf("ranchu","goldfish","cuttlefish","qemu","emulator","sdk_gphone","sdk_phone","mumu","nox","memu","vbox").any{it in identity}||
+   model.lowercase().contains("android sdk")
+ }
+ fun classify(tvMode:Boolean,tvFeature:Boolean,touch:Boolean,hardware:String,model:String,product:String):Boolean{
+  return !isEmulator(hardware,model,product)&&(tvMode||tvFeature||!touch)
  }
  fun resetOnReturn(context:Context):Boolean=televisionOverride?:classify(
   context.resources.configuration.uiMode and Configuration.UI_MODE_TYPE_MASK==Configuration.UI_MODE_TYPE_TELEVISION,

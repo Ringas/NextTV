@@ -141,6 +141,7 @@ internal fun playbackContentScale(aspect: Int): ContentScale = when (aspect.coer
  videoWidth: Int = 0,
  videoHeight: Int = 0,
  forceSurface: Boolean = false,
+ preferTexture: Boolean = false,
  onPreviousFrame: (Boolean) -> Unit = {},
 ) {
  val context = LocalContext.current
@@ -166,7 +167,7 @@ internal fun playbackContentScale(aspect: Int): ContentScale = when (aspect.coer
  var activeHasFrame by remember { mutableStateOf(false) }
  var revealedGeneration by remember { mutableIntStateOf(-1) }
 
- LaunchedEffect(generation) {
+ LaunchedEffect(generation, keepFrame) {
   val hadFrame = activeHasFrame
   activeHasFrame = false
   revealedGeneration = -1
@@ -177,16 +178,17 @@ internal fun playbackContentScale(aspect: Int): ContentScale = when (aspect.coer
    previousPlayer = activePlayer
    activeIndex = 1 - activeIndex
   } else {
-   // Drop any retained black/stale layer (e.g. after software 4K reported a
-   // first frame but composited pure black) so the next channel is not covered.
-   val stale = previousIndex
+   // Single-layer path (emulator / keep-frame off): always use layer 0 and
+   // fully drop the other layer. Leaving activeIndex on 1 after a prior
+   // retain session, or keeping a stale peer SurfaceView, produced sustained
+   // black across continuous zaps even after first-frame callbacks.
    previousIndex = -1
    previousPlayer = null
-   if (stale >= 0 && stale < layers.size && stale != activeIndex) {
-    layers[stale].releaseLayer()
+   activeIndex = 0
+   layers.forEachIndexed { index, layer ->
+    if (index != 0) layer.releaseLayer()
    }
   }
-  // New generation always gets a clean buffer size on the layer it will use.
   if (activeIndex in layers.indices) layers[activeIndex].resetVideoSize()
   activePlayer = player
  }
@@ -252,6 +254,10 @@ internal fun playbackContentScale(aspect: Int): ContentScale = when (aspect.coer
   if (!keepFrame) {
    previousIndex = -1
    previousPlayer = null
+   activeIndex = 0
+   layers.forEachIndexed { index, layer ->
+    if (index != 0) layer.releaseLayer()
+   }
   }
  }
 
@@ -286,6 +292,7 @@ internal fun playbackContentScale(aspect: Int): ContentScale = when (aspect.coer
        if (revealedGeneration == generation) target.revealLayer() else target.prepareLayer(hideUntilFrame = hideUntilFrame)
        target.attachPlayer(activePlayer)
        target.forceSurface = forceSurface
+       target.preferTexture = preferTexture
        target.resizeMode = playerResizeMode(aspect, forceSurface)
        target.videoAspect = sourceAspect
        if (rendered) target.setVideoSize(videoWidth, videoHeight)

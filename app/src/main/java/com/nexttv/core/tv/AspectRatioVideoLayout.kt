@@ -80,6 +80,19 @@ internal class AspectRatioVideoLayout(context: Context) : FrameLayout(context) {
             requestLayout()
         }
 
+    /**
+     * Prefer TextureView even outside 填充 mode. Emulators and software decode
+     * paths composite TextureView reliably; dual/pinned SurfaceView often
+     * reports onRenderedFirstFrame while the window stays black.
+     */
+    var preferTexture = false
+        set(value) {
+            if (field == value) return
+            field = value
+            syncHost()
+            requestLayout()
+        }
+
     init {
         setBackgroundColor(Color.BLACK)
         clipChildren = false
@@ -223,7 +236,9 @@ internal class AspectRatioVideoLayout(context: Context) : FrameLayout(context) {
     /** 填充 uses TextureView because a codec surface cannot stretch independently. */
     private fun syncHost() {
         val player = attachedPlayer ?: return
-        val wantTexture = resizeMode == RESIZE_FILL && !forceSurface
+        // forceSurface always wins (true hardware UHD pin). Otherwise preferTexture
+        // (emulator) or classic 填充 TextureView path.
+        val wantTexture = !forceSurface && (preferTexture || resizeMode == RESIZE_FILL)
         // A destroyed/recreated SurfaceView is not usable yet. Leave the player
         // attached and let surfaceCreated() call back into syncHost() when valid.
         if (!wantTexture && !surface.holder.surface.isValid) return
