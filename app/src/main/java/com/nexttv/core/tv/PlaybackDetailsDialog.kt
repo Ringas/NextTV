@@ -382,7 +382,7 @@ private fun StartupSection(startup: Startup, scale: Float) {
         Modifier.fillMaxWidth().padding(top = 1.dp),
         horizontalArrangement = Arrangement.SpaceBetween,
     ) {
-        AppText("解析 ${secondsLabel(startup.prepareMs)}", color = NextTvStyle.Muted, fontSize = 8.5.sp * scale, maxLines = 1)
+        AppText("首字节 ${secondsLabel(startup.prepareMs)}", color = NextTvStyle.Muted, fontSize = 8.5.sp * scale, maxLines = 1)
         AppText("首包 ${secondsLabel(startup.packetMs)}", color = NextTvStyle.Muted, fontSize = 8.5.sp * scale, maxLines = 1)
         AppText("首帧 ${secondsLabel(startup.frameMs)}", color = NextTvStyle.Muted, fontSize = 8.5.sp * scale, maxLines = 1)
     }
@@ -547,6 +547,19 @@ private fun PlaybackSession.detailSnapshot(displayLabel: String): DetailSnapshot
         "声道" to audioChannel,
         "解码器" to audioDecoderLabel.ifBlank { "—" },
     )
+    val hitDetail = when {
+        warmHitCount <= 0 -> ""
+        warmReadyHitCount >= warmHitCount -> "命中 $warmHitCount（就绪）"
+        else -> "命中 $warmHitCount（就绪 $warmReadyHitCount）"
+    }
+    // A hit while no slot budget exists cannot have been prepared, so say why
+    // instead of letting it read as a successful warm-up.
+    val preloadLabel = when {
+        warmSlotCount == 0 && uhdSettling -> listOfNotNull("已暂停·4K 稳定前不预热", hitDetail.ifBlank { null }).joinToString("，")
+        warmSlotCount == 0 -> "已关闭"
+        hitDetail.isBlank() -> "未命中"
+        else -> hitDetail
+    }
     val statusRows = listOf(
         "缓冲" to secondsLabel(player.totalBufferedDuration.coerceAtLeast(0)),
         "重缓冲" to "$rebufferCount 次 · ${secondsLabel(rebufferTimeMs)}",
@@ -559,7 +572,7 @@ private fun PlaybackSession.detailSnapshot(displayLabel: String): DetailSnapshot
         "最近重缓冲" to agoLabel(lastRebufferMs),
         "解码回退" to "$softwareAttempts 次",
         "音频重试" to "${audioRetryCount} 次",
-        "预加载" to if (warmHitCount > 0) "命中 $warmHitCount" else "未命中",
+        "预加载" to preloadLabel,
     )
     val routeRows = listOf(
         "线路" to routeText,
@@ -585,9 +598,9 @@ private fun PlaybackSession.detailSnapshot(displayLabel: String): DetailSnapshot
         appendLine("线路：$routeText · $protocol")
         appendLine("视频：${videoRows.joinToString(" | ") { "${it.first} ${it.second}" }}")
         appendLine("音频：${audioRows.joinToString(" | ") { "${it.first} ${it.second}" }}")
-        appendLine("起播：总计 ${secondsLabel(totalMs)}，解析 ${secondsLabel(startup.prepareMs)}，首包 ${secondsLabel(startup.packetMs)}，首帧 ${secondsLabel(startup.frameMs)}")
+        appendLine("起播：总计 ${secondsLabel(totalMs)}，首字节 ${secondsLabel(startup.prepareMs)}，首包 ${secondsLabel(startup.packetMs)}，首帧 ${secondsLabel(startup.frameMs)}")
         appendLine("状态：重缓冲 $rebufferCount 次 / ${secondsLabel(rebufferTimeMs)}，丢帧 $droppedFrames，直播延迟 $liveOffset")
-        appendLine("稳定性：解码回退 $softwareAttempts，音频重试 $audioRetryCount，预加载 ${if (warmHitCount > 0) "命中 $warmHitCount" else "未命中"}")
+        appendLine("稳定性：解码回退 $softwareAttempts，音频重试 $audioRetryCount，预加载 $preloadLabel")
         appendLine("环境：${environmentRows.joinToString(" | ") { "${it.first} ${it.second}" }}")
         append(diagnostics())
     }
