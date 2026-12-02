@@ -2,7 +2,9 @@ package com.nexttv.core.tv
 
 import com.nexttv.core.data.Channel
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotEquals
+import org.junit.Assert.assertTrue
 import org.junit.Test
 
 /** 连按合并的目标计算：多次按键应得到"和单按 4 次完全一致"的结果。 */
@@ -61,5 +63,31 @@ class ZapBurstPolicyTest {
     fun singleChannelLineupStaysPut() {
         val one = listOf(ch(1))
         assertEquals(ch(1), ZapBurstPolicy.target(ch(1), 1, 3, one, one, { false }))
+    }
+
+    @Test
+    fun aPressAfterTheQuietWindowStartsANewRun() {
+        assertTrue(ZapBurstPolicy.startsNewBurst(true, true, ZapBurstPolicy.BURST_HOLD_MILLIS))
+        assertTrue(ZapBurstPolicy.startsNewBurst(true, true, 2_000))
+    }
+
+    @Test
+    fun aPressInsideTheHoldWindowContinuesTheSameRunEvenAfterAFrameShowed() {
+        // The drift bug: an intermediate hop painted, the next key re-anchored one
+        // channel away, so DOWN/UP x6 landed on the neighbour of the origin.
+        assertFalse(ZapBurstPolicy.startsNewBurst(true, true, 200))
+        assertFalse(ZapBurstPolicy.startsNewBurst(true, true, 1))
+    }
+
+    @Test
+    fun theFirstPressOfASequenceAlwaysStartsARun() {
+        assertTrue(ZapBurstPolicy.startsNewBurst(false, false, 0))
+        assertTrue(ZapBurstPolicy.startsNewBurst(false, true, 0))
+    }
+
+    @Test
+    fun anUnpaintedRunKeepsItsAnchorNoMatterHowSlowTheKeysAre() {
+        // adb keyevents arrive 500-800 ms apart; a slow burst must still merge.
+        assertFalse(ZapBurstPolicy.startsNewBurst(true, false, 5_000))
     }
 }

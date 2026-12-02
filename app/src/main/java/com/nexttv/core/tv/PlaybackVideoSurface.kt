@@ -29,6 +29,7 @@ import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.media3.common.Player
 import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.withTimeoutOrNull
 import android.graphics.Color
 import android.view.View
@@ -167,7 +168,15 @@ internal fun playbackContentScale(aspect: Int): ContentScale = when (aspect.coer
  var activeHasFrame by remember { mutableStateOf(false) }
  var revealedGeneration by remember { mutableIntStateOf(-1) }
 
- LaunchedEffect(generation, keepFrame) {
+ LaunchedEffect(generation, keepFrame, player) {
+  // A burst retarget hands a new media source to the *same* ExoPlayer. Its layer
+  // already holds the last frame, so keep it instead of alternating to the other
+  // surface: swapping would detach the playing surface and re-create the very
+  // hand-off (and black gap) this retarget exists to avoid.
+  if (player === activePlayer) {
+   revealedGeneration = generation
+   return@LaunchedEffect
+  }
   val plan = surfacePlan(keepFrame, activeIndex, activeHasFrame)
   activeHasFrame = false
   revealedGeneration = -1
@@ -250,27 +259,28 @@ internal fun playbackContentScale(aspect: Int): ContentScale = when (aspect.coer
     revealedGeneration = generation
 
     layers[activeIndex].revealLayer()
+    // Drop the retained layer from here instead of relying on a second effect:
+    // that effect is keyed on `revealedGeneration`, and on an idle player page
+    // the recomposition that should restart it does not always arrive, which
+    // left a paused ExoPlayer plus its decoder alive until the *next* zap.
+    val previous = previousIndex
+    if (previous >= 0 && previous != activeIndex) {
+     // Let the composer promote the new buffer first (TCL Android 11 dropped the
+     // old surface one beat early with two frames); a plain delay is used so it
+     // never depends on frame production.
+     delay(180)
+     if (previousIndex == previous && revealedGeneration == generation) {
+      layers[previous].releaseLayer()
+      previousIndex = -1
+      previousPlayer?.let { if (it !== target) it.release() }
+      previousPlayer = null
+     }
+    }
    }
    // Timeout deliberately keeps the old layer. The session watchdog will
    // retune; a long hold is better than flashing a stale/empty buffer.
   } finally {
    target.removeListener(listener)
-  }
- }
-
- // Dropping the retained layer lives in its own effect: this one is keyed on
- // `revealedGeneration`, so the restart caused by `rendered` flipping true can
- // no longer cancel the frame wait and leave the old layer on screen.
- LaunchedEffect(revealedGeneration, generation) {
-  if (revealedGeneration != generation) return@LaunchedEffect
-  val previous = previousIndex
-  if (previous < 0 || previous == activeIndex) return@LaunchedEffect
-  repeat(4) { withFrameNanos {} }
-  if (revealedGeneration == generation && previousIndex == previous) {
-   layers[previous].releaseLayer()
-   previousIndex = -1
-   previousPlayer?.release()
-   previousPlayer = null
   }
  }
 
