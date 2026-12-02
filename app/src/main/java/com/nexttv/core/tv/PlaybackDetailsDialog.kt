@@ -609,10 +609,14 @@ private fun PlaybackSession.detailSnapshot(displayLabel: String): DetailSnapshot
     }
     // A hit while no slot budget exists cannot have been prepared, so say why
     // instead of letting it read as a successful warm-up.
+    // 4K 链路余量不足时主动只做浅预热——面板要写明这是"低带宽模式"，
+    // 而不是让用户以为预加载失灵了。
+    val lowBandwidth = uhd && warmSlotCount > 0 && deepWarmLabel != "deep"
     val preloadLabel = when {
         warmSlotCount == 0 && uhdSettling -> listOfNotNull("已暂停·4K 稳定前不预热", hitDetail.ifBlank { null }).joinToString("，")
         warmSlotCount == 0 -> "已关闭"
         hitDetail.isBlank() -> "未命中"
+        lowBandwidth -> "$hitDetail·低带宽模式（仅浅预热）"
         else -> hitDetail
     }
     val statusRows = listOf(
