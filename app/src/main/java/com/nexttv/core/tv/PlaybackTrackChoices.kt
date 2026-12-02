@@ -12,16 +12,21 @@ import com.nexttv.core.tv.PlaybackSession.DecoderChoice
 internal fun videoDecoderChoices(context:Context,format:Format?,memoryClass:Int):List<DecoderChoice>{
   val clear=format!=null&&format.drmInitData==null&&format.cryptoType==C.CRYPTO_TYPE_NONE
   val mime=format?.sampleMimeType
-  val codecs=if(clear&&mime!=null)runCatching{androidx.media3.exoplayer.mediacodec.MediaCodecUtil.getDecoderInfos(mime,false,false).filter{it.isFormatSupported(context,format)}}.getOrDefault(emptyList())else emptyList()
-  val hardware=codecs.any{!softwareCodec(it)}
-  // Manual software: enabled whenever a software codec exists (including 4K).
-  // Auto recovery still uses the tight softwareVideoBudget and never picks UHD.
-  val hasSoftware=clear&&codecs.any{softwareCodec(it)}
+  // Full mime list (no format filter): 4K HLG/10bit often makes isFormatSupported
+  // false for Google software codecs even when the decoder is installed.
+  val mimeCodecs=if(clear&&mime!=null)runCatching{androidx.media3.exoplayer.mediacodec.MediaCodecUtil.getDecoderInfos(mime,false,false)}.getOrDefault(emptyList())else emptyList()
+  val formatSupported=if(format!=null)mimeCodecs.filter{runCatching{it.isFormatSupported(context,format)}.getOrDefault(false)}else emptyList()
+  val hardware=formatSupported.any{!softwareCodec(it)}
+  // Manual software: any software codec for this mime counts — including UHD.
+  // Auto recovery still uses softwareVideoBudget + isFormatSupported and never UHD.
+  val hasSoftware=clear&&mimeCodecs.any{softwareCodec(it)}
+  val softwareClaimsFormat=format!=null&&formatSupported.any{softwareCodec(it)}
   val cores=Runtime.getRuntime().availableProcessors()
   val comfortable=format!=null&&softwareVideoComfortable(mime,format.width,format.height,format.frameRate,memoryClass,cores,false)
   val softwareDetail=when{
    format==null->"加载视频后可选"
    !hasSoftware->"当前视频暂不可用"
+   !softwareClaimsFormat->"系统有软解，当前规格可能无法出画"
    comfortable->"硬解异常时可尝试"
    else->"可能严重卡顿"
   }
