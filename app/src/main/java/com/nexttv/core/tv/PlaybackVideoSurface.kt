@@ -27,8 +27,12 @@ import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.viewinterop.AndroidView
-import androidx.compose.ui.zIndex
 import androidx.media3.common.Player
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.withTimeoutOrNull
+import android.graphics.Color
+import android.view.View
+import android.widget.FrameLayout
 
 /**
  * Six display choices. Values 0..2 keep the old persisted meaning so existing
@@ -142,6 +146,19 @@ internal fun playbackContentScale(aspect: Int): ContentScale = when (aspect.coer
  val context = LocalContext.current
  val root = LocalView.current
  val layers = remember(context) { listOf(AspectRatioVideoLayout(context), AspectRatioVideoLayout(context)) }
+ // Both SurfaceViews must be siblings in ONE AndroidView. A bringToFront() on
+ // a view only reorders it inside its own parent; two separate AndroidView
+ // wrappers therefore cannot change the window order of the two SurfaceViews.
+ // Keeping both layers in this FrameLayout is what makes the hand-off real.
+ val layerHost = remember(context) {
+  FrameLayout(context).apply {
+   setBackgroundColor(Color.BLACK)
+   clipChildren = true
+   layers.forEach { layer ->
+    addView(layer, FrameLayout.LayoutParams(FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT))
+   }
+  }
+ }
  var activeIndex by remember { mutableIntStateOf(0) }
  var previousIndex by remember { mutableIntStateOf(-1) }
  var activePlayer by remember { mutableStateOf<Player?>(null) }
@@ -164,16 +181,58 @@ internal fun playbackContentScale(aspect: Int): ContentScale = when (aspect.coer
   activePlayer = player
  }
 
- LaunchedEffect(rendered, activeIndex) {
-  if (rendered) {
-   activeHasFrame = true
-   if (previousIndex == 1 - activeIndex) {
-    // Let the composer present two frames before dropping the old layer.
-    withFrameNanos {}
-    withFrameNanos {}
-    previousIndex = -1
-    previousPlayer = null
+ // Bind on player identity as well as generation. tuneSerial changes before the
+ // new ExoPlayer instance exists, so a generation-only effect can attach the
+ // old player to the new layer and never correct itself when the new player
+ // arrives. This second effect runs again on that arrival.
+ LaunchedEffect(generation, player) {
+  activePlayer = player
+  layers[activeIndex].setLayerVisible(true)
+  layers[activeIndex].resetVideoSize()
+  layers[activeIndex].attachPlayer(player)
+  if (previousIndex < 0) layers[activeIndex].bringToFront()
+ }
+
+ fun releasePrevious(){
+  val previous = previousIndex
+  if (previous < 0 || previous == activeIndex) return
+  // Do this directly on the View tree. Waiting for the next Compose
+  // recomposition left the old SurfaceView window on screen for seconds when
+  // the main thread was busy with preloading.
+  layers[previous].setLayerVisible(false)
+  layers[activeIndex].setLayerVisible(true)
+  layers[activeIndex].bringToFront()
+  previousIndex = -1
+  previousPlayer = null
+ }
+
+ // Only the new player's own first-frame callback may drop the previous
+ // layer. `rendered` is engine-wide and can still be true from the old
+ // channel; using it here released the retained layer before the new player
+ // had drawn, exposing a stale buffer from an earlier use of the active layer.
+ LaunchedEffect(activePlayer, activeIndex, generation, previousIndex) {
+  val previous = previousIndex
+  val target = activePlayer
+  if (previous < 0 || previous == activeIndex || target == null) return@LaunchedEffect
+  val firstFrame = CompletableDeferred<Unit>()
+  val listener = object : Player.Listener {
+   override fun onRenderedFirstFrame() {
+    activeHasFrame = true
+    if (!firstFrame.isCompleted) firstFrame.complete(Unit)
    }
+  }
+  target.addListener(listener)
+  try {
+   withTimeoutOrNull(30_000) { firstFrame.await() }
+   // Timeout deliberately keeps the old layer. The session watchdog will
+   // retune; dropping to a stale buffer is worse than a longer hold.
+   if (firstFrame.isCompleted) {
+    withFrameNanos {}
+    withFrameNanos {}
+    releasePrevious()
+   }
+  } finally {
+   target.removeListener(listener)
   }
  }
 
@@ -194,29 +253,43 @@ internal fun playbackContentScale(aspect: Int): ContentScale = when (aspect.coer
  SideEffect { onPreviousFrame(previousIndex >= 0) }
 
  Box(Modifier.fillMaxSize().clipToBounds(), contentAlignment = Alignment.Center) {
-  layers.forEachIndexed { index, view ->
-   AndroidView(
-    factory = { view },
-    modifier = Modifier.fillMaxSize().clipToBounds().zIndex(if (index == previousIndex) 1f else 0f),
-    update = { target ->
+  AndroidView(
+   factory = { layerHost },
+   modifier = Modifier.fillMaxSize().clipToBounds(),
+   update = {
+    // Visibility is part of the hand-off, not only an optimisation. Once the
+    // previous layer is dropped, making it GONE removes its SurfaceView window
+    // even if the window compositor ignored the sibling reorder. That is the
+    // difference between "previousSurface=false" and the old 4K frame still
+    // being visible on screen.
+    layers.forEachIndexed { index, target ->
      when {
       index == activeIndex -> {
+       target.setLayerVisible(true)
        target.attachPlayer(activePlayer)
        target.forceSurface = forceSurface
        target.resizeMode = playerResizeMode(aspect, forceSurface)
        target.videoAspect = sourceAspect
-       target.setVideoSize(videoWidth, videoHeight)
+       if (rendered) target.setVideoSize(videoWidth, videoHeight)
        if (previousIndex < 0) target.bringToFront()
       }
       index == previousIndex -> {
        // Do not touch player, aspect or buffer size: this SurfaceView is the
        // retained frame and any reattach can clear it.
+       target.setLayerVisible(true)
        target.bringToFront()
       }
-      else -> target.attachPlayer(null)
+      else -> {
+       // Keep the old player/surface attached. Detaching here clears the buffer
+       // and forces a surface recreation when this layer is reused.
+       target.setLayerVisible(false)
+      }
      }
-    },
-   )
-  }
+    }
+    // Bring the active layer to the front once the previous one is gone. The
+    // explicit call also covers recompositions where no player property changed.
+    if (previousIndex < 0) layers[activeIndex].bringToFront()
+   },
+  )
  }
 }

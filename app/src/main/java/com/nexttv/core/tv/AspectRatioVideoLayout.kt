@@ -109,6 +109,47 @@ internal class AspectRatioVideoLayout(context: Context) : FrameLayout(context) {
         requestLayout()
     }
 
+    /**
+     * A recycled layer must not inherit the previous channel's fixed buffer.
+     * Binding a 4K decoder to a stale 1280x720 holder produced a running codec
+     * with no first frame on the phone. Reset to the layout size before the new
+     * player attaches; the real videoSize is pinned only after it is known.
+     */
+    fun resetVideoSize() {
+        if (videoWidth == 0 && videoHeight == 0) return
+        videoWidth = 0
+        videoHeight = 0
+        runCatching { surface.holder.setSizeFromLayout() }
+        requestLayout()
+    }
+
+    /**
+     * SurfaceView is a separate compositor layer. Hiding only this FrameLayout
+     * is not enough: the child SurfaceView keeps its layer alive in
+     * SurfaceFlinger. Hide the child explicitly so the retained 720P layer
+     * cannot stay above the new 4K layer after the hand-off.
+     */
+    fun setLayerVisible(visible: Boolean) {
+        // Keep both SurfaceViews alive. Setting GONE destroys the SurfaceView
+        // window; when that layer becomes active again the player attaches to a
+        // surface that is still being recreated, and the decoder runs with no
+        // presented frame. Alpha only hides the layer while preserving its
+        // buffer and surface generation.
+        visibility = View.VISIBLE
+        if (!visible) {
+            surface.alpha = 0f
+            texture.alpha = 0f
+        } else if (hostMode == true) {
+            surface.alpha = 0f
+            texture.alpha = 1f
+            texture.visibility = View.VISIBLE
+        } else {
+            texture.alpha = 0f
+            surface.alpha = 1f
+            surface.visibility = View.VISIBLE
+        }
+    }
+
     fun attachPlayer(player: Player?) {
         if (attachedPlayer === player) {
             syncHost()
@@ -135,13 +176,15 @@ internal class AspectRatioVideoLayout(context: Context) : FrameLayout(context) {
         hostMode = wantTexture
         if (wantTexture) {
             runCatching { player.clearVideoSurfaceView(surface) }
-            surface.visibility = View.GONE
+            surface.alpha = 0f
+            texture.alpha = 1f
             texture.visibility = View.VISIBLE
             texture.setTransform(null)
             runCatching { player.setVideoTextureView(texture) }
         } else {
             runCatching { player.clearVideoTextureView(texture) }
-            texture.visibility = View.GONE
+            texture.alpha = 0f
+            surface.alpha = 1f
             surface.visibility = View.VISIBLE
             runCatching { player.setVideoSurfaceView(surface) }
         }
