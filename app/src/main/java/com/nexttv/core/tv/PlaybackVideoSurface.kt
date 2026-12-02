@@ -215,14 +215,15 @@ internal fun playbackContentScale(aspect: Int): ContentScale = when (aspect.coer
   try {
    val gotFrame = withTimeoutOrNull(30_000) { firstFrame.await() } != null
    if (gotFrame && target === activePlayer) {
-    // First frame really exists in the new layer. Swap in one step: show it,
-    // then give the composer two frames before killing the retained layer.
+    // First frame really exists in the new layer. Reveal it, then give the
+    // hardware composer several frames to promote the new buffer before the
+    // retained layer is removed. Two frames was not enough on TCL Android 11
+    // where the previous surface could disappear one beat early.
     revealedGeneration = generation
     layers[activeIndex].revealLayer()
     val previous = previousIndex
     if (previous >= 0 && previous != activeIndex) {
-     withFrameNanos {}
-     withFrameNanos {}
+     repeat(4) { withFrameNanos {} }
      if (revealedGeneration == generation && activeIndex != previous) {
       layers[previous].releaseLayer()
       previousIndex = -1
@@ -258,11 +259,16 @@ internal fun playbackContentScale(aspect: Int): ContentScale = when (aspect.coer
    factory = { layerHost },
    modifier = Modifier.fillMaxSize().clipToBounds(),
    update = {
-    // Visibility is part of the hand-off, not only an optimisation. Once the
-    // previous layer is dropped, making it GONE removes its SurfaceView window
-    // even if the window compositor ignored the sibling reorder. That is the
-    // difference between "previousSurface=false" and the old 4K frame still
-    // being visible on screen.
+    // Order matters: keep the retained layer on top and fully configured
+    // before the new layer is touched. On TCL the hardware composer can
+    // flash black if an empty active surface is composited even briefly
+    // above (or instead of) the previous frame.
+    val previous = previousIndex
+    if (previous >= 0 && previous < layers.size && previous != activeIndex) {
+     val retainedLayer = layers[previous]
+     retainedLayer.showRetained()
+     if (revealedGeneration != generation) retainedLayer.bringToFront()
+    }
     layers.forEachIndexed { index, target ->
      when {
       index == activeIndex -> {
@@ -273,13 +279,7 @@ internal fun playbackContentScale(aspect: Int): ContentScale = when (aspect.coer
        target.videoAspect = sourceAspect
        if (rendered) target.setVideoSize(videoWidth, videoHeight)
       }
-      index == previousIndex -> {
-       // Do not touch player, aspect or buffer size: this SurfaceView is the
-       // retained frame and any reattach can clear it. Keep it above the new
-       // layer only while the new player is still transparent.
-       target.showRetained()
-       if (revealedGeneration != generation) target.bringToFront()
-      }
+      index == previous -> Unit // already handled above
       else -> target.releaseLayer()
      }
     }

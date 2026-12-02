@@ -238,17 +238,57 @@ internal val LocalSurfaceFocused=compositionLocalOf{false}
 }
 /**
  * Pin a Compose Dialog to a full-screen, centered window. On some TV window
- * managers the dialog decor comes back as a WRAP_CONTENT/top-aligned window
- * after a player or IME transition, so the card sits against the top edge.
- * A restart only hides the symptom; fixing the window gravity removes it.
+ * managers (notably TCL Android 11) the dialog decor comes back as a
+ * WRAP_CONTENT/top-aligned window after a player or IME transition, so the
+ * card sits against the top edge. A restart only hides the symptom; fixing
+ * the window gravity removes it. Always rewrite both gravity and layout —
+ * some vendors reset only one of the two.
  */
 private fun pinDialogWindow(window: android.view.Window?) {
  if (window == null) return
  window.setGravity(Gravity.CENTER)
+ window.setLayout(
+  android.view.ViewGroup.LayoutParams.MATCH_PARENT,
+  android.view.ViewGroup.LayoutParams.MATCH_PARENT,
+ )
  val attrs = window.attributes
- if (attrs.width != android.view.ViewGroup.LayoutParams.MATCH_PARENT ||
-  attrs.height != android.view.ViewGroup.LayoutParams.MATCH_PARENT) {
-  window.setLayout(android.view.ViewGroup.LayoutParams.MATCH_PARENT, android.view.ViewGroup.LayoutParams.MATCH_PARENT)
+ attrs.gravity = Gravity.CENTER
+ attrs.width = android.view.ViewGroup.LayoutParams.MATCH_PARENT
+ attrs.height = android.view.ViewGroup.LayoutParams.MATCH_PARENT
+ // Clear any leftover vertical bias some TV shells stash in y.
+ attrs.y = 0
+ window.attributes = attrs
+}
+
+/**
+ * Re-pin whenever the dialog decor is attached or relaid out. A single
+ * SideEffect is not enough: TCL can reset gravity after the first layout pass
+ * (player surface focus change, IME, or system UI visibility).
+ * Returns a cleanup lambda for DisposableEffect.
+ */
+private fun installDialogWindowPin(view: android.view.View, window: android.view.Window?): () -> Unit {
+ if (window == null) return {}
+ pinDialogWindow(window)
+ val layoutListener = android.view.ViewTreeObserver.OnGlobalLayoutListener {
+  pinDialogWindow(window)
+ }
+ val attachListener = object : android.view.View.OnAttachStateChangeListener {
+  override fun onViewAttachedToWindow(v: android.view.View) {
+   pinDialogWindow(window)
+   v.viewTreeObserver.addOnGlobalLayoutListener(layoutListener)
+  }
+  override fun onViewDetachedFromWindow(v: android.view.View) {
+   v.viewTreeObserver.removeOnGlobalLayoutListener(layoutListener)
+  }
+ }
+ view.addOnAttachStateChangeListener(attachListener)
+ if (view.isAttachedToWindow) {
+  pinDialogWindow(window)
+  view.viewTreeObserver.addOnGlobalLayoutListener(layoutListener)
+ }
+ return {
+  view.removeOnAttachStateChangeListener(attachListener)
+  runCatching { view.viewTreeObserver.removeOnGlobalLayoutListener(layoutListener) }
  }
 }
 
@@ -277,7 +317,10 @@ internal val LocalStableDialogHost=staticCompositionLocalOf{false}
   val modalController=LocalModalController.current
   val hostView=LocalView.current
   val hostWindow=(hostView.parent as? DialogWindowProvider)?.window
-  SideEffect{pinDialogWindow(hostWindow)}
+  DisposableEffect(hostView, hostWindow) {
+   val cleanup = installDialogWindowPin(hostView, hostWindow)
+   onDispose(cleanup)
+  }
   LaunchedEffect(transitionKey){withFrameNanos{};modalController?.focusDefault?.invoke()}
   val reduced=com.nexttv.core.App.get().prefs.reduceMotion
   val reveal = remember(transitionKey) { Animatable(if (reduced) 1f else .86f) }
@@ -320,7 +363,11 @@ internal val LocalStableDialogHost=staticCompositionLocalOf{false}
   val dialogWindow=(view.parent as? DialogWindowProvider)?.window
   val latestDismiss by rememberUpdatedState(latestBackDismiss)
   val latestKeyboardNavigate by rememberUpdatedState(onKeyboardNavigate)
-  SideEffect{dialogWindow?.setWindowAnimations(0);pinDialogWindow(dialogWindow)}
+  SideEffect{dialogWindow?.setWindowAnimations(0)}
+  DisposableEffect(view, dialogWindow) {
+   val cleanup = installDialogWindowPin(view, dialogWindow)
+   onDispose(cleanup)
+  }
   var dismissAfterIme by remember{mutableStateOf(false)}
   var imeSettled by remember{mutableStateOf(false)}
   LaunchedEffect(keyboardSession){imeHiding=false;dismissAfterIme=false;imeSettled=false}

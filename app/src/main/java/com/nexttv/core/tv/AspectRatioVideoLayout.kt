@@ -127,55 +127,63 @@ internal class AspectRatioVideoLayout(context: Context) : FrameLayout(context) {
     }
 
     /**
-     * Prepare a recycled layer without showing it. The surface must exist so the
-     * new decoder can render into it, but alpha stays 0 until the player reports
-     * its own first frame. Showing an empty opaque SurfaceView here was the
-     * source of the short black flash on every channel switch.
+     * Prepare a recycled layer for a new decoder without compositing it.
+     *
+     * Use [View.INVISIBLE] (not VISIBLE + alpha 0). Many TV hardware composers
+     * (notably TCL) ignore View.alpha on SurfaceView because the buffer lives
+     * in a separate layer; a "transparent" empty surface still drew solid black
+     * for one frame on every channel switch. INVISIBLE keeps the Surface
+     * buffer alive for the codec while excluding the view from composition.
      */
     fun prepareLayer() {
         revealed = false
-        visibility = View.VISIBLE
-        applyAlpha()
+        visibility = View.INVISIBLE
+        surface.alpha = 1f
+        texture.alpha = 1f
+        applyHostVisibility()
     }
 
     /** Show the layer only after its new player has produced a frame. */
     fun revealLayer() {
         revealed = true
         visibility = View.VISIBLE
-        applyAlpha()
+        surface.alpha = 1f
+        texture.alpha = 1f
+        applyHostVisibility()
         bringToFront()
     }
 
     /**
-     * Keep a previous frame on screen while the next player warms up. Alpha
-     * hides the layer but preserves its last buffer.
+     * Keep a previous frame on screen while the next player warms up.
+     * Visibility (not alpha) is the only reliable control on TV HWCs.
      */
     fun showRetained() {
         revealed = true
         visibility = View.VISIBLE
-        applyAlpha()
+        surface.alpha = 1f
+        texture.alpha = 1f
+        applyHostVisibility()
     }
 
     /**
      * Drop the retained layer after the hand-off. Keeping a second 4K Surface
-     * alive with alpha 0 forces an extra composited layer and costs bandwidth
-     * on phones, so the steady state must return to one video layer.
+     * alive forces an extra composited layer, so the steady state returns to
+     * one video layer.
      */
     fun releaseLayer() {
         revealed = false
-        surface.alpha = 0f
-        texture.alpha = 0f
         visibility = View.GONE
+        surface.alpha = 1f
+        texture.alpha = 1f
     }
 
-    private fun applyAlpha() {
+    /** Which host child is the active video sink; independent of layer show/hide. */
+    private fun applyHostVisibility() {
         if (hostMode == true) {
-            surface.alpha = 0f
-            texture.alpha = if (revealed) 1f else 0f
+            surface.visibility = View.GONE
             texture.visibility = View.VISIBLE
         } else {
-            texture.alpha = 0f
-            surface.alpha = if (revealed) 1f else 0f
+            texture.visibility = View.GONE
             surface.visibility = View.VISIBLE
         }
     }
@@ -206,7 +214,7 @@ internal class AspectRatioVideoLayout(context: Context) : FrameLayout(context) {
         // attached and let surfaceCreated() call back into syncHost() when valid.
         if (!wantTexture && !surface.holder.surface.isValid) return
         if (hostMode == wantTexture) {
-            applyAlpha()
+            applyHostVisibility()
             return
         }
         hostMode = wantTexture
@@ -218,7 +226,7 @@ internal class AspectRatioVideoLayout(context: Context) : FrameLayout(context) {
             runCatching { player.clearVideoTextureView(texture) }
             runCatching { player.setVideoSurfaceView(surface) }
         }
-        applyAlpha()
+        applyHostVisibility()
         requestLayout()
     }
 
