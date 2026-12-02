@@ -17,6 +17,14 @@ internal object ZapBurstPolicy {
     /** Quiet time after the last press before the merged target is executed. */
     const val MERGE_WINDOW_MILLIS = 220L
 
+    /**
+     * A burst keeps its anchor until the viewer has been quiet this long. A whole
+     * merged run must stay one sequence even if an intermediate hop happens to
+     * paint while the presses continue: resetting the anchor there made DOWN/UP
+     * alternation drift one channel away from where it started.
+     */
+    const val BURST_HOLD_MILLIS = 600L
+
     /** A single press can only carry +/-1, but a merged delta is clamped here. */
     const val MAX_STEPS = 8
 
@@ -61,4 +69,8 @@ internal object ZapBurstPolicy {
             ordered.filter { it.id != at.id && it.number < at.number }.asReversed()
         }
     }
+
+    /** Whether this press starts a new merged run instead of continuing one. */
+    internal fun startsNewBurst(hasAnchor: Boolean, rendered: Boolean, sinceLastPressMs: Long): Boolean =
+        !hasAnchor || (rendered && sinceLastPressMs >= BURST_HOLD_MILLIS)
 }
