@@ -306,7 +306,7 @@ class PlaybackSession(private val context:Context,initial:Channel,private val sc
   // so a 4K tune that failed its first frame would otherwise have no recovery
   // path at all. Real devices still require the 1080p budget.
   val budget=onEmulator||softwareVideoBudget(format.sampleMimeType,format.width,format.height,format.frameRate,resources.memoryClass,Runtime.getRuntime().availableProcessors(),format.drmInitData!=null||format.cryptoType!=C.CRYPTO_TYPE_NONE)
-  if(!budget||!DecoderCompatibility.softwareSupports(context,format))return false
+  if(!budget||!DecoderCompatibility.softwareSupports(context,format,allowEmulatorRelaxation=onEmulator))return false
   softwareAttempts.add(key);retryDecoder(decoderPreferences.copy(videoSoftwareMime=format.sampleMimeType));return true
  }
  private fun tryDecoderRecovery(error:PlaybackException):Boolean {

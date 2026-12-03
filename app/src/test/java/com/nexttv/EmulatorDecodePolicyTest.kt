@@ -1,6 +1,8 @@
 package com.nexttv
 
 import com.nexttv.core.tv.DecoderPreferences
+import com.nexttv.core.tv.emulatorSoftwareEligible
+import com.nexttv.core.tv.hevcProfileIdc
 import com.nexttv.core.tv.softwareChoiceDetail
 import com.nexttv.core.tv.softwareVideoBudget
 import com.nexttv.core.tv.uhdSoftwareAllowed
@@ -61,9 +63,18 @@ class EmulatorDecodePolicyTest {
     fun emulatorUhdSoftwareExplainsTheCeiling() {
         val label = softwareChoiceDetail(
             onEmulator = true, formatKnown = true, hasSoftware = true,
-            claimsFormat = true, comfortable = false,
+            claimsFormat = false, comfortable = false,
         )
-        assertEquals("模拟器软解，可出画，帧率约 20", label)
+        assertEquals("模拟器软解：8-bit 4K 可出画，帧率偏低", label)
+    }
+
+    @Test
+    fun emulatorTenBitIsNamedAsTheRealLimit() {
+        val label = softwareChoiceDetail(
+            onEmulator = true, formatKnown = true, hasSoftware = true,
+            claimsFormat = false, comfortable = false, emulatorTenBit = true,
+        )
+        assertEquals("模拟器不支持 10-bit，会解码失败", label)
     }
 
     @Test
@@ -74,11 +85,43 @@ class EmulatorDecodePolicyTest {
         )
         assertEquals(
             "系统有软解，当前规格可能无法出画",
-            softwareChoiceDetail(true, formatKnown = true, hasSoftware = true, claimsFormat = false, comfortable = false),
+            softwareChoiceDetail(false, formatKnown = true, hasSoftware = true, claimsFormat = false, comfortable = false),
         )
         assertEquals(
             "硬解异常时可尝试",
+            softwareChoiceDetail(false, formatKnown = true, hasSoftware = true, claimsFormat = true, comfortable = true),
+        )
+        // On an emulator the wording must stay emulator-specific even when the
+        // declaration gate would have accepted the format.
+        assertEquals(
+            "模拟器软解：8-bit 4K 可出画，帧率偏低",
             softwareChoiceDetail(true, formatKnown = true, hasSoftware = true, claimsFormat = true, comfortable = true),
         )
+    }
+
+    @Test
+    fun profileIdcParsesRfc6381HevcStrings() {
+        assertEquals(2, hevcProfileIdc("hvc1.2.4.H153.B0"))
+        assertEquals(1, hevcProfileIdc("hvc1.1.2.L153.80"))
+        assertEquals(2, hevcProfileIdc("hev1.2.4.L120.B0"))
+        assertEquals(null, hevcProfileIdc("avc1.640028"))
+        assertEquals(null, hevcProfileIdc(""))
+        assertEquals(null, hevcProfileIdc(null))
+    }
+
+    /**
+     * 模拟器豁免的边界：只放行 ≤4K 的 8-bit，10-bit / 超 4K 一律拒绝。
+     * 这是实测结论的固化：4K 8-bit 能出画，1080p 10-bit 也会 fatal。
+     */
+    @Test
+    fun emulatorRelaxationStopsAtTenBitAndFourK() {
+        assertTrue(emulatorSoftwareEligible("video/hevc", "hvc1.1.2.L120.90", 1920, 1080))
+        assertTrue(emulatorSoftwareEligible("video/hevc", "hvc1.1.6.L150.90", 3840, 2160))
+        assertFalse(emulatorSoftwareEligible("video/hevc", "hvc1.2.4.H153.B0", 3840, 2160))
+        assertFalse(emulatorSoftwareEligible("video/hevc", "hvc1.2.4.L123.90", 1920, 1080))
+        // Unknown profile string: cannot prove 10-bit, keep the relaxation.
+        assertTrue(emulatorSoftwareEligible("video/hevc", null, 1920, 1080))
+        assertFalse(emulatorSoftwareEligible("video/hevc", "hvc1.1.6.L150.90", 7680, 4320))
+        assertFalse(emulatorSoftwareEligible("audio/mp4a-latm", null, 1920, 1080))
     }
 }

@@ -14,12 +14,13 @@ import com.nexttv.core.tv.PlaybackSession.DecoderChoice
  * pinned by a unit test: on a real device 4K software must keep warning about
  * stutter, and no device may ever read "emulator" there.
  */
-internal fun softwareChoiceDetail(onEmulator:Boolean,formatKnown:Boolean,hasSoftware:Boolean,claimsFormat:Boolean,comfortable:Boolean):String=when{
+internal fun softwareChoiceDetail(onEmulator:Boolean,formatKnown:Boolean,hasSoftware:Boolean,claimsFormat:Boolean,comfortable:Boolean,emulatorTenBit:Boolean=false):String=when{
  !formatKnown->"加载视频后可选"
  !hasSoftware->"当前视频暂不可用"
+ emulatorTenBit->"模拟器不支持 10-bit，会解码失败"
+ onEmulator->"模拟器软解：8-bit 4K 可出画，帧率偏低"
  !claimsFormat->"系统有软解，当前规格可能无法出画"
  comfortable->"硬解异常时可尝试"
- onEmulator->"模拟器软解，可出画，帧率约 20"
  else->"可能严重卡顿"
 }
 
@@ -35,13 +36,14 @@ internal fun videoDecoderChoices(context:Context,format:Format?,memoryClass:Int,
   // Auto recovery still uses softwareVideoBudget + isFormatSupported and never
   // UHD on a real device.
   val hasSoftware=clear&&mimeCodecs.any{softwareCodec(it)}
-  val softwareClaimsFormat=format!=null&&formatSupported.any{softwareCodec(it)}
+  val softwareClaimsFormat=format!=null&&(formatSupported.any{softwareCodec(it)}||(onEmulator&&emulatorSoftwareEligible(mime,format.codecs,format.width,format.height)))
+  val emulatorTenBit=onEmulator&&format!=null&&mime==VIDEO_HEVC&&hevcProfileIdc(format.codecs)==2
   val cores=Runtime.getRuntime().availableProcessors()
   val comfortable=format!=null&&softwareVideoComfortable(mime,format.width,format.height,format.frameRate,memoryClass,cores,false)
-  val softwareDetail=softwareChoiceDetail(onEmulator,format!=null,hasSoftware,softwareClaimsFormat,comfortable)
+  val softwareDetail=softwareChoiceDetail(onEmulator,format!=null,hasSoftware,softwareClaimsFormat,comfortable,emulatorTenBit)
   return listOf(
    DecoderChoice("hardware","硬件解码",if(hardware)"使用硬件，降低处理器占用"else if(format==null)"加载视频后可选"else "当前视频暂不可用",hardware),
-   DecoderChoice("software","软件解码",softwareDetail,hasSoftware)
+   DecoderChoice("software","软件解码",softwareDetail,hasSoftware&&!emulatorTenBit)
   )
  }
 
