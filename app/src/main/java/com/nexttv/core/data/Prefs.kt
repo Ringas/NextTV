@@ -19,6 +19,13 @@ class Prefs(context: Context) {
 
     private val appContext = context.applicationContext
     private val sp = appContext.getSharedPreferences("nexttv", Context.MODE_PRIVATE)
+    /**
+     * Captured before any migration writes a marker: an install that already ran
+     * this app carries aspect_model_v2, a clean install does not. New defaults
+     * belong to the clean install only; an upgrade keeps the behaviour the user
+     * already had.
+     */
+    private val upgradedInstall = sp.contains("aspect_model_v2")
     /** Compose-observable so switching 换台保留画面 applies to the running player. */
     private var keepFrameState by androidx.compose.runtime.mutableStateOf(sp.getBoolean("keep_last_frame", true))
     private val secrets = SecretStore(context)
@@ -66,6 +73,29 @@ class Prefs(context: Context) {
     }
 
     /**
+     * First-install defaults differ from what an upgrade should keep. A clean
+     * install starts with dead-route hiding and standard fuzzy merge, because the
+     * first subscription a user imports is exactly where half-dead lineups hurt.
+     * An upgrade writes the previous defaults for the keys it never stored, so a
+     * user who never touched the switch keeps the behaviour they are used to.
+     */
+    fun migrateDefaultSettings() {
+        if (sp.getBoolean("defaults_v2", false)) return
+        val legacy = legacyDefaultWrites(
+            upgraded = upgradedInstall,
+            hasHide = sp.contains("hide_unavailable_routes"),
+            hasMerge = sp.contains("merge_channels_similar"),
+            crossSource = mergeChannelsAcrossSources,
+        )
+        sp.edit {
+            legacy?.hideUnavailableRoutes?.let { putBoolean("hide_unavailable_routes", it) }
+            legacy?.mergeSimilarMode?.let { putString("merge_channels_similar", it) }
+            if (legacy != null) putBoolean("route_probe_started", true)
+            putBoolean("defaults_v2", true)
+        }
+    }
+
+    /**
      * Android 12 reads the splash-screen palette from the system night resources,
      * while Next TV's light theme is an in-app preference. The v31 splash palette
      * deliberately uses the inverse qualifier (night = light app theme), so the
@@ -89,8 +119,14 @@ class Prefs(context: Context) {
         get()=keepFrameState
         set(value){keepFrameState=value;sp.edit{putBoolean("keep_last_frame",value)}}
 
-    /** 在线路选择中隐藏最近确认失效的线路；加载慢或暂时超时的线路不算失效。 */
-    var hideUnavailableRoutes by booleanSetting("hide_unavailable_routes", false)
+    /**
+     * 默认开启：第三方源里失效线路很常见，装完就看得到「无法打开播放源」。
+     * 探测只在首页空闲时快扫，播放中低并发小批量，超时先记疑似再确认。
+     */
+    var hideUnavailableRoutes by booleanSetting("hide_unavailable_routes", true)
+
+    /** Set once the first launch sweep has run, so a clean install gets a quiet minute. */
+    var routeProbeStarted by booleanSetting("route_probe_started", false)
 
     /** 开启后拒绝 http:// 订阅、节目单与播放地址；默认关闭以兼容局域网 IPTV。 */
     var httpsOnly by booleanSetting("https_only", false)
@@ -195,8 +231,12 @@ class Prefs(context: Context) {
     /** Legacy switch, kept only to migrate users into the new three-level mode. */
     var mergeChannelsAcrossSources by booleanSetting("merge_channels_across_sources", false)
 
-    /** Fuzzy merge level: off (default) / standard / loose. Exact identity is always merged. */
-    var mergeSimilarModeRaw by textSetting("merge_channels_similar", "")
+    /**
+     * Fuzzy merge level: standard (default) / off / loose. Exact identity is always
+     * merged. Standard also requires the same measured resolution, so a 4K feed is
+     * never folded into its 720p namesake.
+     */
+    var mergeSimilarModeRaw by textSetting("merge_channels_similar", "standard")
 
     val mergeSimilarMode: SimilarMergeMode
         get() = when (mergeSimilarModeRaw) {
@@ -310,3 +350,26 @@ class Prefs(context: Context) {
             "Mozilla/5.0 (Linux; Android 9; TV) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0 Safari/537.36"
     }
 }
+
+/** Values a first-install-only default change writes for an install that already ran the app. */
+internal data class LegacyDefaultWrites(
+    val hideUnavailableRoutes: Boolean?,
+    val mergeSimilarMode: String?,
+)
+
+/**
+ * New defaults belong to a clean install. An upgrade that never stored the two
+ * switches must be pinned to the values it resolved to before this build, so
+ * enabling them by default never silently changes an existing library. Null
+ * means "clean install, keep the new defaults".
+ */
+internal fun legacyDefaultWrites(
+    upgraded: Boolean,
+    hasHide: Boolean,
+    hasMerge: Boolean,
+    crossSource: Boolean,
+): LegacyDefaultWrites? = if (!upgraded) null else LegacyDefaultWrites(
+    hideUnavailableRoutes = if (hasHide) null else false,
+    // "" resolved to STANDARD only when the legacy cross-source switch was on.
+    mergeSimilarMode = if (hasMerge) null else if (crossSource) "standard" else "off",
+)
