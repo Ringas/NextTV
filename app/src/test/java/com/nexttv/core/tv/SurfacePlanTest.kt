@@ -24,4 +24,23 @@ class SurfacePlanTest {
   val p = surfacePlan(true, -3, true)
   assertEquals(1, p.activeIndex); assertEquals(0, p.previousIndex)
  }
+ // A failed or still-pending tune clears the first-frame flag but leaves the
+ // previous channel on screen. That picture must keep the hand-off alive instead
+ // of being released into a black frame on the next zap.
+ @Test fun failedTuneStillKeepsTheVisiblePreviousLayer(){
+  val p = surfacePlan(keepFrame = true, currentActiveIndex = 1, hadFrame = false, retainedLayerIndex = 0)
+  assertEquals(1, p.activeIndex); assertEquals(0, p.previousIndex); assertFalse(p.detachAll)
+ }
+ @Test fun pendingTuneOnTheOtherLayerHandsOverFromLayerOne(){
+  val p = surfacePlan(keepFrame = true, currentActiveIndex = 0, hadFrame = false, retainedLayerIndex = 1)
+  assertEquals(0, p.activeIndex); assertEquals(1, p.previousIndex); assertFalse(p.detachAll)
+ }
+ @Test fun noVisibleLayerStillDetachesEverything(){
+  val p = surfacePlan(keepFrame = true, currentActiveIndex = 1, hadFrame = false, retainedLayerIndex = -1)
+  assertTrue(p.detachAll); assertEquals(0, p.activeIndex); assertEquals(-1, p.previousIndex)
+ }
+ @Test fun keepFrameOffIgnoresTheRetainedLayer(){
+  val p = surfacePlan(keepFrame = false, currentActiveIndex = 1, hadFrame = false, retainedLayerIndex = 0)
+  assertTrue(p.detachAll); assertEquals(0, p.activeIndex)
+ }
 }
