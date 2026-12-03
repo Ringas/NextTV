@@ -225,7 +225,8 @@ class PlaybackSession(private val context:Context,initial:Channel,private val sc
  // on every press of a 4-key burst.
  private var retargetInFlight=false;private var retargetReuses=0
  private var stableJob:Job?=null
- private var waitingForNetwork=false
+ /** True while playback is parked because no usable network is available. */
+ var waitingForNetwork by mutableStateOf(false);private set
  private var networkLost=false
  private val network=PlaybackNetwork(context)
  private fun offline()=network.offline
@@ -340,7 +341,12 @@ class PlaybackSession(private val context:Context,initial:Channel,private val sc
   private fun valid()=target===player&&!closed&&serial==tuneSerial
   override fun onPlaybackStateChanged(state:Int){if(!valid())return;ready=state==Player.STATE_READY
    if(ready&&readyAt==0L)readyAt=android.os.SystemClock.elapsedRealtime()
-   if(ready){if(rendered){timeoutJob?.cancel();recoveryBudget.pause()};loadingJob?.cancel();loading=false;if(!recovering&&target.playWhenReady)error=""}
+   if(ready){if(rendered){timeoutJob?.cancel();recoveryBudget.pause()};loadingJob?.cancel();loading=false
+   // 自愈（切换解码器/换线路/静默重试）成功时 recovery 标记还挂着，旧逻辑因此
+   // 不清理 error，红字横幅会一直叠在已经恢复的画面上面。只要本播放器真正
+   // 出过画，就没有可报错的状态了。
+   if(rendered&&!waitingForNetwork){error="";recovering=false
+   } else if(!recovering&&target.playWhenReady)error=""}
    if(state==Player.STATE_BUFFERING){if(rendered&&target.playWhenReady)lastRebufferAt=android.os.SystemClock.elapsedRealtime();stableJob?.cancel();if(uhd){uhdSettled=false;uhdSettleJob?.cancel();warmJob?.cancel();clearWarm();if(rendered)deepWarmBlockedUntil=PreloadDeepPolicy.backoffUntil(android.os.SystemClock.elapsedRealtime())};if(warmJob?.isActive==true){warmJob?.cancel();clearWarm()};if(foreground&&target.playWhenReady)watch(serial)}
    if(ready&&rendered){stableJob?.cancel();stableJob=scope.launch{delay(30000);if(valid()&&target.isPlaying){exhausted.clear();recoveryBudget.reset();videoFailedRoutes.clear();resetAutoHopWindow();recovery.reset(routeIndex);replayRecovery.reset(replayRoutes().indexOf(routeIndex))}};if(foreground&&replay==null&&warmJob?.isActive!=true)warmJob=scope.launch{delay(150);warm()}}
    if(state==Player.STATE_ENDED){
@@ -357,7 +363,7 @@ class PlaybackSession(private val context:Context,initial:Channel,private val sc
     }
    }
   }
-  override fun onRenderedFirstFrame(){if(!valid())return;rendered=true;failureInfo=null;surfaceHasFrame=true;recordVideoAspect(target.videoSize.width,target.videoSize.height,target.videoSize.pixelWidthHeightRatio);quietRecovery=false;currentRoute?.let(RouteHealth::markPlaybackSuccess);RouteFailureJournal.clear(routeKey(current,routeIndex));recentFailures.clear();recoveryBudget.pause();lastVideoFormat=target.videoFormat;target.videoFormat?.let{decoderHistory.success(routeKey(current,routeIndex),it.sampleMimeType.orEmpty(),decoderName)};lastGoodRoutes[current.id]=routeKey(current,routeIndex);preloadPool.releaseBorrowed();val frameNow=android.os.SystemClock.elapsedRealtime();firstFrameAt=frameNow;firstFrameMs=frameNow-tuneStarted;timeoutJob?.cancel();loadingJob?.cancel();loading=false;stableJob?.cancel();stableJob=scope.launch{delay(30000);if(valid()&&target.isPlaying){exhausted.clear();recoveryBudget.reset();videoFailedRoutes.clear();resetAutoHopWindow();recovery.reset(routeIndex);replayRecovery.reset(replayRoutes().indexOf(routeIndex))}};warmJob?.cancel()
+  override fun onRenderedFirstFrame(){if(!valid())return;rendered=true;error="";recovering=false;failureInfo=null;surfaceHasFrame=true;recordVideoAspect(target.videoSize.width,target.videoSize.height,target.videoSize.pixelWidthHeightRatio);quietRecovery=false;currentRoute?.let(RouteHealth::markPlaybackSuccess);RouteFailureJournal.clear(routeKey(current,routeIndex));recentFailures.clear();recoveryBudget.pause();lastVideoFormat=target.videoFormat;target.videoFormat?.let{decoderHistory.success(routeKey(current,routeIndex),it.sampleMimeType.orEmpty(),decoderName)};lastGoodRoutes[current.id]=routeKey(current,routeIndex);preloadPool.releaseBorrowed();val frameNow=android.os.SystemClock.elapsedRealtime();firstFrameAt=frameNow;firstFrameMs=frameNow-tuneStarted;timeoutJob?.cancel();loadingJob?.cancel();loading=false;stableJob?.cancel();stableJob=scope.launch{delay(30000);if(valid()&&target.isPlaying){exhausted.clear();recoveryBudget.reset();videoFailedRoutes.clear();resetAutoHopWindow();recovery.reset(routeIndex);replayRecovery.reset(replayRoutes().indexOf(routeIndex))}};warmJob?.cancel()
    if(uhd){
     uhdSettled=false;uhdSettleJob?.cancel();clearWarm()
     uhdSettleJob=scope.launch{
@@ -471,7 +477,10 @@ class PlaybackSession(private val context:Context,initial:Channel,private val sc
  fun playReplay(channel:Channel,program:Program):Boolean{recoveryBudget.reset();videoFailedRoutes.clear();resetAutoHopWindow();val i=preferredReplayRoute(channel,program,System.currentTimeMillis());if(i<0)return false;resumePosition=0;pendingPosition=null;replay=program;current=channel;replayRecovery.reset(replayRoutes().indexOf(i));exhausted.clear();recovery.reset(i);attempt(channel,i);return true}
  fun returnLive(){replay=null;tune(current)}
  fun tune(channel:Channel){cancelZapBurst();retargetInFlight=false;direction=1;lastManualZapAt=android.os.SystemClock.elapsedRealtime();tuneChannel(channel)}
- private fun tuneChannel(channel:Channel){if(closed)return;recoveryBudget.reset();videoFailedRoutes.clear();resetAutoHopWindow();error="";recovering=false;quietRecovery=false;if(channel.id!=current.id){manualDecoderMode="auto";manualDecoderMime=null;lastVideoFormat=null;deepWarmBlockedUntil=0L};recentFailures.clear();if(channel.id!=current.id){softwareAttempts.clear();audioRecoveryAttempts.clear()};replay=null;pendingPosition=null;resumePosition=0;exhausted.clear()
+ private fun tuneChannel(channel:Channel){if(closed)return;recoveryBudget.reset();videoFailedRoutes.clear();resetAutoHopWindow();recovering=false;quietRecovery=false
+  // A tune started while the network is gone must not erase the "waiting for
+  // network" card: that cleared the only explanation and left a black screen.
+  if(!(offline()||networkLost))error="";if(channel.id!=current.id){manualDecoderMode="auto";manualDecoderMime=null;lastVideoFormat=null;deepWarmBlockedUntil=0L};recentFailures.clear();if(channel.id!=current.id){softwareAttempts.clear();audioRecoveryAttempts.clear()};replay=null;pendingPosition=null;resumePosition=0;exhausted.clear()
   val index=preferredRoute(channel)
   recovery.reset(index);attempt(channel,index)
  }
@@ -506,8 +515,18 @@ class PlaybackSession(private val context:Context,initial:Channel,private val sc
   val routeChanged=current.id!=channel.id||routeIndex!=index
   // Must be read before anything below clears `rendered`: only a tune that has
   // not painted yet may be retargeted in place.
-  val reuseEligible=retargetInFlight&&activePlayer!=null&&!rendered
-  val retained=beforeRetune!=null&&surfaceHasFrame
+  // Retargeting the same ExoPlayer is no longer allowed: replacing the media
+  // source while the previous prepare is still flushing its MediaCodec raised
+  // "Error 0xe" / "flush() ... Released state" and surfaced as
+  // 「当前设备不支持该媒体或清单格式」. Bursts are throttled instead
+  // (see applyBurst), so a fresh player per committed target is affordable.
+  val reuseEligible=false
+  // 保留画面的双层交接必须让旧播放器活着：PixelCopy 位图只是非 4K 路径的
+  // 兜底，4K 上 PixelCopy 读不到 HLG 层（返回纯黑）所以 beforeRetune 为 null。
+  // 以前 retained 只看位图，4K 换台时 keepOld=false，旧播放器被立即 release，
+  // 旧 SurfaceView 解绑后刷成黑底——这就是「4K 切出必现黑」的直接原因。
+  // 现在只要「换台保留画面」开着且旧层真的出过画，就只 pause 不 release。
+  val retained=surfaceHasFrame&&(beforeRetune!=null||app.prefs.keepLastFrame)
   // Software HEVC/AV1 needs far longer than a hardware decoder to paint 4K. The
   // short budget killed the exact attempt the viewer asked for and then hopped.
   // The emulator has no hardware decoder, so every tune there is slow by nature;
@@ -594,6 +613,21 @@ class PlaybackSession(private val context:Context,initial:Channel,private val sc
  }
  private fun failed(message:String,serial:Int,definitive:Boolean=false){
   if(closed||serial!=tuneSerial||recovering||!foreground)return
+  // While the viewer is still holding a direction key, a failed intermediate
+  // tune is not an error to report: the burst will retarget in a few hundred
+  // milliseconds. Surfacing 「不支持该媒体或清单格式」 here was the red card
+  // that appeared during fast zapping. Re-check once the burst window closes so
+  // a real failure is still shown if no further press arrives.
+  val sincePress=android.os.SystemClock.elapsedRealtime()-lastBurstPressAt
+  if(burstAnchor!=null&&lastBurstPressAt>0L&&sincePress<ZapBurstPolicy.BURST_HOLD_MILLIS){
+   retryJob?.cancel()
+   retryJob=scope.launch{
+    delay(ZapBurstPolicy.BURST_HOLD_MILLIS-sincePress+80L)
+    if(closed||serial!=tuneSerial||!foreground)return@launch
+    failed(message,serial,definitive)
+   }
+   return
+  }
   // Both the player callback and the prepare/resolve exception path converge
   // here. Mark the route that actually failed before the retry job advances
   // current/routeIndex; otherwise the 404 card stays visible until the next
@@ -711,31 +745,47 @@ class PlaybackSession(private val context:Context,initial:Channel,private val sc
   if(channel.id!=current.id)tuneChannel(channel)
  }
  private fun beginBurst(){burstAnchor=current;burstSteps=0}
+ /** One commit per [ZapBurstPolicy.MIN_TUNE_INTERVAL_MILLIS]; see [commitBurst]. */
+ private var burstCommitJob:Job?=null
+ private var lastBurstTuneAt=0L
  private fun applyBurst(){
   val anchor=burstAnchor?:return
-  // Net zero: the presses cancelled out. Tune back to the anchor instead of
-  // leaving the picture on the last intermediate hop, which is what made an
-  // even DOWN/UP sequence drift one channel away from where it started.
-  if(burstSteps==0){
-   if(current.id!=anchor.id){retargetInFlight=true;tuneChannel(anchor)}
-   return
+  val now=android.os.SystemClock.elapsedRealtime()
+  val wait=(lastBurstTuneAt+ZapBurstPolicy.MIN_TUNE_INTERVAL_MILLIS-now).coerceAtLeast(0L)
+  burstCommitJob?.cancel()
+  if(wait==0L){commitBurst(anchor);return}
+  burstCommitJob=scope.launch{
+   delay(wait)
+   if(!closed&&burstAnchor?.id==anchor.id)commitBurst(anchor)
   }
-  val dir=if(burstSteps>0)1 else -1
-  val target=ZapBurstPolicy.target(
+ }
+ /**
+  * Tune to the newest destination of the merged run, at most once per
+  * [ZapBurstPolicy.MIN_TUNE_INTERVAL_MILLIS]. Every press used to replace the
+  * media source of the in-flight player, which could arrive while the previous
+  * prepare was still flushing/releasing its MediaCodec (Error 0xe, then
+  * 「当前设备不支持该媒体或清单格式」). Coalescing keeps the picture chasing
+  * the keys while giving each committed tune a clean player.
+  */
+ private fun commitBurst(anchor:Channel){
+  val steps=burstSteps
+  val target=if(steps==0)anchor else ZapBurstPolicy.target(
    from=anchor,
-   direction=dir,
-   steps=kotlin.math.abs(burstSteps),
+   direction=if(steps>0)1 else -1,
+   steps=kotlin.math.abs(steps),
    all=app.channels.channels,
    ordered=app.channels.displayChannels,
    blocked=preloader::confirmedUnavailable,
   )
   if(target.id==current.id)return
-  retargetInFlight=true
+  lastBurstTuneAt=android.os.SystemClock.elapsedRealtime()
+  retargetInFlight=false
   tuneChannel(target)
  }
  private fun cancelZapBurst(){
   burstAnchor=null
   burstSteps=0
+  burstCommitJob?.cancel()
  }
  /** Retry the current channel/route without leaving the player. */
  fun retryCurrent(){

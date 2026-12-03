@@ -84,10 +84,12 @@ import kotlinx.coroutines.flow.first
  val scale=androidx.compose.ui.platform.LocalDensity.current.fontScale
  val density=androidx.compose.ui.platform.LocalDensity.current
  val logoWidth=(width.value*.14f).coerceIn(24f,44f).coerceAtMost(width.value*.4f).dp
- // The rail is only a few rows tall. Keep focused rows minimally visible instead
- // of applying the global second-row anchor, which makes entry and navigation
- // appear to bounce vertically.
- CompositionLocalProvider(LocalBringIntoViewSpec provides MinimalFocusVisibility){
+ // The rail is a few rows tall, so it uses its own 2 dp row gap. It must still
+ // follow the same second-row anchor as the main channel rail: the viewer sees
+ // one scrolling rule in both lists. MinimalFocusVisibility here was the reason
+ // the focused programme stayed on the first/last visible row and visibly
+ // differed from the channel column next to it.
+ StableFocusScroll(rowGapDp = 2.dp) {
  Box(Modifier.width(width).fillMaxHeight().playerSidebarSurface{with(density){width.toPx()}}){
   Column(Modifier.fillMaxSize().padding(horizontal=12.dp,vertical=12.dp)){
    Row(Modifier.fillMaxWidth().padding(start=10.dp),verticalAlignment=Alignment.Top){
@@ -245,7 +247,10 @@ private suspend fun LazyListState.revealFocusRow(index: Int, animated: Boolean =
   if(channelAt>=0){
    snapshotFlow{epgChannelList.layoutInfo.visibleItemsInfo.isNotEmpty()}.first{it}
    if(entry){
-    epgChannelList.scrollToItem((channelAt-2).coerceAtLeast(0))
+    // Park the selected channel on the second row before focus lands, so the
+    // second-row anchor does not need to move it again (that extra move was the
+    // bounce that made this rail feel different from the main channel list).
+    epgChannelList.scrollToItem((channelAt-1).coerceAtLeast(0))
     snapshotFlow{epgChannelList.layoutInfo.visibleItemsInfo.any{it.index==channelAt}}.first{it}
    }else epgChannelList.revealFocusRow(channelAt,animated=false)
   }
@@ -257,7 +262,7 @@ private suspend fun LazyListState.revealFocusRow(index: Int, animated: Boolean =
   val live=programs.indexOfFirst{System.currentTimeMillis() in it.start until it.stop}
   val index=if(preferLive)live.takeIf{it>=0}?:programs.indexOfFirst{it.stop>System.currentTimeMillis()}.coerceAtLeast(0)else if(visible.any{it.index==saved})saved else visible.firstOrNull()?.index?:latestEpgList.firstVisibleItemIndex
   if(preferLive&&programs.isNotEmpty()&&(entry||visible.none{it.index==index})){
-   if(entry) latestEpgList.scrollToItem(index) else latestEpgList.revealFocusRow(index,animated=false)
+   if(entry) latestEpgList.scrollToItem((index-1).coerceAtLeast(0)) else latestEpgList.revealFocusRow(index,animated=false)
    snapshotFlow{latestEpgList.layoutInfo.visibleItemsInfo.any{it.index==index}}.first{it}
    withFrameNanos{}
   }
