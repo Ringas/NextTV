@@ -2,6 +2,9 @@ import java.util.Properties
 
 plugins { id("com.android.application"); id("org.jetbrains.kotlin.android"); id("org.jetbrains.kotlin.plugin.compose"); id("androidx.baselineprofile") }
 val nextTvSigningFile = rootProject.file(".signing/signing.properties")
+// Shipped packages are ARM-only. x86 exists solely for local emulator testing and
+// is opt-in per debug build via -PtestAbis=x86.
+val ARM_ABIS = listOf("armeabi-v7a", "arm64-v8a")
 val nextTvSigning = Properties().apply { if(nextTvSigningFile.exists())nextTvSigningFile.inputStream().use { load(it) } }
 val nextTvVersion = Properties().apply {
     rootProject.file("version.properties").inputStream().use { load(it) }
@@ -73,16 +76,23 @@ android {
  }
  namespace = "com.nexttv"
  compileSdk = 35
- defaultConfig { testInstrumentationRunner = providers.gradleProperty("perfRunner").orNull ?: "com.nexttv.AuditFixInstrumentation"; applicationId = "com.nexttv"; minSdk = 23; targetSdk = 35; versionCode = nextTvVersionCode; versionName = nextTvVersionName; ndk { abiFilters += providers.gradleProperty("testAbis").orNull?.split(",")?.filter { it.isNotBlank() } ?: listOf("armeabi-v7a", "arm64-v8a") }; resourceConfigurations += listOf("zh") }
+ defaultConfig { testInstrumentationRunner = providers.gradleProperty("perfRunner").orNull ?: "com.nexttv.AuditFixInstrumentation"; applicationId = "com.nexttv"; minSdk = 23; targetSdk = 35; versionCode = nextTvVersionCode; versionName = nextTvVersionName; ndk { abiFilters += ARM_ABIS }; resourceConfigurations += listOf("zh") }
  compileOptions { isCoreLibraryDesugaringEnabled = true; sourceCompatibility = JavaVersion.VERSION_17; targetCompatibility = JavaVersion.VERSION_17 }
  kotlinOptions { jvmTarget = "17" }
  buildFeatures { compose = true; buildConfig = true }
  testOptions { unitTests { isIncludeAndroidResources = true } }
  buildTypes {
-  getByName("debug") { if(nextTvSigningFile.exists())signingConfig=signingConfigs.getByName("Next TV") }
+  // Emulator images are x86 and have no ARM translator, so a debug build may add
+  // x86 via -PtestAbis=x86. Release never reads testAbis: shipped packages stay
+  // ARM-only (armeabi-v7a + arm64-v8a) no matter what the build command passes.
+  getByName("debug") {
+   if(nextTvSigningFile.exists())signingConfig=signingConfigs.getByName("Next TV")
+   providers.gradleProperty("testAbis").orNull?.split(",")?.map{it.trim()}?.filter{it.isNotBlank()}?.let{extra->ndk{abiFilters += extra}}
+  }
   getByName("release") {
    isMinifyEnabled = true
    isShrinkResources = true
+   ndk { abiFilters.clear(); abiFilters += ARM_ABIS }
    if(nextTvSigningFile.exists())signingConfig = signingConfigs.getByName("Next TV")
    proguardFiles(getDefaultProguardFile("proguard-android-optimize.txt"), "proguard-rules.pro")
   }
