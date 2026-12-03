@@ -35,6 +35,8 @@ class PlaybackSession(private val context:Context,initial:Channel,private val sc
  private val videoFailedRoutes get()=playbackRecovery.videoFailedRoutes
  private var manualDecoderMode by mutableStateOf("auto")
  private var manualDecoderMime:String?=null
+ /** Resolved once: the emulator fingerprint never changes while the app runs. */
+ private val onEmulator:Boolean=LaunchPolicy.isEmulator()
  private var lastVideoFormat:Format?=null
  private var decoderPreferences=DecoderPreferences()
  private var decoderContext=""
@@ -288,7 +290,7 @@ class PlaybackSession(private val context:Context,initial:Channel,private val sc
    .setMaxVideoBitrate(Int.MAX_VALUE)
    .setExceedVideoConstraintsIfNecessary(true)
   selector.setParameters(parameters)
-  return ExoPlayer.Builder(context,DecoderCompatibility.renderers(context,decoderPreferences.copy(discouragedVideoNames=historyRoute?.let{decoderHistory.discouraged(it)}?:emptySet())){mime->historyRoute?.let{decoderHistory.preferred(it,mime)}}).setTrackSelector(selector)
+  return ExoPlayer.Builder(context,DecoderCompatibility.renderers(context,decoderPreferences.copy(discouragedVideoNames=historyRoute?.let{decoderHistory.discouraged(it)}?:emptySet()),onEmulator=onEmulator){mime->historyRoute?.let{decoderHistory.preferred(it,mime)}}).setTrackSelector(selector)
    .setAudioAttributes(AudioAttributes.Builder().setUsage(C.USAGE_MEDIA).setContentType(C.AUDIO_CONTENT_TYPE_MOVIE).build(),true)
    .setHandleAudioBecomingNoisy(true).setPlaybackLooper(preloadPool.looper).setLoadControl(preloadPool.playbackLoadControl).build()
  }
@@ -300,7 +302,11 @@ class PlaybackSession(private val context:Context,initial:Channel,private val sc
  private fun trySoftwareVideo(format:Format):Boolean {
   val key=decoderKey()
   if(recoveryBudget.remaining(stallTimeoutMillis)<=0||manualDecoderMode!="auto"||softwareDecoder||decoderPreferences.videoSoftwareMime!=null||key in softwareAttempts)return false
-  if(!softwareVideoBudget(format.sampleMimeType,format.width,format.height,format.frameRate,resources.memoryClass,Runtime.getRuntime().availableProcessors(),format.drmInitData!=null||format.cryptoType!=C.CRYPTO_TYPE_NONE)||!DecoderCompatibility.softwareSupports(context,format))return false
+  // Same gate the renderer uses. On an emulator the only decoder is software,
+  // so a 4K tune that failed its first frame would otherwise have no recovery
+  // path at all. Real devices still require the 1080p budget.
+  val budget=onEmulator||softwareVideoBudget(format.sampleMimeType,format.width,format.height,format.frameRate,resources.memoryClass,Runtime.getRuntime().availableProcessors(),format.drmInitData!=null||format.cryptoType!=C.CRYPTO_TYPE_NONE)
+  if(!budget||!DecoderCompatibility.softwareSupports(context,format))return false
   softwareAttempts.add(key);retryDecoder(decoderPreferences.copy(videoSoftwareMime=format.sampleMimeType));return true
  }
  private fun tryDecoderRecovery(error:PlaybackException):Boolean {
@@ -504,7 +510,9 @@ class PlaybackSession(private val context:Context,initial:Channel,private val sc
   val retained=beforeRetune!=null&&surfaceHasFrame
   // Software HEVC/AV1 needs far longer than a hardware decoder to paint 4K. The
   // short budget killed the exact attempt the viewer asked for and then hopped.
-  val slowDecoder=softwareDecoder||manualDecoderMode=="software"
+  // The emulator has no hardware decoder, so every tune there is slow by nature;
+  // `uhd` cannot be used here because it is reset below per route change.
+  val slowDecoder=softwareDecoder||manualDecoderMode=="software"||onEmulator
   firstFrameBudgetMs=FirstFrameWatchdogPolicy.budgetMillis(retained,slowDecoder,stallTimeoutMillis)
   current=channel;routeIndex=index;aspect=app.prefs.routeAspect(aspectKey(channel,index));uhdSettleJob?.cancel();uhdSettled=false
   if(routeChanged){ready=false;rendered=false;videoWidth=0;videoHeight=0;videoAspect=0f;uhd=false}
@@ -773,7 +781,7 @@ class PlaybackSession(private val context:Context,initial:Channel,private val sc
  data class DecoderChoice(val id:String,val label:String,val detail:String,val enabled:Boolean=true)
  val selectedDecoderId get()=manualDecoderMode
  private fun modePreferences()=DecoderPreferences(videoHardwareOnly=manualDecoderMode=="hardware",videoSoftwareMime=manualDecoderMime.takeIf{manualDecoderMode=="software"})
- fun decoderChoices()=videoDecoderChoices(context,player.videoFormat?:lastVideoFormat,resources.memoryClass)
+ fun decoderChoices()=videoDecoderChoices(context,player.videoFormat?:lastVideoFormat,resources.memoryClass,onEmulator)
  val decoderAutomaticDescription get()="优先硬解，按视频自动匹配"
  fun selectDecoder(id:String):Boolean{
   if(id!="auto"&&decoderChoices().none{it.id==id&&it.enabled})return false
