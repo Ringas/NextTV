@@ -177,7 +177,7 @@ internal fun playbackContentScale(aspect: Int): ContentScale = when (aspect.coer
    revealedGeneration = generation
    return@LaunchedEffect
   }
-  val plan = surfacePlan(keepFrame, activeIndex, activeHasFrame)
+  val plan = surfacePlan(keepFrame, activeIndex, activeHasFrame, previousIndex)
   activeHasFrame = false
   revealedGeneration = -1
   if (plan.detachAll) {
@@ -190,11 +190,18 @@ internal fun playbackContentScale(aspect: Int): ContentScale = when (aspect.coer
    layers.forEach { it.releaseLayer() }
    activeIndex = plan.activeIndex
   } else {
+   // The layer that stays on screen already held the previous picture before this
+   // zap: the outgoing tune failed or is still pending, so `previousIndex` is the
+   // retained layer and its player must survive. Releasing it here detached the
+   // surface and produced the black flash that preceded every slow channel.
+   val keepRetainedPlayer = previousIndex >= 0 && plan.previousIndex == previousIndex && previousIndex != activeIndex
+   if (keepRetainedPlayer) {
+    if (activePlayer != null && activePlayer !== player && activePlayer !== previousPlayer) activePlayer?.release()
+   } else {
+    previousPlayer?.let { if (it !== activePlayer && it !== player) it.release() }
+    previousPlayer = activePlayer
+   }
    previousIndex = plan.previousIndex
-   // A hand-off that was still on screen when the next key arrived must be
-   // released here; the session deliberately no longer releases it.
-   previousPlayer?.let { if (it !== activePlayer && it !== player) it.release() }
-   previousPlayer = activePlayer
    activeIndex = plan.activeIndex
   }
   if (activeIndex in layers.indices) layers[activeIndex].resetVideoSize()
