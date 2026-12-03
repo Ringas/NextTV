@@ -110,7 +110,7 @@ class TvActivity:ComponentActivity(){
   */
  @android.annotation.SuppressLint("RestrictedApi")
  override fun dispatchKeyEvent(event:android.view.KeyEvent):Boolean {
-  InteractionStyle.keyboard(event.keyCode,pointerNavigation)
+  InteractionStyle.keyboard(event.keyCode,pointerNavigation,event.repeatCount>0)
   if(modalKeys?.invoke(event)==true)return true
   // Channel keys are handled before Compose focus dispatch. The first CH+/- after
   // entering playback could otherwise be eaten while Compose was restoring focus,

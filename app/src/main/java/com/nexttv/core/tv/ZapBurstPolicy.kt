@@ -31,6 +31,17 @@ internal object ZapBurstPolicy {
     const val MAX_STEPS = 8
 
     /**
+     * Minimum spacing between two committed tunes inside one merged run.
+     *
+     * A press arriving 30-80 ms apart used to replace the media source of the
+     * in-flight ExoPlayer while its previous prepare was still flushing the
+     * decoder, which surfaced as MediaCodec Error 0xe and
+     * 「当前设备不支持该媒体或清单格式」. The counter still merges every press;
+     * only the tuning is coalesced, so the picture lands on the final channel.
+     */
+    const val MIN_TUNE_INTERVAL_MILLIS = 520L
+
+    /**
      * Walks [steps] presses from [from] with the same rules a single press uses
      * ([zapCandidate]), so blocked channels, wrap-around and the "removed
      * channel" fallback behave identically.

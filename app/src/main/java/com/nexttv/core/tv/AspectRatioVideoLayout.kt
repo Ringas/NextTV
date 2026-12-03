@@ -128,11 +128,22 @@ internal class AspectRatioVideoLayout(context: Context) : FrameLayout(context) {
      * emulator paths that swap is where the picture went black.
      */
     fun configure(force: Boolean, preferTextureHost: Boolean, resize: Int, aspect: Float) {
+        // Idempotent: AndroidView.update runs on every recomposition (clock tick,
+        // OSD, focus change). Re-applying the host policy each time forced a
+        // requestLayout on the SurfaceView stack, which the composer answers with
+        // a dropped/black layer on some TVs.
+        if (hostPolicyMatches(force, preferTextureHost, resize, aspect)) return
         forceSurface = force
         preferTexture = preferTextureHost
         resizeMode = resize
         videoAspect = aspect
         syncHost()
+    }
+
+    private fun hostPolicyMatches(force: Boolean, preferTextureHost: Boolean, resize: Int, aspect: Float): Boolean {
+        val nextAspect = aspect.takeIf { it.isFinite() && it > 0f } ?: 0f
+        return forceSurface == force && preferTexture == preferTextureHost &&
+            resizeMode == resize && videoAspect == nextAspect
     }
 
     fun setVideoSize(width: Int, height: Int) {
@@ -184,12 +195,17 @@ internal class AspectRatioVideoLayout(context: Context) : FrameLayout(context) {
 
     /** Show the layer only after its new player has produced a frame. */
     fun revealLayer() {
+        val container = parent as? android.view.ViewGroup
+        val alreadyOnTop = revealed && visibility == View.VISIBLE && container != null &&
+            container.indexOfChild(this) == container.childCount - 1
         revealed = true
         visibility = View.VISIBLE
         surface.alpha = 1f
         texture.alpha = 1f
         applyHostVisibility()
-        bringToFront()
+        // Re-ordering a 4K SurfaceView on every recomposition made the composer
+        // rebuild the layer stack; only raise the layer when it is not on top yet.
+        if (!alreadyOnTop) bringToFront()
     }
 
     /**

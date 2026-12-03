@@ -17,7 +17,24 @@ import androidx.compose.ui.platform.LocalContext
 
 internal class PlaybackNetwork(context: Context) {
     private val connectivity = context.getSystemService(Context.CONNECTIVITY_SERVICE) as ConnectivityManager
-    val offline get() = connectivity.activeNetwork == null
+
+    /**
+     * A disconnected Wi-Fi or an unplugged cable often leaves an "active" network
+     * behind (Ethernet with no upstream, a stale Wi-Fi network that never
+     * validated). Checking only for a non-null network made the player retry and
+     * auto-hop through every channel with a black screen instead of telling the
+     * viewer the network is gone.
+     */
+    val offline get() = !hasUsableNetwork()
+
+    private fun hasUsableNetwork(): Boolean {
+        val active = connectivity.activeNetwork ?: return false
+        val capabilities = runCatching { connectivity.getNetworkCapabilities(active) }.getOrNull() ?: return false
+        if (!capabilities.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)) return false
+        // VALIDATED means the system actually reached the internet on this network.
+        if (Build.VERSION.SDK_INT >= 23 && !capabilities.hasCapability(NetworkCapabilities.NET_CAPABILITY_VALIDATED)) return false
+        return true
+    }
 
     fun callback(onLost: () -> Unit, onAvailable: () -> Unit) =
         object : ConnectivityManager.NetworkCallback() {
