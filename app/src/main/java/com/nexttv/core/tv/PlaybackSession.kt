@@ -24,6 +24,12 @@ class PlaybackSession(private val context:Context,initial:Channel,private val sc
  }
  val app=App.get()
  var current by mutableStateOf(initial);private set
+ /**
+  * Channel the viewer has stepped onto but that is not on screen yet: a held
+  * key marches through channels faster than any decoder can prepare them, so
+  * the OSD shows the pending destination while the tune catches up.
+  */
+ var zapTarget by mutableStateOf<Channel?>(null);private set
  private val preloadPool=DataPreloadPool(context)
  var beforeRetune:(suspend ()->Unit)?=null
  private var retuneJob:Job?=null
@@ -42,6 +48,8 @@ class PlaybackSession(private val context:Context,initial:Channel,private val sc
  private var decoderContext=""
  private val audioRecoveryAttempts get()=playbackRecovery.audioRecoveryAttempts
  private var activePlayer by mutableStateOf<ExoPlayer?>(null)
+ /** Whether [activePlayer] has painted at least one frame (fast-zap disposal guard). */
+ private var activePainted=false
  val player:ExoPlayer get()=checkNotNull(activePlayer)
  var routeIndex by mutableIntStateOf(0);private set
  val routeCount get()=current.playbackRoutes.size
@@ -363,7 +371,7 @@ class PlaybackSession(private val context:Context,initial:Channel,private val sc
     }
    }
   }
-  override fun onRenderedFirstFrame(){if(!valid())return;rendered=true;error="";recovering=false;failureInfo=null;surfaceHasFrame=true;recordVideoAspect(target.videoSize.width,target.videoSize.height,target.videoSize.pixelWidthHeightRatio);quietRecovery=false;currentRoute?.let(RouteHealth::markPlaybackSuccess);RouteFailureJournal.clear(routeKey(current,routeIndex));recentFailures.clear();recoveryBudget.pause();lastVideoFormat=target.videoFormat;target.videoFormat?.let{decoderHistory.success(routeKey(current,routeIndex),it.sampleMimeType.orEmpty(),decoderName)};lastGoodRoutes[current.id]=routeKey(current,routeIndex);preloadPool.releaseBorrowed();val frameNow=android.os.SystemClock.elapsedRealtime();firstFrameAt=frameNow;firstFrameMs=frameNow-tuneStarted;timeoutJob?.cancel();loadingJob?.cancel();loading=false;stableJob?.cancel();stableJob=scope.launch{delay(30000);if(valid()&&target.isPlaying){exhausted.clear();recoveryBudget.reset();videoFailedRoutes.clear();resetAutoHopWindow();recovery.reset(routeIndex);replayRecovery.reset(replayRoutes().indexOf(routeIndex))}};warmJob?.cancel()
+  override fun onRenderedFirstFrame(){if(!valid())return;rendered=true;activePainted=true;error="";recovering=false;if(zapTarget?.id==current.id)zapTarget=null;failureInfo=null;surfaceHasFrame=true;recordVideoAspect(target.videoSize.width,target.videoSize.height,target.videoSize.pixelWidthHeightRatio);quietRecovery=false;currentRoute?.let(RouteHealth::markPlaybackSuccess);RouteFailureJournal.clear(routeKey(current,routeIndex));recentFailures.clear();recoveryBudget.pause();lastVideoFormat=target.videoFormat;target.videoFormat?.let{decoderHistory.success(routeKey(current,routeIndex),it.sampleMimeType.orEmpty(),decoderName)};lastGoodRoutes[current.id]=routeKey(current,routeIndex);preloadPool.releaseBorrowed();val frameNow=android.os.SystemClock.elapsedRealtime();firstFrameAt=frameNow;firstFrameMs=frameNow-tuneStarted;timeoutJob?.cancel();loadingJob?.cancel();loading=false;stableJob?.cancel();stableJob=scope.launch{delay(30000);if(valid()&&target.isPlaying){exhausted.clear();recoveryBudget.reset();videoFailedRoutes.clear();resetAutoHopWindow();recovery.reset(routeIndex);replayRecovery.reset(replayRoutes().indexOf(routeIndex))}};warmJob?.cancel()
    if(uhd){
     uhdSettled=false;uhdSettleJob?.cancel();clearWarm()
     uhdSettleJob=scope.launch{
@@ -515,12 +523,15 @@ class PlaybackSession(private val context:Context,initial:Channel,private val sc
   val routeChanged=current.id!=channel.id||routeIndex!=index
   // Must be read before anything below clears `rendered`: only a tune that has
   // not painted yet may be retargeted in place.
-  // Retargeting the same ExoPlayer is no longer allowed: replacing the media
-  // source while the previous prepare is still flushing its MediaCodec raised
-  // "Error 0xe" / "flush() ... Released state" and surfaced as
-  // 「当前设备不支持该媒体或清单格式」. Bursts are throttled instead
-  // (see applyBurst), so a fresh player per committed target is affordable.
-  val reuseEligible=false
+  //
+  // A held key needs the same ExoPlayer handed the next stream: rebuilding a
+  // player per step costs a decoder + surface + audio track every time and the
+  // picture never catches up with the OSD. Reuse is limited to tunes that have
+  // not painted yet, so the media-source swap can never land on a decoder that
+  // is already presenting (that was the MediaCodec 0xe / 「不支持该媒体或清单格式」
+  // path), and a run only commits once the keys have been quiet for
+  // [ZapBurstPolicy.SETTLE_MILLIS].
+  val reuseEligible=retargetInFlight&&activePlayer!=null&&!rendered
   // 保留画面的双层交接必须让旧播放器活着：PixelCopy 位图只是非 4K 路径的
   // 兜底，4K 上 PixelCopy 读不到 HLG 层（返回纯黑）所以 beforeRetune 为 null。
   // 以前 retained 只看位图，4K 换台时 keepOld=false，旧播放器被立即 release，
@@ -560,6 +571,7 @@ class PlaybackSession(private val context:Context,initial:Channel,private val sc
   val serial=tuneSerial
   tuneStarted=android.os.SystemClock.elapsedRealtime();firstFrameMs=0;failureInfo=null;firstByteAt=0;readyAt=0;firstFrameAt=0;videoSampleAt=0;decoderInitAt=0;decoderInitMs=0;lastRebufferAt=0;peakVideoBitrate=0;lastLoadMs=0;statsListener=null
   val old=activePlayer
+  val activePaintedBefore=activePainted
   // Burst retarget: the outgoing tune has not produced a frame yet, so nothing
   // is on screen from it. Keep that player and hand it the new media source;
   // rebuilding it for every press cost a player + audio-track + surface re-init
@@ -568,15 +580,20 @@ class PlaybackSession(private val context:Context,initial:Channel,private val sc
   retargetInFlight=false
   val cached=if(replay==null&&decoderPreferences.defaultSelection)preloadPool.take(channel.id,index)else null
   val target=if(reuse){retargetReuses++;checkNotNull(old)} else makePlayer()
-  activePlayer=target;surfaceHasFrame=false
+  activePlayer=target;surfaceHasFrame=false;activePainted=false
   if(cached!=null){warmHits++;if(cached.ready)warmReadyHits++}else warmMisses++
   clearWarm()
   preloadPool.releaseBorrowed();decoderName="";softwareDecoder=false;audioDecoderName="";audioSoftwareDecoder=false
   // 保留画面的双层交接：旧播放器一旦 release 就会从旧 SurfaceView 上解绑，
   // 部分电视（TCL/海信）解绑后那一层直接刷成黑底——这就是换台仍会闪黑的根因。
   // 保留路径下只把旧播放器静音停住，等新层真正出画、旧层被释放时再由画面层释放。
+  // Only a player that has painted is worth keeping alive: it owns the frame the
+  // viewer is still looking at. A player from an earlier burst step that never
+  // painted is dead weight - under a held key these stacked up faster than the
+  // decoders could be recycled (MediaCodec 0xe / "codec in use"), so release it
+  // immediately instead of pausing it.
   if(reuse){/* 同一个实例继续用：既不 pause 也不 release */}
-  else if(keepOld&&old!=null){runCatching{old.pause()}}else old?.release()
+  else if(keepOld&&old!=null&&activePaintedBefore){runCatching{old.pause()}}else old?.release()
   val playbackStats=androidx.media3.exoplayer.analytics.PlaybackStatsListener(false){_,_->};statsListener=playbackStats;target.addAnalyticsListener(playbackStats)
   target.addAnalyticsListener(object:androidx.media3.exoplayer.analytics.AnalyticsListener {
    override fun onAudioDecoderInitialized(eventTime:androidx.media3.exoplayer.analytics.AnalyticsListener.EventTime,name:String,initializedTimestampMs:Long,initializationDurationMs:Long){
@@ -727,17 +744,26 @@ class PlaybackSession(private val context:Context,initial:Channel,private val sc
   // 否则 DOWN/UP 交替连按会从“出画那一台”重新计步，净 0 步却漂到隔壁台。
   val sinceLast=if(lastBurstPressAt==0L)Long.MAX_VALUE else now-lastBurstPressAt
   lastBurstGapMs=if(sinceLast==Long.MAX_VALUE)-1L else sinceLast
-  if(ZapBurstPolicy.startsNewBurst(burstAnchor!=null,rendered,sinceLast))beginBurst()
+  val newRun=ZapBurstPolicy.startsNewBurst(burstAnchor!=null,rendered,sinceLast)
+  if(newRun)beginBurst()
   lastBurstPressAt=now
   burstSteps=(burstSteps+delta).coerceIn(-ZapBurstPolicy.MAX_STEPS,ZapBurstPolicy.MAX_STEPS)
-  applyBurst()
+  // OSD 先走：一次按键就等于一格，画面留给真正落地的那一次换台。
+  val preview=burstAnchor?.let{anchor->flowTarget(anchor,burstSteps)}
+  zapTarget=preview?.takeIf{it.id!=current.id}
+  applyBurst(newRun)
+  zapPreviewJob?.cancel()
+  zapPreviewJob=scope.launch{
+   delay(ZapBurstPolicy.BURST_HOLD_MILLIS)
+   if(android.os.SystemClock.elapsedRealtime()-lastBurstPressAt>=ZapBurstPolicy.BURST_HOLD_MILLIS-20L)zapTarget=null
+  }
  }
  /** 频道列表里点中某个频道：同样只保留最新目标，快速划过列表不会为每一行换台。 */
  fun zapTo(channel:Channel){
   if(closed)return
   direction=1
   lastManualZapAt=android.os.SystemClock.elapsedRealtime()
-  burstAnchor=null;burstSteps=0
+  burstAnchor=null;burstSteps=0;zapTarget=null;zapPreviewJob?.cancel()
   // A drawer row change that lands while the previous row is still preparing is
   // the same situation as a burst retarget: nothing of it is on screen yet, so
   // the in-flight player can just be handed the new source.
@@ -745,31 +771,10 @@ class PlaybackSession(private val context:Context,initial:Channel,private val sc
   if(channel.id!=current.id)tuneChannel(channel)
  }
  private fun beginBurst(){burstAnchor=current;burstSteps=0}
- /** One commit per [ZapBurstPolicy.MIN_TUNE_INTERVAL_MILLIS]; see [commitBurst]. */
- private var burstCommitJob:Job?=null
- private var lastBurstTuneAt=0L
- private fun applyBurst(){
-  val anchor=burstAnchor?:return
-  val now=android.os.SystemClock.elapsedRealtime()
-  val wait=(lastBurstTuneAt+ZapBurstPolicy.MIN_TUNE_INTERVAL_MILLIS-now).coerceAtLeast(0L)
-  burstCommitJob?.cancel()
-  if(wait==0L){commitBurst(anchor);return}
-  burstCommitJob=scope.launch{
-   delay(wait)
-   if(!closed&&burstAnchor?.id==anchor.id)commitBurst(anchor)
-  }
- }
- /**
-  * Tune to the newest destination of the merged run, at most once per
-  * [ZapBurstPolicy.MIN_TUNE_INTERVAL_MILLIS]. Every press used to replace the
-  * media source of the in-flight player, which could arrive while the previous
-  * prepare was still flushing/releasing its MediaCodec (Error 0xe, then
-  * 「当前设备不支持该媒体或清单格式」). Coalescing keeps the picture chasing
-  * the keys while giving each committed tune a clean player.
-  */
- private fun commitBurst(anchor:Channel){
-  val steps=burstSteps
-  val target=if(steps==0)anchor else ZapBurstPolicy.target(
+ /** Destination of [steps] presses from [anchor]; shared by the OSD preview and the tune. */
+ private fun flowTarget(anchor:Channel,steps:Int):Channel?{
+  if(steps==0)return anchor
+  return ZapBurstPolicy.target(
    from=anchor,
    direction=if(steps>0)1 else -1,
    steps=kotlin.math.abs(steps),
@@ -777,14 +782,50 @@ class PlaybackSession(private val context:Context,initial:Channel,private val sc
    ordered=app.channels.displayChannels,
    blocked=preloader::confirmedUnavailable,
   )
+ }
+ private var zapPreviewJob:Job?=null
+ private var burstCommitJob:Job?=null
+ /**
+  * One tune per run, not one per press.
+  *
+  * A decoder cannot paint ten channels per second, so tuning on every repeat
+  * only churned players and codecs (MediaCodec 0xe) while the picture kept the
+  * anchor. The first press of a run still tunes immediately, so a single press
+  * stays instant; presses that continue a run only move the OSD counter, and
+  * the tune lands on the final destination [ZapBurstPolicy.SETTLE_MILLIS]
+  * after the last press. That is the classic zapper feel: the number marches
+  * at key speed, the picture switches once, to the channel you stopped on.
+  */
+ private fun applyBurst(firstPress:Boolean){
+  val anchor=burstAnchor?:return
+  burstCommitJob?.cancel()
+  if(firstPress){commitBurst(anchor);return}
+  burstCommitJob=scope.launch{
+   delay(ZapBurstPolicy.SETTLE_MILLIS)
+   if(!closed&&burstAnchor?.id==anchor.id)commitBurst(anchor)
+  }
+ }
+ /**
+  * Tune to the newest destination of the merged run, once per run rather than
+  * once per press. Every press used to replace the
+  * media source of the in-flight player, which could arrive while the previous
+  * prepare was still flushing/releasing its MediaCodec (Error 0xe, then
+  * 「当前设备不支持该媒体或清单格式」). Coalescing keeps the picture chasing
+  * the keys while giving each committed tune a clean player.
+  */
+ private fun commitBurst(anchor:Channel){
+  val target=flowTarget(anchor,burstSteps)?:return
   if(target.id==current.id)return
-  lastBurstTuneAt=android.os.SystemClock.elapsedRealtime()
-  retargetInFlight=false
+  // Nothing of the outgoing tune is on screen yet, so its player can be handed
+  // the new source instead of paying for a new one (see attempt()).
+  retargetInFlight=!rendered
   tuneChannel(target)
  }
  private fun cancelZapBurst(){
   burstAnchor=null
   burstSteps=0
+  zapTarget=null
+  zapPreviewJob?.cancel()
   burstCommitJob?.cancel()
  }
  /** Retry the current channel/route without leaving the player. */
