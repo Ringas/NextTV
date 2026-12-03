@@ -40,8 +40,6 @@ import kotlinx.coroutines.*
 import kotlinx.coroutines.flow.first
 
 @Stable internal class BrowserController{var pending by mutableIntStateOf(0);var move:((Int)->Unit)?=null;var resumeVisible:(()->Boolean)?=null;var back:(()->Boolean)?=null
- /** Called whenever the highlighted channel changes while the channel column owns focus. */
- var onChannelFocus:((Channel)->Unit)?=null
  fun navigate(delta:Int){val action=move;if(action==null)pending=delta else action(delta)}}
 
 /** Same header rhythm in every browser column, including enlarged system fonts. */
@@ -340,11 +338,6 @@ private suspend fun LazyListState.revealFocusRow(index: Int, animated: Boolean =
  DisposableEffect(browserActivity){onDispose{browserActivity.browserGesture=null}}
  DisposableEffect(controller){onDispose{controller.move=null;controller.resumeVisible=null;controller.back=null}}
  LaunchedEffect(generation){if(navigation.pane.wire=="channels")focusChannel(current.id)}
- // 高亮变化即换台：只在频道列拥有焦点时生效，EPG/分组列不会误触发。
- val latestFocusChannel by rememberUpdatedState(candidate)
- LaunchedEffect(candidate.id,navigation.region){
-  if(navigation.region==BrowserRegion.CHANNELS)controller.onChannelFocus?.invoke(latestFocusChannel)
- }
  LaunchedEffect(controller.pending){if(controller.pending!=0){val delta=controller.pending;controller.pending=0;horizontal(delta)}}
  DisposableEffect(Unit){onDispose{focusJob?.cancel()}}
  val paneFocusManager=androidx.compose.ui.platform.LocalFocusManager.current
