@@ -1,0 +1,279 @@
+// SPDX-License-Identifier: GPL-3.0-only
+// Next TV — Compose for TV implementation.
+package com.nexttv.core.data
+
+import java.security.MessageDigest
+import java.util.Locale
+
+/** Card class follows the decoded resolution, never the channel name alone. */
+enum class ResolutionClass(val rank: Int) {
+    NORMAL(0), UHD4K(1), UHD8K(2);
+
+    companion object {
+        fun of(width: Int, height: Int): ResolutionClass = when {
+            height >= 4000 || width >= 7000 -> UHD8K
+            height >= 2000 || width >= 3500 -> UHD4K
+            else -> NORMAL
+        }
+
+        /** Provisional class until the stream is decoded once; the name is only a hint. */
+        fun hint(name: String): ResolutionClass {
+            val lower = name.lowercase(Locale.ROOT)
+            return when {
+                "8k" in lower || "4320" in lower -> UHD8K
+                "4k" in lower || "uhd" in lower || "2160" in lower -> UHD4K
+                else -> NORMAL
+            }
+        }
+    }
+}
+
+/** Only the fuzzy layer is user-controlled; exact identity is always merged. */
+enum class SimilarMergeMode { OFF, STANDARD, LOOSE }
+
+data class MergeStats(
+    val candidates: Int = 0,
+    val cards: Int = 0,
+    val folded: Int = 0,
+    val multiRoute: Int = 0,
+    val exactGroups: Int = 0,
+    val similarGroups: Int = 0,
+    val conflicts: Int = 0,
+    val qualitySplit: Int = 0,
+    val similarCandidates: Int = 0,
+) {
+    fun summary(): String =
+        "跨源 $candidates 条线路 → $cards 张卡（合并 $folded，多线路 $multiRoute，冲突拒绝 $conflicts，画质分卡 $qualitySplit）"
+}
+
+data class MergeCard(val label: String, val sources: Int, val routes: Int, val evidence: String, val quality: ResolutionClass)
+
+class MergePlan(
+    val channels: List<Channel>,
+    /** cardId -> original channel ids whose number/favorites should survive. */
+    val inheritance: Map<String, List<String>>,
+    val stats: MergeStats,
+    val cards: List<MergeCard>,
+)
+
+private class RouteUnit(
+    val channel: Channel,
+    val route: ChannelRoute,
+    val order: Int,
+    val quality: ResolutionClass,
+) {
+    val name: String = route.channelName.ifBlank { channel.name }
+    val tvgId: String = route.tvgId.ifBlank { channel.tvgId }
+    val canonicalId: String = ChannelIdentity.canonicalTvgId(tvgId)
+    val canonicalName: String = ChannelIdentity.canonicalName(name)
+    val urlKey: String = ChannelIdentity.urlFingerprint(route.url)
+}
+
+fun planChannelMerge(
+    channels: List<Channel>,
+    mode: SimilarMergeMode,
+    sourceRank: Map<String, Int>,
+    resolution: (ChannelRoute) -> ResolutionClass? = { null },
+): MergePlan {
+    var order = 0
+    val units = ArrayList<RouteUnit>()
+    channels.forEach { channel ->
+        channel.playbackRoutes.distinctBy { it.url to it.sourceId }.forEach { route ->
+            val name = route.channelName.ifBlank { channel.name }
+            units += RouteUnit(channel, route, order++, resolution(route) ?: ResolutionClass.hint(name))
+        }
+    }
+    if (units.isEmpty()) return MergePlan(emptyList(), emptyMap(), MergeStats(), emptyList())
+
+    val parents = IntArray(units.size) { it }
+    val evidence = HashMap<Int, String>()
+    var exactGroups = 0
+    var similarGroups = 0
+    var conflicts = 0
+
+    fun root(i: Int): Int {
+        var x = i
+        while (parents[x] != x) {
+            parents[x] = parents[parents[x]]
+            x = parents[x]
+        }
+        return x
+    }
+
+    fun unite(indices: List<Int>, key: String, similar: Boolean) {
+        val roots = indices.map(::root).distinct()
+        if (roots.size < 2) return
+        val first = roots.first()
+        roots.drop(1).forEach { parents[it] = first }
+        evidence.putIfAbsent(first, key)
+        if (similar) similarGroups++ else exactGroups++
+    }
+
+    // Exact pass 1 — the identical stream (host+path, volatile query removed).
+    units.indices
+        .filter { units[it].urlKey.isNotEmpty() }
+        .groupBy { "${units[it].quality.rank}|url:${units[it].urlKey}" }
+        .forEach { (key, members) -> unite(members, key, similar = false) }
+
+    // Exact pass 2 — the same normalized tvg-id.
+    units.indices
+        .filter { units[it].canonicalId.isNotEmpty() }
+        .groupBy { "${units[it].quality.rank}|id:${units[it].canonicalId}" }
+        .forEach { (key, members) -> unite(members, key, similar = false) }
+
+    // Exact pass 3 — the same normalized name, unless the ids contradict each other.
+    units.indices
+        .filter { units[it].canonicalName.isNotEmpty() }
+        .groupBy { "${units[it].quality.rank}|name:${units[it].canonicalName}" }
+        .forEach { (key, members) ->
+            val ids = members.mapNotNull { units[it].canonicalId.ifBlank { null } }.distinct()
+            if (ids.size > 1) {
+                conflicts++
+                return@forEach
+            }
+            unite(members, key, similar = false)
+        }
+
+    // Fuzzy pass — look-alike names, opt-in only.
+    val threshold = when (mode) {
+        SimilarMergeMode.OFF -> null
+        SimilarMergeMode.STANDARD -> 0.75
+        SimilarMergeMode.LOOSE -> 0.60
+    }
+    if (threshold != null) {
+        val representatives = units.indices.groupBy(::root).values.map { it.first() }.sorted()
+        val clusters = ArrayList<MutableList<Int>>()
+        representatives.forEach { index ->
+            val name = units[index].canonicalName
+            if (name.isEmpty()) return@forEach
+            val cluster = clusters.firstOrNull { members ->
+                val rep = members.first()
+                units[rep].quality == units[index].quality &&
+                    ChannelIdentity.nameSimilarity(units[rep].canonicalName, name) >= threshold &&
+                    idsCompatible(units, ::root, members, index)
+            }
+            if (cluster != null) cluster += index else clusters += mutableListOf(index)
+        }
+        clusters.filter { it.size > 1 }.forEach { cluster ->
+            val members = cluster.flatMap { r -> units.indices.filter { root(it) == r } }
+            unite(members, "sim:${units[cluster.first()].quality.rank}:${units[cluster.first()].canonicalName}", similar = true)
+        }
+    }
+
+    val groups = units.indices.groupBy(::root)
+
+    // How many cards the fuzzy layer would still be able to merge while it is off.
+    var similarCandidates = 0
+    if (mode == SimilarMergeMode.OFF) {
+        val heads = groups.values.map { it.first() }
+        for (i in heads.indices) for (j in i + 1 until heads.size) {
+            val a = units[heads[i]]
+            val b = units[heads[j]]
+            if (a.route.sourceId == b.route.sourceId) continue
+            if (a.quality != b.quality) continue
+            if (a.canonicalName.isEmpty() || b.canonicalName.isEmpty()) continue
+            if (!idsCompatible(units, ::root, listOf(heads[i]), heads[j])) continue
+            if (ChannelIdentity.nameSimilarity(a.canonicalName, b.canonicalName) >= 0.75) similarCandidates++
+        }
+    }
+
+    val rootByHealth = units.associate { it.route.healthKey to root(units.indexOf(it)) }
+    val qualitySplit = channels.count { channel ->
+        channel.playbackRoutes.mapNotNull { rootByHealth[it.healthKey] }.distinct().size > 1
+    }
+
+    val out = ArrayList<Channel>(groups.size)
+    val inheritance = HashMap<String, List<String>>(groups.size)
+    val cards = ArrayList<MergeCard>()
+    groups.entries.sortedBy { entry -> entry.value.minOf { units[it].order } }.forEach { (rootIndex, members) ->
+        // One address is one line: keep the highest-priority source's copy of the same stream,
+        // never show two routes pointing at the same address.
+        val routes = members.map { units[it] }
+            .sortedBy { sourceRank[it.route.sourceId] ?: Int.MAX_VALUE }
+            .distinctBy { (it.urlKey.ifEmpty { it.route.url }) + "|" + headersKey(it.route) }
+            .map { it.route }
+        val quality = units[members.first()].quality
+        val display = members.minWithOrNull(
+            compareBy(
+                { sourceRank[units[it].route.sourceId] ?: Int.MAX_VALUE },
+                { -units[it].quality.rank },
+                { units[it].order },
+            )
+        )?.let { units[it] } ?: units[members.first()]
+        val soleRoute = members.size == 1 && routes.size == 1
+        val id = if (soleRoute) {
+            display.channel.id
+        } else {
+            "m-" + sha256("${evidence[rootIndex] ?: "x"}|${quality.rank}|${units[members.first()].canonicalName}").take(16)
+        }
+        val sortedRoutes = routes.sortedWith(
+            compareByDescending<ChannelRoute> { resolution(it) ?: ResolutionClass.hint(it.channelName) }
+                .thenBy { sourceRank[it.sourceId] ?: Int.MAX_VALUE }
+                .thenBy { it.url }
+        )
+        // The 4K/8K group follows the real class, not the name in the playlist.
+        val group = when {
+            quality != ResolutionClass.NORMAL -> M3uParser.GROUP_4K
+            display.channel.group == M3uParser.GROUP_4K -> Channel.DEFAULT_GROUP
+            else -> display.channel.group
+        }
+        out += display.channel.copy(id = id, routes = sortedRoutes, group = group)
+        inheritance[id] = members.map { units[it].channel.id }.distinct()
+        if (members.size > 1) {
+            cards += MergeCard(
+                label = display.channel.name,
+                sources = members.map { units[it].route.sourceId }.distinct().size,
+                routes = sortedRoutes.size,
+                evidence = (evidence[rootIndex] ?: "").substringAfter(':').substringAfter(':'),
+                quality = quality,
+            )
+        }
+    }
+
+    return MergePlan(
+        channels = out,
+        inheritance = inheritance,
+        stats = MergeStats(
+            candidates = units.size,
+            cards = out.size,
+            folded = (units.size - out.size).coerceAtLeast(0),
+            multiRoute = out.count { it.playbackRoutes.size > 1 },
+            exactGroups = exactGroups,
+            similarGroups = similarGroups,
+            conflicts = conflicts,
+            qualitySplit = qualitySplit,
+            similarCandidates = similarCandidates,
+        ),
+        cards = cards,
+    )
+}
+
+private fun idsCompatible(
+    units: List<RouteUnit>,
+    root: (Int) -> Int,
+    members: List<Int>,
+    candidate: Int,
+): Boolean {
+    val ids = members
+        .flatMap { m -> units.indices.filter { root(it) == root(m) } }
+        .mapNotNull { units[it].canonicalId.ifBlank { null } }
+        .toSet()
+    val candidateId = units[candidate].canonicalId
+    if (candidateId.isEmpty()) return true
+    return ids.isEmpty() || candidateId in ids
+}
+
+private fun sha256(value: String): String =
+    MessageDigest.getInstance("SHA-256").digest(value.toByteArray()).joinToString("") { "%02x".format(it) }
+
+/** Short label for the settings preview. */
+fun ResolutionClass.label(): String = when (this) {
+    ResolutionClass.NORMAL -> "1080/720"
+    ResolutionClass.UHD4K -> "4K"
+    ResolutionClass.UHD8K -> "8K"
+}
+
+/** Headers participate in route identity so an authenticated copy is not dropped. */
+private fun headersKey(route: ChannelRoute): String =
+    route.headers.entries.sortedBy { it.key.lowercase(Locale.ROOT) }
+        .joinToString("&") { "${it.key.lowercase(Locale.ROOT)}=${it.value}" }

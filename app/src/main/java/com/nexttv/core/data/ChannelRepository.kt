@@ -38,6 +38,23 @@ class ChannelRepository(private val context: Context, private val prefs: Prefs) 
     }
 
     internal var onChannelsChanged:(()->Unit)?=null
+
+    /** Real decoded size per route; drives 4K/8K card independence. */
+    private val resolutions = ResolutionLedger({ prefs.routeResolutionsJson }, { prefs.routeResolutionsJson = it })
+
+    var mergeStats by androidx.compose.runtime.mutableStateOf(MergeStats()); private set
+    var mergeCards by androidx.compose.runtime.mutableStateOf<List<MergeCard>>(emptyList()); private set
+    var mergePreviewChannels by androidx.compose.runtime.mutableStateOf(0); private set
+
+    /** Playback reports the first decoded size; a class change rebuilds the table off the UI thread. */
+    fun recordResolution(route: ChannelRoute, width: Int, height: Int) {
+        if (!resolutions.record(route.healthKey, width, height)) return
+        Thread {
+            runCatching { rebuildChannelsAsyncInternal() }
+        }.apply { isDaemon = true }.start()
+    }
+
+    private fun rebuildChannelsAsyncInternal() = applyChannels(rawChannels, persist = false)
     private val refreshMutex = Mutex()
     private val cache = ChannelCache(context)
     private val refresh = SubscriptionRefresh(context, prefs, cache)
@@ -188,6 +205,22 @@ class ChannelRepository(private val context: Context, private val prefs: Prefs) 
 
     suspend fun rebuildChannelsAsync() = withContext(Dispatchers.Default) { rebuildChannels() }
 
+    /**
+     * Source order is the user's priority: the first source wins a card's display fields
+     * and its first playback route. Moving a row re-ranks without touching config fields.
+     */
+    @Synchronized fun moveSource(id: String, delta: Int) {
+        val index = sources.indexOfFirst { it.id == id }
+        val target = index + delta
+        if (index < 0 || target !in sources.indices) return
+        configVersion++
+        sources = sources.toMutableList().also { it.add(target, it.removeAt(index)) }
+        saveSources()
+        applyChannels(rawChannels, persist = false)
+    }
+
+    suspend fun moveSourceAsync(id: String, delta: Int) = withContext(Dispatchers.Default) { moveSource(id, delta) }
+
     @Synchronized fun removeSource(id: String) {
         configVersion++
         sources = sources.filterNot { it.id == id }
@@ -253,24 +286,33 @@ class ChannelRepository(private val context: Context, private val prefs: Prefs) 
         }
         rawChannels = canonical
         val knownSources=sources.associateBy{it.id}
-        val sourceChannels = mergeChannelRoutes(canonical.filter { c -> knownSources[c.sourceId]?.enabled == true && M3uParser.isPlayableUrl(c.url) })
-        val merged = if (prefs.mergeChannelsAcrossSources) mergeAcrossSources(sourceChannels) else sourceChannels
+        val eligible = canonical.filter { c -> knownSources[c.sourceId]?.enabled == true && M3uParser.isPlayableUrl(c.url) }
+        // Source order in the subscription list is the user's priority: first source wins
+        // the card's display fields and the first playback route.
+        val ranks = sources.mapIndexed { index, source -> source.id to index }.toMap()
+        val plan = planChannelMerge(eligible, prefs.mergeSimilarMode, ranks) { resolutions.classOf(it.healthKey) }
+        mergeStats = plan.stats
+        mergeCards = plan.cards
+        mergePreviewChannels = plan.channels.size
         val numbering=runCatching{org.json.JSONObject(prefs.channelNumbersJson.ifBlank{"{}"})}.getOrElse{org.json.JSONObject()}
-        val usedNumbers=sourceChannels.mapNotNull{numbering.optInt(it.id).takeIf{n->n>0}}.toMutableSet()
-        var nextNumber=(usedNumbers.maxOrNull()?:0)+1
-        sourceChannels.forEach{c->
-            if(numbering.optInt(c.id)<=0){
-                val number=c.number.takeIf{it>0&&it !in usedNumbers} ?: run{
-                    while(nextNumber in usedNumbers)nextNumber++
-                    nextNumber
-                }
-                numbering.put(c.id,number)
-                usedNumbers.add(number)
-                if(number>=nextNumber)nextNumber=number+1
+        // Merged cards inherit the smallest number of any member so numbers do not jump.
+        val assigned=mutableMapOf<String,Int>()
+        val taken=mutableMapOf<Int,String>()
+        plan.channels.forEach{c->
+            val explicit=numbering.optInt(c.id).takeIf{n->n>0}
+            val inherited=plan.inheritance[c.id].orEmpty().mapNotNull{numbering.optInt(it).takeIf{n->n>0}}.minOrNull()
+            val candidate=explicit ?: inherited
+            if(candidate!=null&&candidate !in taken){
+                numbering.put(c.id,candidate);assigned[c.id]=candidate;taken[candidate]=c.id
             }
         }
+        var nextNumber=(numbering.keys().asSequence().map{numbering.optInt(it)}.maxOrNull()?:0)+1
+        plan.channels.filter{it.id !in assigned}.forEach{c->
+            while(nextNumber in taken)nextNumber++
+            numbering.put(c.id,nextNumber);assigned[c.id]=nextNumber;taken[nextNumber]=c.id;nextNumber++
+        }
         val numberingJson=numbering.toString();if(numberingJson!=prefs.channelNumbersJson)prefs.channelNumbersJson=numberingJson
-        val filtered = merged.map { c -> c.copy(number = numbering.getInt(c.id)) }
+        val filtered = plan.channels.map { c -> c.copy(number = assigned.getValue(c.id)) }
 
         channels = filtered
         val ordered = LinkedHashSet<String>()

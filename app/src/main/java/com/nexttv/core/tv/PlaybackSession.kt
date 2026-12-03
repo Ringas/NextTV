@@ -80,6 +80,8 @@ class PlaybackSession(private val context:Context,initial:Channel,private val sc
    videoWidth=width;videoHeight=height
    videoAspect=width*ratio.coerceAtLeast(0f)/height
    uhd=isUhdVideo(width,height)
+   // Real decoded size decides whether this route belongs to a 4K/8K card.
+   current.playbackRoutes.getOrNull(routeIndex)?.let{app.channels.recordResolution(it,width,height)}
   }
  }
  var replay by mutableStateOf<Program?>(null);private set
