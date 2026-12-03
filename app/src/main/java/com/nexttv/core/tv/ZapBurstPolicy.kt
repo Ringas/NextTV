@@ -27,19 +27,29 @@ internal object ZapBurstPolicy {
      */
     const val BURST_HOLD_MILLIS = 600L
 
-    /** A single press can only carry +/-1, but a merged delta is clamped here. */
-    const val MAX_STEPS = 8
+    /**
+     * A single press can only carry +/-1, but a merged delta is clamped here.
+     *
+     * The clamp used to be 8, which is shorter than one held-down key run: a
+     * viewer holding DOWN stopped advancing after eight channels while the
+     * counter kept saying "keep going", which reads as "长按换台被砍掉了".
+     * It only exists to bound a runaway counter, so keep it well above any
+     * realistic line-up length.
+     */
+    const val MAX_STEPS = 500
 
     /**
-     * Minimum spacing between two committed tunes inside one merged run.
+     * Quiet time after the last press before the run is tuned.
      *
-     * A press arriving 30-80 ms apart used to replace the media source of the
-     * in-flight ExoPlayer while its previous prepare was still flushing the
-     * decoder, which surfaced as MediaCodec Error 0xe and
-     * 「当前设备不支持该媒体或清单格式」. The counter still merges every press;
-     * only the tuning is coalesced, so the picture lands on the final channel.
+     * Nothing is tuned while the key is still repeating: a held key produces a
+     * press every 50-120 ms and no decoder can follow that. The OSD counter
+     * tracks every press, the picture lands here, on the channel the viewer
+     * stopped at. Kept just above the repeat interval of the slowest remotes so
+     * a held key never gets cut in half.
      */
-    const val MIN_TUNE_INTERVAL_MILLIS = 520L
+    const val SETTLE_MILLIS = 320L
+
+
 
     /**
      * Walks [steps] presses from [from] with the same rules a single press uses

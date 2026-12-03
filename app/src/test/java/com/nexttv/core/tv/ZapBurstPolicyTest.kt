@@ -55,8 +55,17 @@ class ZapBurstPolicyTest {
 
     @Test
     fun stepsAreClampedSoAHeldKeyCannotSpinTheWholeLineup() {
-        val huge = ZapBurstPolicy.target(ch(15), 1, 500, lineup, lineup, { false })
+        val huge = ZapBurstPolicy.target(ch(15), 1, 5_000, lineup, lineup, { false })
         assertEquals(ZapBurstPolicy.target(ch(15), 1, ZapBurstPolicy.MAX_STEPS, lineup, lineup, { false }), huge)
+        // The clamp only guards a runaway counter; it must never cut a real held
+        // key short (it used to be 8, so a held DOWN stopped after eight channels).
+        assertTrue(ZapBurstPolicy.MAX_STEPS >= 200)
+    }
+
+    @Test
+    fun aHeldKeyCrossesMoreThanEightChannels() {
+        val big = (1..40).map(::ch)
+        assertEquals(ch(36), ZapBurstPolicy.target(ch(1), 1, 35, big, big, { false }))
     }
 
     @Test
