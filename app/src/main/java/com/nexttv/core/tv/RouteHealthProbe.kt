@@ -48,6 +48,10 @@ import kotlinx.coroutines.withContext
 internal object RouteHealthProbe {
     private const val TAG = "NextTVProbe"
     private const val STARTUP_DELAY_MS = 3_000L
+    // A clean install gets a quiet first minute: the user is still importing a
+    // subscription and opening a first channel, and the fast sweep would compete
+    // with that very request. Later launches sweep almost immediately.
+    private const val FIRST_LAUNCH_GRACE_MS = 60_000L
     private const val TRANSIENT_RETRY_MS = 10_000L
     private const val HIDDEN_RETRY_MS = 8_000L
     private const val HIDDEN_PASS_GAP_MS = 3_000L
@@ -69,7 +73,7 @@ internal object RouteHealthProbe {
         withContext(Dispatchers.Default) { runLoop(app, priorityGroup, visible) }
 
     private suspend fun runLoop(app: App, priorityGroup: () -> String, visible: () -> Boolean) {
-        delay(STARTUP_DELAY_MS)
+        delay(if (app.prefs.routeProbeStarted) STARTUP_DELAY_MS else FIRST_LAUNCH_GRACE_MS)
         var fastPasses = FAST_PASSES
         var forceFastPass = true
         var hiddenCursor = 0
@@ -91,7 +95,11 @@ internal object RouteHealthProbe {
                 delay(2_000)
                 continue
             }
-            val fastPassRequested = fastPasses > 0 && gate == ProbeGatePolicy.Mode.IDLE
+            // A subscription/EPG refresh already owns the uplink; a launch fast
+            // sweep on top of it is exactly the burst this build avoids. Hidden
+            // route recovery still runs, because that is a few tiny requests.
+            val refreshing = app.updatingAll || app.epgUpdating
+            val fastPassRequested = fastPasses > 0 && gate == ProbeGatePolicy.Mode.IDLE && !refreshing
             val now = SystemClock.elapsedRealtime()
             val channels = app.channels.channels
             if (channels.isEmpty()) {
@@ -142,6 +150,7 @@ internal object RouteHealthProbe {
                 if (fastPass) {
                     fastPasses--
                     forceFastPass = false
+                    if (fastPasses == 0) app.prefs.routeProbeStarted = true
                 }
                 delay(if (hidden.isEmpty()) 30_000L else HIDDEN_RETRY_MS)
                 continue
@@ -196,6 +205,9 @@ internal object RouteHealthProbe {
                 fastPasses = if (!interrupted && index >= pass.size) (fastPasses - 1).coerceAtLeast(0) else 0
                 if (!interrupted && index >= pass.size) forceFastPass = false
             }
+            // The quiet-minute grace is a one-off; once the launch sweep has been
+            // spent (or abandoned), later launches probe right away.
+            if (fastPasses == 0 && !app.prefs.routeProbeStarted) app.prefs.routeProbeStarted = true
             delay(when {
                 fastPass -> STARTUP_PASS_GAP_MS
                 hiddenBatch.isNotEmpty() -> HIDDEN_PASS_GAP_MS
