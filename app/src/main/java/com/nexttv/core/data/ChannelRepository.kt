@@ -42,10 +42,6 @@ class ChannelRepository(private val context: Context, private val prefs: Prefs) 
     /** Real decoded size per route; drives 4K/8K card independence. */
     private val resolutions = ResolutionLedger({ prefs.routeResolutionsJson }, { prefs.routeResolutionsJson = it })
 
-    var mergeStats by androidx.compose.runtime.mutableStateOf(MergeStats()); private set
-    var mergeCards by androidx.compose.runtime.mutableStateOf<List<MergeCard>>(emptyList()); private set
-    var mergePreviewChannels by androidx.compose.runtime.mutableStateOf(0); private set
-
     /** Playback reports the first decoded size; a class change rebuilds the table off the UI thread. */
     fun recordResolution(route: ChannelRoute, width: Int, height: Int) {
         if (!resolutions.record(route.healthKey, width, height)) return
@@ -291,9 +287,6 @@ class ChannelRepository(private val context: Context, private val prefs: Prefs) 
         // the card's display fields and the first playback route.
         val ranks = sources.mapIndexed { index, source -> source.id to index }.toMap()
         val plan = planChannelMerge(eligible, prefs.mergeSimilarMode, ranks) { resolutions.classOf(it.healthKey) }
-        mergeStats = plan.stats
-        mergeCards = plan.cards
-        mergePreviewChannels = plan.channels.size
         val numbering=runCatching{org.json.JSONObject(prefs.channelNumbersJson.ifBlank{"{}"})}.getOrElse{org.json.JSONObject()}
         // Merged cards inherit the smallest number of any member so numbers do not jump.
         val assigned=mutableMapOf<String,Int>()
