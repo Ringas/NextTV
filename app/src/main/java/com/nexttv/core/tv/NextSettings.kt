@@ -18,7 +18,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.*
 import com.nexttv.BuildConfig
 import com.nexttv.core.App
-import com.nexttv.core.data.CacheStore
+import com.nexttv.core.data.*
 import kotlinx.coroutines.*
 
 private val settingsCategories=listOf("订阅与节目单","播放","频道与外观","高级","关于")
@@ -95,7 +95,8 @@ private typealias SettingsEntry = SettingsRowData
    SettingsEntry("换台保留画面",if(p.keepLastFrame)"开启"else"关闭","切换频道或线路时保留上一画面，直到新画面出现。",{p.keepLastFrame=!p.keepLastFrame;changed()},false),
    SettingsEntry("时间显示",playerClockTitle(p.playerClockMode),"设置播放器右上角时间：隐藏、始终显示、每小时显示或每半小时显示。",{edit="时间显示"}))
   category=="频道与外观"->listOf(
-   SettingsEntry("频道合并",if(p.mergeChannelsAcrossSources)"开启"else"关闭","将不同订阅中的同一频道合成多条播放线路，并汇总节目单。优先匹配频道标识，缺少标识时匹配无歧义的频道名。",{p.mergeChannelsAcrossSources=!p.mergeChannelsAcrossSources;scope.launch{app.channels.rebuildChannelsAsync();changed()}},false),
+   SettingsEntry("相似频道合并",mergeModeLabel(p.mergeSimilarMode),"同一条流、同一 tvg-id、同一规范台名始终合并为一张卡；这里只决定是否再合并名称相近的频道。4K/8K 按实测分辨率独立成卡。",{edit="相似频道合并"},false),
+   SettingsEntry("合并预览","${app.channels.mergeCards.size} 组 · ${app.channels.mergeStats.folded} 条合并","查看当前合并结果、相似频道候选与画质分卡情况。",{edit="合并预览"},false),
    SettingsEntry("频道布局",if(p.gridMode)"网格"else"列表","选择首页频道的展示方式。",{edit="频道布局"}),
    SettingsEntry("频道预览",if(p.channelPreviews)"开启"else"关闭","停稳后同时静音预览当前可见频道，操作时暂停；会增加网络与解码开销，关闭后停止全部预览。",{p.channelPreviews=!p.channelPreviews;changed()},false),
    SettingsEntry("界面主题",if(p.lightGlass)"浅色"else"深色","选择深色或浅色，应用于首页、设置和播放器浮层。",{edit="界面主题"}),
@@ -178,6 +179,22 @@ private typealias SettingsEntry = SettingsRowData
   "节目单地址"->AddressInputDialog(p.epgUrl,epg=true,onDismiss={edit="节目单来源"},onConfirm={p.epgUrl=it;changed();app.refreshEpg();dismissEdit()})
   "换台预加载"->ChoiceDialog(edit,listOf("关闭","下一台","上一台","上下台").mapIndexed{i,t->ChoiceOption("$i",t)},"${p.preloadMode}",{dismissEdit()}){p.preloadMode=it.toInt();PlaybackSession.active?.applyPreloadSetting();changed();dismissEdit()}
   START_PAGE->ChoiceDialog(edit,listOf(ChoiceOption("home",HOME_PAGE),ChoiceOption("live",LIVE_PAGE)),if(p.startLive)"live"else"home",{dismissEdit()}){p.startLive=it=="live";changed();dismissEdit()}
+  "相似频道合并"->ChoiceDialog(edit,listOf(
+   ChoiceOption("off","关闭","只合并同流、同 tvg-id、同名的频道"),
+   ChoiceOption("standard","标准","再合并名称相近的频道（相似度 ≥ 0.75）"),
+   ChoiceOption("loose","宽松","相似度阈值降到 0.60，可能误合并")
+  ),p.mergeSimilarMode.name.lowercase(),{dismissEdit()}){p.mergeSimilarModeRaw=it;scope.launch{app.channels.rebuildChannelsAsync()};changed();dismissEdit()}
+  "合并预览"->TvDialog(edit,{dismissEdit()}){
+   val stats=app.channels.mergeStats
+   AppText(stats.summary(),color=NextTvStyle.Text,fontSize=InteractionStyle.body,maxLines=2)
+   AppText("同流、同 id、同名三类精确判定始终生效；4K/8K 与 1080/720 分卡，1080 与 720 合并。",color=NextTvStyle.Muted,fontSize=InteractionStyle.caption,maxLines=2)
+   if(stats.similarCandidates>0)AppText("仍有 ${stats.similarCandidates} 组台名相近未合并，可在“相似频道合并”选标准。",color=NextTvStyle.AccentText,fontSize=InteractionStyle.caption,maxLines=2)
+   if(app.channels.mergeCards.isNotEmpty()){AppText("已合并频道",color=NextTvStyle.Text,fontSize=InteractionStyle.caption,fontWeight=FontWeight.SemiBold)
+    Column(Modifier.weight(1f,false).appVerticalScroll(rememberScrollState())){
+     app.channels.mergeCards.take(30).forEach{card->AppText("${card.label} · ${card.sources} 个源 · ${card.routes} 条线路 · ${card.quality.label()} · ${card.evidence}",color=NextTvStyle.Muted,fontSize=InteractionStyle.caption,maxLines=1)}
+    }}
+   TvButton("知道了",Modifier.fillMaxWidth(),onClick={dismissEdit()})
+  }
   "频道布局"->ChoiceDialog(edit,listOf(ChoiceOption("grid","网格"),ChoiceOption("list","列表")),if(p.gridMode)"grid"else"list",{dismissEdit()}){p.gridMode=it=="grid";changed();dismissEdit()}
   "界面主题"->ChoiceDialog(edit,listOf(ChoiceOption("dark","深色"),ChoiceOption("light","浅色")),if(p.lightGlass)"light"else"dark",{dismissEdit()}){p.lightGlass=it=="light";changed();dismissEdit()}
   "动态效果"->ChoiceDialog(edit,listOf(ChoiceOption("standard","标准"),ChoiceOption("reduced","减弱")),if(p.reduceMotion)"reduced"else"standard",{dismissEdit()}){p.reduceMotion=it=="reduced";changed();dismissEdit()}
@@ -250,4 +267,11 @@ internal fun formatWindowResolution(width:Int,height:Int):String=if(width>0&&hei
   }
   TvButton("保存",Modifier.focusRequester(save).focusEdges(down=true,left=true,right=true).focusProperties{up=second;previous=second;down=FocusRequester.Cancel;left=FocusRequester.Cancel;right=FocusRequester.Cancel;next=first},onClick={onSave(ua.trim().ifBlank{com.nexttv.core.data.Prefs.DEFAULT_UA},ref.trim())})
  }
+}
+
+/** Settings row title for the fuzzy merge level. */
+internal fun mergeModeLabel(mode: SimilarMergeMode): String = when (mode) {
+    SimilarMergeMode.OFF -> "关闭"
+    SimilarMergeMode.STANDARD -> "标准"
+    SimilarMergeMode.LOOSE -> "宽松"
 }

@@ -192,7 +192,22 @@ class Prefs(context: Context) {
         if (ids.isNotEmpty()) editFavorites { removeAll(ids) }
     }
 
+    /** Legacy switch, kept only to migrate users into the new three-level mode. */
     var mergeChannelsAcrossSources by booleanSetting("merge_channels_across_sources", false)
+
+    /** Fuzzy merge level: off (default) / standard / loose. Exact identity is always merged. */
+    var mergeSimilarModeRaw by textSetting("merge_channels_similar", "")
+
+    val mergeSimilarMode: SimilarMergeMode
+        get() = when (mergeSimilarModeRaw) {
+            "standard" -> SimilarMergeMode.STANDARD
+            "loose" -> SimilarMergeMode.LOOSE
+            "off" -> SimilarMergeMode.OFF
+            else -> if (mergeChannelsAcrossSources) SimilarMergeMode.STANDARD else SimilarMergeMode.OFF
+        }
+
+    /** healthKey -> "widthxheight" of the last decoded video track. */
+    var routeResolutionsJson by textSetting("route_resolutions", "")
 
     var channelNumbersJson by textSetting("channel_numbers", "{}")
 
