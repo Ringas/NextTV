@@ -7,7 +7,14 @@ object InteractionStyle {
  var verticalNavigation by mutableStateOf(false)
  // Read only during event dispatch; do not trigger recomposition for every key repeat.
  internal var keyboardAfterPointer=false;private set
- internal fun keyboard(code:Int,fromPointer:Boolean=false){if(com.nexttv.core.App.get().prefs.channelPreviews)lastInputAt=android.os.SystemClock.uptimeMillis();keyboardAfterPointer=pointer&&!fromPointer;pointer=fromPointer;verticalNavigation=!fromPointer&&TvInput.vertical(code)}
+ /**
+  * True while a hardware key is auto-repeating. Lists use it to snap one row
+  * per repeat instead of restarting a spring 20-30 times per second: every
+  * restart re-measured the lazy list and re-laid out a row, which is what made
+  * holding UP/DOWN feel like stutter rather than scrolling.
+  */
+ internal var keyRepeat=false;private set
+ internal fun keyboard(code:Int,fromPointer:Boolean=false,repeat:Boolean=false){if(com.nexttv.core.App.get().prefs.channelPreviews)lastInputAt=android.os.SystemClock.uptimeMillis();keyboardAfterPointer=pointer&&!fromPointer;pointer=fromPointer;verticalNavigation=!fromPointer&&TvInput.vertical(code);keyRepeat=repeat&&!fromPointer}
  internal fun pointerInput(){if(com.nexttv.core.App.get().prefs.channelPreviews)lastInputAt=android.os.SystemClock.uptimeMillis();pointer=true;verticalNavigation=false;keyboardAfterPointer=false}
  const val infoMillis=5000L
  const val actionsMillis=10000L

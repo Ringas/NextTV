@@ -23,15 +23,24 @@ internal fun secondFocusRow(rowSize: Float, rowGap: Float, viewport: Float, marg
 
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
-internal fun StableFocusScroll(content: @Composable () -> Unit) {
+internal fun StableFocusScroll(
+    rowGapDp: androidx.compose.ui.unit.Dp = 6.dp,
+    marginDp: androidx.compose.ui.unit.Dp = 11.dp,
+    content: @Composable () -> Unit,
+) {
     val reduced=com.nexttv.core.App.get().prefs.reduceMotion
     val activity=androidx.activity.compose.LocalActivity.current as? TvActivity
     LaunchedEffect(reduced,com.nexttv.core.App.get().cacheReady){activity?.actualMotionScale=currentCoroutineContext()[androidx.compose.ui.MotionDurationScale]?.scaleFactor?:-1f}
-    val margin=with(androidx.compose.ui.platform.LocalDensity.current){11.dp.toPx()}
-    val rowGap = with(androidx.compose.ui.platform.LocalDensity.current) { 6.dp.toPx() }
+    val margin=with(androidx.compose.ui.platform.LocalDensity.current){marginDp.toPx()}
+    val rowGap = with(androidx.compose.ui.platform.LocalDensity.current) { rowGapDp.toPx() }
     val stable = remember(margin,rowGap,reduced) { object : BringIntoViewSpec {
-        @Suppress("DEPRECATION")
-        override val scrollAnimationSpec: androidx.compose.animation.core.AnimationSpec<Float> = if(reduced)androidx.compose.animation.core.snap()else androidx.compose.animation.core.spring(dampingRatio=1f,stiffness=650f)
+        // A held key repeats every 30-80 ms. Re-targeting a spring on every
+        // repeat kept the list animating without ever settling, so a burst of
+        // scrolls looked like dropped frames. Repeats snap; a single press still
+        // animates, which is what the eye reads as motion on a TV.
+        override val scrollAnimationSpec: androidx.compose.animation.core.AnimationSpec<Float>
+            get() = if (reduced || InteractionStyle.keyRepeat) androidx.compose.animation.core.snap()
+            else androidx.compose.animation.core.spring(dampingRatio = 1f, stiffness = 650f)
         override fun calculateScrollDistance(offset: Float, size: Float, containerSize: Float): Float {
             val anchor = if (InteractionStyle.verticalNavigation) secondFocusRow(size, rowGap, containerSize, margin) else null
             return settledScrollDistance(when {
