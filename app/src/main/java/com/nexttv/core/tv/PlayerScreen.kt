@@ -374,7 +374,13 @@ private fun aspectSummary(mode:Int)=aspectName(mode)
 }
 
 @Composable private fun PlayerBottomBar(engine:PlaybackSession,now:Long,actionsVisible:Boolean,action:FocusRequester,onActionFocus:(Boolean)->Unit,onAction:(String)->Unit,modifier:Modifier=Modifier){
- val app=App.get();val c=engine.current;val pair=app.epg.nowNext(c);val current=engine.replay?:pair.first;val next=if(engine.replay!=null)null else pair.second
+ val app=App.get()
+ // A held key outruns the decoder: show the channel the viewer has stepped onto
+ // (zapTarget) instead of the one still on screen, so the OSD tracks the key.
+ val zapPreview=engine.zapTarget
+ val c=zapPreview?:engine.current;val pair=app.epg.nowNext(c)
+ val current=if(zapPreview!=null)pair.first else engine.replay?:pair.first
+ val next=if(engine.replay!=null&&zapPreview==null)null else pair.second
  val scale=LocalDensity.current.fontScale
  val replaySeek=remember{FocusRequester()}
  val replayInput=remember(engine.replay?.start){ReplayTimelineInput()}
