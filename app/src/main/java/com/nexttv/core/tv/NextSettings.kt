@@ -95,7 +95,7 @@ private typealias SettingsEntry = SettingsRowData
    SettingsEntry("换台保留画面",if(p.keepLastFrame)"开启"else"关闭","切换频道或线路时保留上一画面，直到新画面出现。",{p.keepLastFrame=!p.keepLastFrame;changed()},false),
    SettingsEntry("时间显示",playerClockTitle(p.playerClockMode),"设置播放器右上角时间：隐藏、始终显示、每小时显示或每半小时显示。",{edit="时间显示"}))
   category=="频道与外观"->listOf(
-   SettingsEntry("频道合并",mergeModeLabel(p.mergeSimilarMode),"合并名字相近的频道：标准更保守，宽松更彻底，也可能误并。4K/8K 按实测分辨率单独成卡。",{edit="频道合并"},false),
+   SettingsEntry("频道合并",mergeModeLabel(p.mergeSimilarMode),"合并名字相近的频道：标准更保守，宽松更彻底，也可能误并。\n4K/8K 各占一张卡。",{edit="频道合并"},false),
    SettingsEntry("频道布局",if(p.gridMode)"网格"else"列表","选择首页频道的展示方式。",{edit="频道布局"}),
    SettingsEntry("频道预览",if(p.channelPreviews)"开启"else"关闭","停稳后同时静音预览当前可见频道，操作时暂停；会增加网络与解码开销，关闭后停止全部预览。",{p.channelPreviews=!p.channelPreviews;changed()},false),
    SettingsEntry("界面主题",if(p.lightGlass)"浅色"else"深色","选择深色或浅色，应用于首页、设置和播放器浮层。",{edit="界面主题"}),
