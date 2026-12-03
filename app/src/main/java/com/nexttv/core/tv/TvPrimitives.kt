@@ -381,7 +381,7 @@ internal val LocalStableDialogHost=staticCompositionLocalOf{false}
   fun hideInput(){imeSettled=false;imeHiding=true;view.context.getSystemService(android.view.inputmethod.InputMethodManager::class.java)?.hideSoftInputFromWindow(dialogWindow?.decorView?.windowToken?:view.windowToken,0)}
   val handleKey by rememberUpdatedState<(android.view.KeyEvent)->Boolean>({event->
    if(com.nexttv.BuildConfig.DEBUG)android.util.Log.d("NextTVIme","key=${event.keyCode} action=${event.action} ime=$imeVisible hiding=$imeHiding window=${dialogWindow!=null}")
-   if(event.action==android.view.KeyEvent.ACTION_DOWN&&dialogWindow==null&&!inWindow)InteractionStyle.keyboard(event.keyCode)
+   if(event.action==android.view.KeyEvent.ACTION_DOWN&&dialogWindow==null&&!inWindow)InteractionStyle.keyboard(event.keyCode,repeat=event.repeatCount>0)
    if(event.keyCode==android.view.KeyEvent.KEYCODE_BACK||event.keyCode==android.view.KeyEvent.KEYCODE_ESCAPE){
     if(event.action==android.view.KeyEvent.ACTION_DOWN&&event.repeatCount==0){
      val visible=ViewCompat.getRootWindowInsets(dialogWindow?.decorView?:view)?.isVisible(WindowInsetsCompat.Type.ime())?:imeVisible
@@ -400,7 +400,7 @@ internal val LocalStableDialogHost=staticCompositionLocalOf{false}
   DisposableEffect(dialogWindow){
    val window=dialogWindow;val original=window?.callback
    val callback=if(window!=null&&original!=null)object:android.view.Window.Callback by original{
-    override fun dispatchKeyEvent(event:android.view.KeyEvent):Boolean {if(event.action==android.view.KeyEvent.ACTION_DOWN)InteractionStyle.keyboard(event.keyCode);if(onKeyboardDismiss==null&&event.action==android.view.KeyEvent.ACTION_DOWN&&event.keyCode !in listOf(android.view.KeyEvent.KEYCODE_BACK,android.view.KeyEvent.KEYCODE_ESCAPE))imeHiding=false;return (event.action==android.view.KeyEvent.ACTION_DOWN&&InteractionStyle.keyboardAfterPointer&&TvInput.vertical(event.keyCode)&&latestKeyboardNavigate?.invoke(event.keyCode)==true)||handleKey(event)||original.dispatchKeyEvent(event)}
+    override fun dispatchKeyEvent(event:android.view.KeyEvent):Boolean {if(event.action==android.view.KeyEvent.ACTION_DOWN)InteractionStyle.keyboard(event.keyCode,repeat=event.repeatCount>0);if(onKeyboardDismiss==null&&event.action==android.view.KeyEvent.ACTION_DOWN&&event.keyCode !in listOf(android.view.KeyEvent.KEYCODE_BACK,android.view.KeyEvent.KEYCODE_ESCAPE))imeHiding=false;return (event.action==android.view.KeyEvent.ACTION_DOWN&&InteractionStyle.keyboardAfterPointer&&TvInput.vertical(event.keyCode)&&latestKeyboardNavigate?.invoke(event.keyCode)==true)||handleKey(event)||original.dispatchKeyEvent(event)}
     override fun dispatchTouchEvent(event:android.view.MotionEvent):Boolean{if(event.actionMasked==android.view.MotionEvent.ACTION_DOWN){InteractionStyle.pointerInput();if(onKeyboardDismiss==null)imeHiding=false};return original.dispatchTouchEvent(event)}
     override fun dispatchGenericMotionEvent(event:android.view.MotionEvent):Boolean{if(event.actionMasked==android.view.MotionEvent.ACTION_SCROLL||event.actionMasked==android.view.MotionEvent.ACTION_HOVER_MOVE)InteractionStyle.pointerInput();return original.dispatchGenericMotionEvent(event)}
    }else null
