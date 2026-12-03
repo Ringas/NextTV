@@ -179,10 +179,10 @@ private typealias SettingsEntry = SettingsRowData
   "换台预加载"->ChoiceDialog(edit,listOf("关闭","下一台","上一台","上下台").mapIndexed{i,t->ChoiceOption("$i",t)},"${p.preloadMode}",{dismissEdit()}){p.preloadMode=it.toInt();PlaybackSession.active?.applyPreloadSetting();changed();dismissEdit()}
   START_PAGE->ChoiceDialog(edit,listOf(ChoiceOption("home",HOME_PAGE),ChoiceOption("live",LIVE_PAGE)),if(p.startLive)"live"else"home",{dismissEdit()}){p.startLive=it=="live";changed();dismissEdit()}
   "频道合并"->ChoiceDialog(edit,listOf(
-   ChoiceOption("off","关闭","只合并同一条流、同一 tvg-id、同一台名的频道"),
-   ChoiceOption("standard","标准","再把名称相近的频道合并；台名相似度 ≥ 0.75，且画质相同才合并"),
-   ChoiceOption("loose","宽松","台名相似度放宽到 0.60，容易把相邻频道误并成一张卡")
-  ),p.mergeSimilarMode.name.lowercase(),{dismissEdit()}){p.mergeSimilarModeRaw=it;scope.launch{app.channels.rebuildChannelsAsync()};changed();dismissEdit()}
+   ChoiceOption("off","关闭","只合并同一流、同一 tvg-id、同一台名"),
+   ChoiceOption("standard","标准","再合并台名相近的，相似度 ≥ 0.75 且画质相同"),
+   ChoiceOption("loose","宽松","相似度放宽到 0.60，易误并相邻频道")
+  ),p.mergeSimilarMode.name.lowercase(),{dismissEdit()},singleLineDetails=true){p.mergeSimilarModeRaw=it;scope.launch{app.channels.rebuildChannelsAsync()};changed();dismissEdit()}
   "频道布局"->ChoiceDialog(edit,listOf(ChoiceOption("grid","网格"),ChoiceOption("list","列表")),if(p.gridMode)"grid"else"list",{dismissEdit()}){p.gridMode=it=="grid";changed();dismissEdit()}
   "界面主题"->ChoiceDialog(edit,listOf(ChoiceOption("dark","深色"),ChoiceOption("light","浅色")),if(p.lightGlass)"light"else"dark",{dismissEdit()}){p.lightGlass=it=="light";changed();dismissEdit()}
   "动态效果"->ChoiceDialog(edit,listOf(ChoiceOption("standard","标准"),ChoiceOption("reduced","减弱")),if(p.reduceMotion)"reduced"else"standard",{dismissEdit()}){p.reduceMotion=it=="reduced";changed();dismissEdit()}
