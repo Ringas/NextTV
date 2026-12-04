@@ -25,7 +25,7 @@ internal object ZapBurstPolicy {
      * paint while the presses continue: resetting the anchor there made DOWN/UP
      * alternation drift one channel away from where it started.
      */
-    const val BURST_HOLD_MILLIS = 600L
+    const val BURST_HOLD_MILLIS = 1_000L
 
     /**
      * A single press can only carry +/-1, but a merged delta is clamped here.
@@ -48,6 +48,29 @@ internal object ZapBurstPolicy {
      * a held key never gets cut in half.
      */
     const val SETTLE_MILLIS = 320L
+
+    /**
+     * Fallback landing for a run that never delivered its key-up.
+     *
+     * The landing is normally triggered by ACTION_UP, because a held remote key
+     * reports ACTION_DOWN+repeatCount for as long as it is physically held —
+     * remotes repeat anywhere from 100 ms to 800 ms, and a fixed short settle
+     * fired inside that repeat gap, tuning a channel the viewer merely passed
+     * through. Only if the up event never arrives (a swallowed key, a very
+     * short IR blip) does this long fallback land the run.
+     */
+    const val BURST_FALLBACK_MILLIS = 1_400L
+
+    /**
+     * Hard floor between two tunes that open a session on the gateway.
+     *
+     * Re-measured against the gateway itself (Mac 直连 1905 端口，绕开电视与代理):
+     * 任意 ~9 s 窗口内只放行 5 个「不同频道」，第 6 个返回 147 B 的限流文案；
+     * 1.8 s 间隔第 11 台被拒、1.9/2.0/2.2 s 各 30 台全过。慢按 1.8 s/台 = 5.5 个/10 s，
+     * 正好压在线上，所以地板从 2.0 s 抬到 2.2 s，给网关留出真正的余量。
+     * 连按仍然只落一台（合并 + 地板推迟最新目标），孤立的单键因为地板早已流逝而即时落台。
+     */
+    const val MIN_TUNE_GAP_MILLIS = 2_200L
 
 
 

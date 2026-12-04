@@ -143,213 +143,91 @@ internal fun playbackContentScale(aspect: Int): ContentScale = when (aspect.coer
  videoHeight: Int = 0,
  forceSurface: Boolean = false,
  preferTexture: Boolean = false,
+ deferAttach: Boolean = false,
  onPreviousFrame: (Boolean) -> Unit = {},
 ) {
  val context = LocalContext.current
  val root = LocalView.current
- val layers = remember(context) { listOf(AspectRatioVideoLayout(context), AspectRatioVideoLayout(context)) }
- // Both SurfaceViews must be siblings in ONE AndroidView. A bringToFront() on
- // a view only reorders it inside its own parent; two separate AndroidView
- // wrappers therefore cannot change the window order of the two SurfaceViews.
- // Keeping both layers in this FrameLayout is what makes the hand-off real.
+ // 真实 SurfaceView 窗口做离屏解码目标：MT5879 的 OMX 解码器只认
+ // SurfaceControl 支撑的 BufferQueue，SurfaceTexture / ImageReader 都会在
+ // nativeWindowConnect 阶段被拒（-22 / DECODER_INIT_FAILED）。它只有 16x16 且
+ // 加在大画面层下面，被大画面自身缓存的上一帧完全遮住，用户看不见。
+ val offsetView = remember(context) {
+  android.view.SurfaceView(context).apply {
+   setZOrderMediaOverlay(false)
+   holder.setFixedSize(640, 360)
+  }
+ }
+ val layer = remember(context) { AspectRatioVideoLayout(context).apply { label = "L0" } }
+ // 同一个 gen 只绑一次离屏面：重复 setVideoSurface 会让 ExoPlayer 拆掉刚连上的
+ // 解码器再重连，第二次 nativeWindowConnect 直接报 already connected -22。
+ var deferGen by remember { mutableIntStateOf(-1) }
  val layerHost = remember(context) {
   FrameLayout(context).apply {
    setBackgroundColor(Color.BLACK)
    clipChildren = true
-   layers.forEach { layer ->
-    addView(layer, FrameLayout.LayoutParams(FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT))
-   }
+   addView(offsetView, FrameLayout.LayoutParams(16, 16, android.view.Gravity.TOP or android.view.Gravity.START))
+   addView(layer, FrameLayout.LayoutParams(FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT))
   }
  }
- var activeIndex by remember { mutableIntStateOf(0) }
- var previousIndex by remember { mutableIntStateOf(-1) }
- var activePlayer by remember { mutableStateOf<Player?>(null) }
- var previousPlayer by remember { mutableStateOf<Player?>(null) }
- var activeHasFrame by remember { mutableStateOf(false) }
- var revealedGeneration by remember { mutableIntStateOf(-1) }
 
- LaunchedEffect(generation, keepFrame, player) {
-  // A burst retarget hands a new media source to the *same* ExoPlayer. Its layer
-  // already holds the last frame, so keep it instead of alternating to the other
-  // surface: swapping would detach the playing surface and re-create the very
-  // hand-off (and black gap) this retarget exists to avoid.
-  if (player === activePlayer) {
-   revealedGeneration = generation
-   return@LaunchedEffect
-  }
-  val plan = surfacePlan(keepFrame, activeIndex, activeHasFrame, previousIndex)
-  activeHasFrame = false
-  revealedGeneration = -1
-  if (plan.detachAll) {
-   // Single-layer path (emulator / keep-frame off): both layers forget their
-   // player and go GONE, then layer 0 is reused. Releasing only the peer left
-   // the new player attached to a GONE layer after a retain session.
-   previousIndex = -1
-   previousPlayer?.let { if (it !== activePlayer) it.release() }
-   previousPlayer = null
-   layers.forEach { it.releaseLayer() }
-   activeIndex = plan.activeIndex
-  } else {
-   // The layer that stays on screen already held the previous picture before this
-   // zap: the outgoing tune failed or is still pending, so `previousIndex` is the
-   // retained layer and its player must survive. Releasing it here detached the
-   // surface and produced the black flash that preceded every slow channel.
-   val keepRetainedPlayer = previousIndex >= 0 && plan.previousIndex == previousIndex && previousIndex != activeIndex
-   if (keepRetainedPlayer) {
-    if (activePlayer != null && activePlayer !== player && activePlayer !== previousPlayer) activePlayer?.release()
+ // One surface for every tune. Hiding it (GONE) and showing it again makes the
+ // platform destroy and re-create the Surface, and on x86/TCL stacks the new
+ // player then never paints while the peer keeps the previous buffer composed
+ // on top - the "every other zap stays on the old channel" regression. A single
+ // surface that is never detached also keeps its last buffer, which is exactly
+ // the keep-previous-picture behaviour we want, for every resolution (4K
+ // included: PixelCopy reads black there, the surface does not).
+ DisposableEffect(root, retained) {
+  retained.surfaceRoot = layer
+  onDispose { if (retained.surfaceRoot === layer) retained.surfaceRoot = null }
+ }
+
+ // HDR 换出（HLG → SDR）时旧画面只剩这一块可见 surface 上的最后一帧缓冲。
+ // 新 player 一旦 attach 上来，缓冲队列重连 + dataspace 变更会把它清掉，旧画面就没了。
+ // 所以这段先让新 player 在离屏 surface 上解出首帧，期间可见层一次都不碰；
+ // 拿到首帧后再接管（此时只丢一帧交接空窗，而不是 1 秒空白）。
+ LaunchedEffect(generation, player, forceSurface, preferTexture, aspect, sourceAspect, deferAttach, rendered) {
+  if (deferAttach && player != null && !rendered) {
+   if (deferGen == generation) return@LaunchedEffect
+   val surface = withTimeoutOrNull(700) {
+    while (!offsetView.holder.surface.isValid) delay(20)
+    offsetView.holder.surface
+   }
+   if (surface == null) {
+    android.util.Log.w("NextTVSwitch", "defer skip gen=$generation no-offscreen-surface")
    } else {
-    previousPlayer?.let { if (it !== activePlayer && it !== player) it.release() }
-    previousPlayer = activePlayer
-   }
-   previousIndex = plan.previousIndex
-   activeIndex = plan.activeIndex
-  }
-  if (activeIndex in layers.indices) layers[activeIndex].resetVideoSize()
-  activePlayer = player
- }
-
- // Bind on player identity as well as generation. tuneSerial changes before the
- // new ExoPlayer instance exists, so a generation-only effect can attach the
- // old player to the new layer and never correct itself when the new player
- // arrives. This second effect runs again on that arrival.
- LaunchedEffect(generation, player) {
-  activePlayer = player
-
-  // Never hide the new layer. An INVISIBLE TextureView/SurfaceView never reports
-  // a first frame, so hiding it until it renders is a deadlock: entering 4K
-  // (bitmap retain) or leaving 4K (surface retain) both froze on the old picture
-  // until the app was restarted. The retained layer is kept on top by z-order
-  // instead, which hides the empty new surface just as well but lets it render.
-  val previous = previousIndex
-  if (previous >= 0 && previous != activeIndex) {
-   layers[previous].showRetained()
-   layers[previous].bringToFront()
-  }
-  layers[activeIndex].prepareLayer(hideUntilFrame = false)
-  layers[activeIndex].resetVideoSize()
-  // Host policy first, attach second: attaching before the TextureView/SurfaceView
-  // decision forced a mid-stream host swap on every tune.
-  layers[activeIndex].configure(forceSurface, preferTexture, playerResizeMode(aspect, forceSurface), sourceAspect)
-  layers[activeIndex].attachPlayer(player)
- }
-
- // Only the new player's own first-frame callback may drop the previous
- // layer. `rendered` is engine-wide and can still be true from the old
- // channel; using it here released the retained layer before the new player
- // had drawn, exposing a stale buffer from an earlier use of the active layer.
- // `rendered` is a key: a fast 720p channel can paint before this effect has
- // re-attached its listener, and a missed callback used to leave the retained
- // layer on screen forever (the new channel played behind a frozen picture).
- LaunchedEffect(activePlayer, activeIndex, generation, rendered) {
-  val target = activePlayer ?: return@LaunchedEffect
-
-  val firstFrame = CompletableDeferred<Unit>()
-  val listener = object : Player.Listener {
-   override fun onRenderedFirstFrame() {
-    // A late callback from the outgoing player must not reveal the new layer.
-    if (target !== activePlayer) return
-    activeHasFrame = true
-    if (!firstFrame.isCompleted) firstFrame.complete(Unit)
+    val ok = runCatching { player.setVideoSurface(surface) }.isSuccess
+    deferGen = generation
+    android.util.Log.w("NextTVSwitch", "defer attach gen=$generation ok=$ok size=surfaceview keepOld=true")
+    SurfaceTrace.set("defer a0 p1 gen=$generation")
+    return@LaunchedEffect
    }
   }
-  target.addListener(listener)
-  // The session already knows this generation painted; the listener above only
-  // covers callbacks that arrive later.
-  if (rendered && target === activePlayer) firstFrame.complete(Unit)
-  try {
-   val gotFrame = withTimeoutOrNull(30_000) { firstFrame.await() } != null
-   if (gotFrame && target === activePlayer) {
-    // First frame really exists in the new layer. Reveal it, then give the
-    // hardware composer several frames to promote the new buffer before the
-    // retained layer is removed. Two frames was not enough on TCL Android 11
-    // where the previous surface could disappear one beat early.
-    revealedGeneration = generation
-
-    layers[activeIndex].revealLayer()
-    // Drop the retained layer from here instead of relying on a second effect:
-    // that effect is keyed on `revealedGeneration`, and on an idle player page
-    // the recomposition that should restart it does not always arrive, which
-    // left a paused ExoPlayer plus its decoder alive until the *next* zap.
-    val previous = previousIndex
-    if (previous >= 0 && previous != activeIndex) {
-     // Let the composer promote the new buffer first (TCL Android 11 dropped the
-     // old surface one beat early with two frames); a plain delay is used so it
-     // never depends on frame production.
-     delay(180)
-     if (previousIndex == previous && revealedGeneration == generation) {
-      layers[previous].releaseLayer()
-      previousIndex = -1
-      previousPlayer?.let { if (it !== target) it.release() }
-      previousPlayer = null
-     }
-    }
-   }
-   // Timeout deliberately keeps the old layer. The session watchdog will
-   // retune; a long hold is better than flashing a stale/empty buffer.
-  } finally {
-   target.removeListener(listener)
+  if (deferAttach) {
+   runCatching { player?.setVideoSurface(null) }
+   android.util.Log.w("NextTVSwitch", "defer handoff gen=$generation -> visible")
   }
+  SurfaceTrace.set("single a0 p-1 gen=$generation reatt=${player !== null}")
+  android.util.Log.w("NextTVSwitch", "attach visible gen=$generation defer=$deferAttach rendered=$rendered player=${player!=null}")
+  layer.prepareLayer(hideUntilFrame = false)
+  layer.configure(forceSurface, preferTexture, playerResizeMode(aspect, forceSurface), sourceAspect)
+  layer.attachPlayer(player)
  }
 
- LaunchedEffect(keepFrame) {
-  // Turns off mid-session when 4K software decode makes retain unsafe. Whatever
-  // was playing may still sit on layer 1; move it to layer 0 instead of hiding
-  // the only surface that holds the picture (that was a sustained black screen).
-  if (!keepFrame && (activeIndex != 0 || previousIndex >= 0)) {
-   val current = activePlayer
-   layers.forEach { it.releaseLayer() }
-   activeIndex = 0
-   previousIndex = -1
-   previousPlayer?.let { if (it !== current) it.release() }
-   previousPlayer = null
-   revealedGeneration = -1
-   activeHasFrame = false
-   if (current != null) {
-    layers[0].prepareLayer(hideUntilFrame = false)
-    layers[0].resetVideoSize()
-    layers[0].configure(forceSurface, preferTexture, playerResizeMode(aspect, forceSurface), sourceAspect)
-    layers[0].attachPlayer(current)
-   }
-  }
- }
-
- DisposableEffect(root, retained, activeIndex) {
-  retained.surfaceRoot = layers[activeIndex]
-  onDispose {
-   if (retained.surfaceRoot === layers[activeIndex]) retained.surfaceRoot = null
-  }
- }
-
- SideEffect { onPreviousFrame(previousIndex >= 0) }
+ // Keep the retained overlay honest: there is no second layer any more, so the
+ // player page must never treat "previous surface" as a source of pixels.
+ SideEffect { onPreviousFrame(false) }
 
  Box(Modifier.fillMaxSize().clipToBounds(), contentAlignment = Alignment.Center) {
   AndroidView(
    factory = { layerHost },
    modifier = Modifier.fillMaxSize().clipToBounds(),
    update = {
-    // Order matters: keep the retained layer on top and fully configured
-    // before the new layer is touched. On TCL the hardware composer can
-    // flash black if an empty active surface is composited even briefly
-    // above (or instead of) the previous frame.
-    val previous = previousIndex
-    if (previous >= 0 && previous < layers.size && previous != activeIndex) {
-     val retainedLayer = layers[previous]
-     retainedLayer.showRetained()
-     if (revealedGeneration != generation) retainedLayer.bringToFront()
-    }
-    layers.forEachIndexed { index, target ->
-     when {
-      index == activeIndex -> {
-       // Always visible: the retained layer above is what hides an empty buffer.
-       if (revealedGeneration == generation) target.revealLayer() else target.prepareLayer(hideUntilFrame = false)
-       target.configure(forceSurface, preferTexture, playerResizeMode(aspect, forceSurface), sourceAspect)
-       target.attachPlayer(activePlayer)
-       if (rendered) target.setVideoSize(videoWidth, videoHeight)
-      }
-      index == previous -> Unit // already handled above
-      else -> target.releaseLayer()
-     }
-    }
+    if (deferAttach && !rendered) return@AndroidView
+    layer.configure(forceSurface, preferTexture, playerResizeMode(aspect, forceSurface), sourceAspect)
+    layer.attachPlayer(player)
+    if (rendered) layer.setVideoSize(videoWidth, videoHeight)
    },
   )
  }

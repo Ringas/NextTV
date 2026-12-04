@@ -105,6 +105,10 @@ private object PreviewRouteMemory {
      if(app.prefs.httpsOnly&&!route.url.startsWith("https://",true)){recordFailure("仅允许 HTTPS");continue}
      val headers=playbackHeaders(source,app.prefs.defaultUserAgent,app.prefs.defaultReferer,route.headers)
      val hasCredentialHeaders=headers.keys.any{!it.equals("User-Agent",true)}
+     // 预览本身就是一次真正的网关请求（扩展名缺失时 ExoPlayer 直接打开 route.url
+     // 也是打网关）。必须先领后台额度：领不到就安静地放弃这一张卡，绝不排队，
+     // 也不把「额度不足」记成线路失败（线路没坏，是我们在让路）。
+     if(!GatewayQuota.acquireBackground(channel.id)){PreviewDiagnostics.skipped++;continue}
      val resolved=withTimeout(8000){resolveStream(route.url,headers,app.prefs.httpsOnly,probe=hasCredentialHeaders)}
      ensureActive();snapshotFlow{latestRunning}.first{it}
      if(app.prefs.httpsOnly&&!resolved.url.startsWith("https://",true)){recordFailure("仅允许 HTTPS");continue}
@@ -149,11 +153,11 @@ internal object PreviewDiagnostics {
  fun visible(ids:Set<String>){targets=ids;targetCount=ids.size}
  var activePlayers=0;private set
  var peakPlayers=0;private set
- var requests=0;var frames=0
+ var requests=0;var frames=0;var skipped=0
  private val active=linkedSetOf<String>();private val rendered=linkedSetOf<String>();private val failed=linkedSetOf<String>()
  fun started(id:String){active.add(id);activePlayers=active.size;peakPlayers=maxOf(peakPlayers,activePlayers);failed.remove(id)}
  fun stopped(id:String){active.remove(id);rendered.remove(id);activePlayers=active.size}
  fun rendered(id:String){rendered.add(id);frames++}
  fun failed(id:String){failed.add(id);if(failed.size>32)failed.remove(failed.first())}
- fun snapshot()=org.json.JSONObject().put("targetCount",targetCount).put("activePlayers",activePlayers).put("renderedPlayers",rendered.count{it in active}).put("peakPlayers",peakPlayers).put("sessionStarts",sessionStarts).put("routeSwitches",routeSwitches).put("liveRecoveries",liveRecoveries).put("requests",requests).put("frames",frames).put("activeIds",org.json.JSONArray(active.toList())).put("targetIds",org.json.JSONArray(targets.toList())).put("failedIds",org.json.JSONArray(failed.toList())).put("errors",org.json.JSONArray(errors.toList()))
+ fun snapshot()=org.json.JSONObject().put("targetCount",targetCount).put("activePlayers",activePlayers).put("renderedPlayers",rendered.count{it in active}).put("peakPlayers",peakPlayers).put("sessionStarts",sessionStarts).put("routeSwitches",routeSwitches).put("liveRecoveries",liveRecoveries).put("requests",requests).put("frames",frames).put("quotaSkips",skipped).put("activeIds",org.json.JSONArray(active.toList())).put("targetIds",org.json.JSONArray(targets.toList())).put("failedIds",org.json.JSONArray(failed.toList())).put("errors",org.json.JSONArray(errors.toList()))
 }

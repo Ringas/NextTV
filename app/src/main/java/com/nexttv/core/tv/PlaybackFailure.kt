@@ -12,11 +12,24 @@ import java.net.UnknownHostException
 import javax.net.ssl.SSLException
 
 internal class UnsupportedPlaybackProtocol : IllegalArgumentException()
+/** The source answered 200 with something that is not media (plain text, error page). */
+internal class StreamNotMediaException(val snippet: String) : IllegalArgumentException(snippet)
 internal class HttpsRequired : IllegalArgumentException()
 
+/**
+ * 重试同一个 URL 不可能变好的错误。
+ *
+ * 名字里的 "device" 是历史遗留：真正判据是「这条线路此刻不可能通过重试自救」。
+ * 除了设备能力类的解码/格式不支持，还包括容器/清单**格式有误**（MALFORMED）——
+ * 上游给了一段截断或拼错的 m3u8，再请求十次也还是那段。以前 MALFORMED 两个
+ * 集合都不在，于是 definitive=false、sourceSide=false，既不换线路也不跳台，
+ * 用户按到一台坏源就被红卡拦住（startLive 下还会直接退回首页）。
+ */
 private val UNSUPPORTED_DEVICE_ERRORS = setOf(
     PlaybackException.ERROR_CODE_PARSING_CONTAINER_UNSUPPORTED,
     PlaybackException.ERROR_CODE_PARSING_MANIFEST_UNSUPPORTED,
+    PlaybackException.ERROR_CODE_PARSING_CONTAINER_MALFORMED,
+    PlaybackException.ERROR_CODE_PARSING_MANIFEST_MALFORMED,
     PlaybackException.ERROR_CODE_DECODER_INIT_FAILED,
     PlaybackException.ERROR_CODE_DECODER_QUERY_FAILED,
     PlaybackException.ERROR_CODE_DECODING_FORMAT_EXCEEDS_CAPABILITIES,
@@ -24,6 +37,40 @@ private val UNSUPPORTED_DEVICE_ERRORS = setOf(
 )
 
 internal fun isUnsupportedDeviceErrorCode(code: Int): Boolean = code in UNSUPPORTED_DEVICE_ERRORS
+
+/** 清单/容器格式有误：换线路与跳台都要允许，但原位重试纯属浪费额度。 */
+private val MALFORMED_PAYLOAD_ERRORS = setOf(
+    PlaybackException.ERROR_CODE_PARSING_CONTAINER_MALFORMED,
+    PlaybackException.ERROR_CODE_PARSING_MANIFEST_MALFORMED,
+)
+
+internal fun isMalformedPayloadFailure(error: Throwable?): Boolean {
+    if (error == null) return false
+    return generateSequence(error) { it.cause }.take(8).toList()
+        .filterIsInstance<PlaybackException>()
+        .any { it.errorCode in MALFORMED_PAYLOAD_ERRORS }
+}
+
+/**
+ * The payload itself was unusable: a gateway answered with a playlist for a
+ * plain-TS URL, with an error page, or with a container nothing can parse.
+ * Distinct from a dead network: retrying the same URL is pointless, but the
+ * neighbouring channel may be fine, so a zap may skip forward.
+ */
+private val SOURCE_PAYLOAD_ERRORS = setOf(
+    PlaybackException.ERROR_CODE_PARSING_CONTAINER_UNSUPPORTED,
+    PlaybackException.ERROR_CODE_PARSING_MANIFEST_UNSUPPORTED,
+    PlaybackException.ERROR_CODE_PARSING_CONTAINER_MALFORMED,
+    PlaybackException.ERROR_CODE_PARSING_MANIFEST_MALFORMED,
+    PlaybackException.ERROR_CODE_IO_INVALID_HTTP_CONTENT_TYPE,
+)
+
+internal fun isSourcePayloadFailure(error: Throwable?): Boolean {
+    if (error == null) return false
+    val causes = generateSequence(error) { it.cause }.take(8).toList()
+    if (causes.any { it is StreamNotMediaException }) return true
+    return causes.filterIsInstance<PlaybackException>().any { it.errorCode in SOURCE_PAYLOAD_ERRORS }
+}
 
 /** Route-level evidence that retrying the same URL will not help right now. */
 internal fun isDefinitiveRouteFailure(error: Throwable): Boolean {
@@ -44,6 +91,9 @@ internal fun isDefinitiveRouteFailure(error: Throwable): Boolean {
         isUnsupportedDeviceErrorCode(it.errorCode)
     }
     if (unsupported) return true
+    // The gateway itself rejected this channel/route: retrying the same URL will
+    // not help right now, and auto-hop should try the next channel.
+    if (causes.any { it is StreamNotMediaException }) return true
     return causes.any { it is UnsupportedPlaybackProtocol || it is MalformedURLException }
 }
 
@@ -66,6 +116,10 @@ internal fun playbackFailureMessage(error: Throwable, playerErrorCode: Int? = nu
             else -> "播放源返回异常状态"
         }
         return "$reason（HTTP $status）"
+    }
+    causes.filterIsInstance<StreamNotMediaException>().firstOrNull()?.let {
+        val text = it.snippet.trim().take(60)
+        return if (text.isEmpty()) "播放源返回的内容不是可播放的媒体" else "播放源返回错误内容：$text"
     }
     return when {
         causes.any { it is HttpsRequired } -> "已开启仅 HTTPS，请更换为加密线路或在设置中关闭该限制"

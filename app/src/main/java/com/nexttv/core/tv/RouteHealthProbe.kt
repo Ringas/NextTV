@@ -47,7 +47,11 @@ import kotlinx.coroutines.withContext
  */
 internal object RouteHealthProbe {
     private const val TAG = "NextTVProbe"
-    private const val STARTUP_DELAY_MS = 3_000L
+    // 启动快扫从 3 s 推到 10 s：3 s 时扫出来的两条后台请求会正好落在用户第一次
+    // 落台的 9 s 窗口里，把快跳额度吃掉一条（实测 hop#2 wait=4011ms 的主因之一）。
+    // 10 s 之后用户大概率已经在播放页（此时 gate != IDLE，快扫根本不发），
+    // 或者仍停在首页（此时窗口干净，扫描不影响任何人）。
+    private const val STARTUP_DELAY_MS = 10_000L
     // A clean install gets a quiet first minute: the user is still importing a
     // subscription and opening a first channel, and the fast sweep would compete
     // with that very request. Later launches sweep almost immediately.
@@ -67,7 +71,9 @@ internal object RouteHealthProbe {
     // the user starts zapping. A fast timeout stays visible as SUSPECT; only a
     // normal 5s probe may count as a failure. Normal sweeps keep the gentle limits.
     private const val FAST_PASSES = 2
-    private const val STARTUP_PASS_GAP_MS = 1_500L
+    // 启动快扫曾经是 1.5 s 一条 = 6.7 个/10 s，单这一条路径就能把网关的 5/9 s
+    // 上限顶穿（实测第 6 个不同频道即返回限流文案）。抬到 2.2 s 并与全局闸门同档。
+    private const val STARTUP_PASS_GAP_MS = 2_200L
 
     suspend fun run(app: App, priorityGroup: () -> String, visible: () -> Boolean) =
         withContext(Dispatchers.Default) { runLoop(app, priorityGroup, visible) }
@@ -99,7 +105,8 @@ internal object RouteHealthProbe {
             // sweep on top of it is exactly the burst this build avoids. Hidden
             // route recovery still runs, because that is a few tiny requests.
             val refreshing = app.updatingAll || app.epgUpdating
-            val fastPassRequested = fastPasses > 0 && gate == ProbeGatePolicy.Mode.IDLE && !refreshing
+            val fastPassRequested = fastPasses > 0 && gate == ProbeGatePolicy.Mode.IDLE && !refreshing &&
+                GatewayQuota.windowQuiet()
             val now = SystemClock.elapsedRealtime()
             val channels = app.channels.channels
             if (channels.isEmpty()) {
@@ -220,6 +227,9 @@ internal object RouteHealthProbe {
     private fun routeIdentity(route: ChannelRoute): String = route.healthKey
 
     private suspend fun probe(app: App, route: ChannelRoute, fast: Boolean, singleRouteKeys: Set<String>) {
+        // 快检也是网关请求，先领后台额度；领不到就这一轮放弃，绝不补发、不排队。
+        // 领到额度才算真正的探测，因此这里返回也不能伪造健康结果：调用方不记录。
+        if (!GatewayQuota.acquireBackground(routeIdentity(route))) return
         // Hidden routes and single-route channels get a deeper check (playlist +
         // first segment), because one dead segment can hide the whole channel.
         // Multi-route channels only need the first request during the light sweep.
@@ -238,6 +248,7 @@ internal object RouteHealthProbe {
             )
             // A timeout/5xx/429 is a suspicion, never a death sentence. The next
             // probe or playback attempt gets a chance to prove the route alive.
+            ProbeResult.THROTTLED -> Unit
             ProbeResult.TEMPORARY -> if (fast) {
                 // The launch fast sweep only waits 2s for the first byte. Cold TLS/
                 // connection setup often exceeds that on a healthy live source, so
@@ -255,7 +266,7 @@ internal object RouteHealthProbe {
     }
 }
 
-private enum class ProbeResult { AVAILABLE, UNAVAILABLE, TEMPORARY }
+private enum class ProbeResult { AVAILABLE, UNAVAILABLE, TEMPORARY, THROTTLED }
 
 /**
  * Lightweight HTTP validation. It never starts a decoder; it only proves that the
@@ -337,6 +348,10 @@ private object RouteProbe {
                 ?: return ProbeResult.TEMPORARY
             if (bytes.isEmpty()) return ProbeResult.TEMPORARY
             if (!hls && looksLikeHtml(bytes)) return ProbeResult.UNAVAILABLE
+            // 网关限流时回的是 200 + 一段中文 JSON（「短时间内连续请求了 N 个不同
+            // 频道…已暂停解析」）。这不是线路坏了：既不能记成功（会把限流当成
+            // 健康），也不能记失败（连吃两次就把整台频道打进隐藏组）。
+            if (!hls && looksLikeGatewayThrottle(bytes)) return ProbeResult.THROTTLED
             if (hls || String(bytes, 0, minOf(bytes.size, 32), StandardCharsets.UTF_8).contains("#EXTM3U")) {
                 val text = String(bytes, StandardCharsets.UTF_8)
                 if (!text.trimStart('\uFEFF', ' ', '\r', '\n').startsWith("#EXTM3U")) {
@@ -461,6 +476,12 @@ private object RouteProbe {
 
     private fun resolve(base: String, reference: String): String? =
         runCatching { URI(base).resolve(reference.trim()).toString() }.getOrNull()
+
+    /** 「短时间内连续请求了 N 个不同频道…已暂停解析」——网关限流的一段中文 JSON。 */
+    private fun looksLikeGatewayThrottle(bytes: ByteArray): Boolean {
+        val text = String(bytes, 0, minOf(bytes.size, 512), StandardCharsets.UTF_8)
+        return text.contains("已暂停解析") || text.contains("不同频道")
+    }
 
     private fun looksLikeHtml(bytes: ByteArray): Boolean {
         val head = String(bytes, 0, minOf(bytes.size, 512), StandardCharsets.UTF_8).lowercase()

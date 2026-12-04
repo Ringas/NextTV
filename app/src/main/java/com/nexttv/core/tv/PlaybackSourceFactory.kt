@@ -13,6 +13,7 @@ import com.nexttv.core.data.Program
 import com.nexttv.core.data.playbackHeaders
 import com.nexttv.core.data.playbackUserAgent
 import com.nexttv.core.data.replayAddress
+import com.nexttv.hasMediaExtension
 import com.nexttv.resolveStream
 
 internal class PlaybackSourceFactory(
@@ -20,7 +21,7 @@ internal class PlaybackSourceFactory(
  private val transfer: TransferListener,
  private val isCurrent: (String, Int, Long?) -> Boolean,
 ) {
- suspend fun create(channel:Channel,index:Int,replay:Program?=null,onPreloadHttpFailure:((Exception)->Unit)?=null):androidx.media3.exoplayer.source.MediaSource{
+ suspend fun create(channel:Channel,index:Int,replay:Program?=null,onPreloadHttpFailure:((Exception)->Unit)?=null,chargeQuota:Boolean=true):androidx.media3.exoplayer.source.MediaSource{
   val route=channel.playbackRoutes[index]
   val src=app.channels.sources.firstOrNull{it.id==route.sourceId}
   val headers=playbackHeaders(src,app.prefs.defaultUserAgent,app.prefs.defaultReferer,route.headers)
@@ -28,7 +29,20 @@ internal class PlaybackSourceFactory(
   if(!com.nexttv.supportsHttpPlayback(route.url))throw UnsupportedPlaybackProtocol()
   if(app.prefs.httpsOnly&&!route.url.startsWith("https://",true))throw HttpsRequired()
   val hasCredentialHeaders=headers.keys.any{!it.equals("User-Agent",true)}
-  val resolved=resolveStream(replay?.let{replayAddress(route,it,System.currentTimeMillis())}?:route.url,headers,app.prefs.httpsOnly,probe=hasCredentialHeaders)
+  val address=replay?.let{replayAddress(route,it,System.currentTimeMillis())}?:route.url
+  // A gateway may answer an extension-less live URL with a 200 that is actually
+  // an HLS playlist or a plain-text rejection. Sniff it once (512 B, sequential,
+  // no extra concurrency) instead of trusting the URL shape: feeding a playlist
+  // to a progressive TS source is what produced 「不支持该媒体或清单格式」.
+  val sniff=hasCredentialHeaders||!hasMediaExtension(address)
+  // 落台是前台请求：先向全局网关额度申请一条，窗口满时等待而不是硬顶。
+  // key 用频道 id，窗口内同一个频道的重复解析（回看、重试）不占新额度。
+  //
+  // 预热（PlaybackPreloader）自己已经按 WARM 档领过额度，调用时传 chargeQuota=false：
+  // 否则它会以「前台」身份再占一条，把用户真正按键的落台堵在窗口门口——这曾
+  // 是「开了换台预加载之后越换越卡」的根因。
+  val resolved=resolveStream(address,headers,app.prefs.httpsOnly,probe=sniff,quotaKey=channel.id.takeIf{chargeQuota})
+  resolved.notice?.let{throw StreamNotMediaException(it)}
   if(app.prefs.httpsOnly&&!resolved.url.startsWith("https://",true))throw HttpsRequired()
   val expectedReplay=replay?.start
   val http=DefaultHttpDataSource.Factory().setUserAgent(ua).setAllowCrossProtocolRedirects(!app.prefs.httpsOnly&&!hasCredentialHeaders).setDefaultRequestProperties(emptyMap()).setConnectTimeoutMs(8000).setReadTimeoutMs(10000)

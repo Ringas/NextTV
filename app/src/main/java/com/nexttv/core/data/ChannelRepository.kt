@@ -287,25 +287,16 @@ class ChannelRepository(private val context: Context, private val prefs: Prefs) 
         // the card's display fields and the first playback route.
         val ranks = sources.mapIndexed { index, source -> source.id to index }.toMap()
         val plan = planChannelMerge(eligible, prefs.mergeSimilarMode, ranks) { resolutions.classOf(it.healthKey) }
-        val numbering=runCatching{org.json.JSONObject(prefs.channelNumbersJson.ifBlank{"{}"})}.getOrElse{org.json.JSONObject()}
-        // Merged cards inherit the smallest number of any member so numbers do not jump.
-        val assigned=mutableMapOf<String,Int>()
-        val taken=mutableMapOf<Int,String>()
-        plan.channels.forEach{c->
-            val explicit=numbering.optInt(c.id).takeIf{n->n>0}
-            val inherited=plan.inheritance[c.id].orEmpty().mapNotNull{numbering.optInt(it).takeIf{n->n>0}}.minOrNull()
-            val candidate=explicit ?: inherited
-            if(candidate!=null&&candidate !in taken){
-                numbering.put(c.id,candidate);assigned[c.id]=candidate;taken[candidate]=c.id
-            }
-        }
-        var nextNumber=(numbering.keys().asSequence().map{numbering.optInt(it)}.maxOrNull()?:0)+1
-        plan.channels.filter{it.id !in assigned}.forEach{c->
-            while(nextNumber in taken)nextNumber++
-            numbering.put(c.id,nextNumber);assigned[c.id]=nextNumber;taken[nextNumber]=c.id;nextNumber++
-        }
-        val numberingJson=numbering.toString();if(numberingJson!=prefs.channelNumbersJson)prefs.channelNumbersJson=numberingJson
-        val filtered = plan.channels.map { c -> c.copy(number = assigned.getValue(c.id)) }
+        // 编号就是位置：每次配置变更（新增/删除/停用/排序/刷新）之后，按最终列表
+        // 顺序重新编 001..N，中间不留空洞，新加的订阅源必然从 001 起。
+        //
+        // 历史坑必须避开：绝不能在「探测导致的显示变化」时重排——那会让同一个台
+        // 在一次会话里出现 #23/#97/#19 三个号，也会在用户打数字键的中途把号码换掉。
+        // applyChannels 只在配置变更（configVersion/revision）时执行；
+        // ChannelPresentationPolicy 只过滤显示，不改这里的顺序与号码。
+        val filtered = plan.channels.mapIndexed { index, c -> c.copy(number = index + 1) }
+        // 号码表不再作为真源。留着旧值只会让升级后的新源接着 #66 往上编。
+        if (prefs.channelNumbersJson != "{}") prefs.channelNumbersJson = "{}"
 
         channels = filtered
         val ordered = LinkedHashSet<String>()

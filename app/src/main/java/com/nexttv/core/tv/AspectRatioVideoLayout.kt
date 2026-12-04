@@ -7,6 +7,7 @@ import android.graphics.PixelFormat
 import android.view.SurfaceHolder
 import android.view.SurfaceView
 import android.view.TextureView
+import android.util.Log
 import android.view.View
 import android.widget.FrameLayout
 import androidx.media3.common.Player
@@ -27,6 +28,9 @@ import kotlin.math.roundToInt
  * which makes Media3's 3840x2160 content crop disagree with the buffer.
  */
 internal class AspectRatioVideoLayout(context: Context) : FrameLayout(context) {
+    /** Debug label ("L0"/"L1") used by the tune trace. */
+    var label: String = "L?"
+    private val dbg = "NextTVL"
     companion object {
         const val RESIZE_FIT = 0
         const val RESIZE_FILL = 1
@@ -98,6 +102,7 @@ internal class AspectRatioVideoLayout(context: Context) : FrameLayout(context) {
         clipChildren = false
         surface.holder.addCallback(object : SurfaceHolder.Callback {
             override fun surfaceCreated(holder: SurfaceHolder) {
+                Log.i(dbg, "$label surfaceCreated valid=${holder.surface.isValid} hostMode=$hostMode attached=${attachedPlayer?.let { System.identityHashCode(it) }}")
                 // A SurfaceView can be recreated (density/frame change) without
                 // Media3 knowing. Re-attach now that the surface is real; a player
                 // attached before recreation would otherwise never get a frame.
@@ -106,7 +111,9 @@ internal class AspectRatioVideoLayout(context: Context) : FrameLayout(context) {
                 syncHost()
             }
             override fun surfaceChanged(holder: SurfaceHolder, format: Int, width: Int, height: Int) {}
-            override fun surfaceDestroyed(holder: SurfaceHolder) {}
+            override fun surfaceDestroyed(holder: SurfaceHolder) {
+                Log.i(dbg, "$label surfaceDestroyed attached=${attachedPlayer?.let { System.identityHashCode(it) }}")
+            }
         })
         addView(surface, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.MATCH_PARENT))
         addView(texture, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.MATCH_PARENT))
@@ -186,6 +193,11 @@ internal class AspectRatioVideoLayout(context: Context) : FrameLayout(context) {
      * onRenderedFirstFrame.
      */
     fun prepareLayer(hideUntilFrame: Boolean = false) {
+        // 换代必须先还尺寸：上一台（尤其 4K）把 holder 钉成 3840×2160 之后，
+        // 下一台 720p 的码流会先写进这块 4K 缓冲，直到 setVideoSize 才改回来。
+        // 中间那 1-3 帧就是「起播花屏、随后自愈」：内容对、几何/缓冲错。
+        // resetVideoSize() 一直存在却从来没人调用，所以这条路径从来没生效过。
+        resetVideoSize()
         revealed = false
         visibility = if (hideUntilFrame) View.INVISIBLE else View.VISIBLE
         surface.alpha = 1f
@@ -227,6 +239,7 @@ internal class AspectRatioVideoLayout(context: Context) : FrameLayout(context) {
      * (often 1080p) does not inherit a black fixed-size surface.
      */
     fun releaseLayer() {
+        Log.i(dbg, "$label releaseLayer attached=${attachedPlayer?.let { System.identityHashCode(it) }} vis=$visibility")
         dropPlayer()
         revealed = false
         visibility = View.GONE
@@ -248,15 +261,41 @@ internal class AspectRatioVideoLayout(context: Context) : FrameLayout(context) {
         }
     }
 
+    // A layer that goes GONE and is shown again re-creates its SurfaceView
+    // Surface asynchronously. syncHost() then sees an invalid holder, returns and
+    // waits for surfaceCreated(). On several stacks (LDPlayer/x86, TCL) that
+    // callback has already fired *before* the new player was attached, so the
+    // player stays bound to nothing: STATE_READY with a known videoSize, yet no
+    // frame ever reaches the screen while the retained peer keeps the previous
+    // picture on top - the "every other zap is frozen" symptom.
+    private var hostRetryCount = 0
+    private val ensureHost = object : Runnable {
+        override fun run() {
+            if (hostMode != null) return
+            if (++hostRetryCount > 120) return
+            syncHost()
+            if (hostMode == null) postDelayed(this, 32L)
+        }
+    }
+
+    private fun scheduleHostRetry() {
+        hostRetryCount = 0
+        removeCallbacks(ensureHost)
+        post(ensureHost)
+    }
+
     fun attachPlayer(player: Player?) {
+        Log.i(dbg, "$label attach ${player?.let { System.identityHashCode(it) }} cur=${attachedPlayer?.let { System.identityHashCode(it) }} valid=${surface.holder.surface.isValid} hostMode=$hostMode vis=$visibility")
         if (attachedPlayer === player) {
             syncHost()
+            if (hostMode == null) scheduleHostRetry()
             return
         }
         detachHost()
         attachedPlayer = player
         hostMode = null
         syncHost()
+        if (hostMode == null) scheduleHostRetry()
     }
 
     /**
@@ -286,12 +325,16 @@ internal class AspectRatioVideoLayout(context: Context) : FrameLayout(context) {
         val wantTexture = !forceSurface && (preferTexture || resizeMode == RESIZE_FILL)
         // A destroyed/recreated SurfaceView is not usable yet. Leave the player
         // attached and let surfaceCreated() call back into syncHost() when valid.
-        if (!wantTexture && !surface.holder.surface.isValid) return
+        if (!wantTexture && !surface.holder.surface.isValid) {
+            Log.i(dbg, "$label syncHost WAIT-SURFACE player=${System.identityHashCode(player)}")
+            return
+        }
         if (hostMode == wantTexture) {
             applyHostVisibility()
             return
         }
         hostMode = wantTexture
+        Log.i(dbg, "$label syncHost BIND player=${System.identityHashCode(player)} texture=$wantTexture")
         if (wantTexture) {
             runCatching { player.clearVideoSurfaceView(surface) }
             texture.setTransform(null)
