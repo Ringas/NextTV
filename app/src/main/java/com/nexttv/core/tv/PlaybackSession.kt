@@ -165,6 +165,15 @@ class PlaybackSession(private val context:Context,initial:Channel,private val sc
    videoWidth=width;videoHeight=height
    videoAspect=width*ratio.coerceAtLeast(0f)/height
    uhd=isUhdVideo(width,height)
+   // MT5879 (and many TV SoCs) only sustain one 4K HEVC session. Dual-slot
+   // keep-frame pauses the outgoing player, so a 4K→4K tune would open a second
+   // UHD codec while the first still holds the hardware block — the incoming
+   // channel then stays black. Free the outgoing decoder as soon as we know the
+   // new route is UHD; the dual SurfaceView can still hold the last buffer.
+   if(uhd&&retainedPlayer!=null){
+    android.util.Log.w("NextTVSwitch","flush retained for concurrent UHD ${width}x${height}")
+    flushRetained()
+   }
    // Real decoded size decides whether this route belongs to a 4K/8K card.
    current.playbackRoutes.getOrNull(routeIndex)?.let{app.channels.recordResolution(it,width,height)}
   }
@@ -764,7 +773,21 @@ class PlaybackSession(private val context:Context,initial:Channel,private val sc
   // Exactly one outgoing player may stay alive: the one whose frame is still on
   // screen. Anything older is released first, and the slot is flushed the moment
   // the incoming player paints, so at most two decoders ever exist at once.
-  else if(keepOld&&old!=null&&activePaintedBefore){flushRetained();runCatching{old.pause()};retainedPlayer=old}
+  else if(keepOld&&old!=null&&activePaintedBefore){
+   flushRetained();runCatching{old.pause()};retainedPlayer=old
+   // One UHD HEVC block per chip: free the paused outgoing decoder quickly so a
+   // second 4K tune can start. Dual-slot UI still holds the SurfaceView buffer.
+   if(previousUhd){
+    val held=old
+    scope.launch{
+     delay(64)
+     if(!closed&&retainedPlayer===held){
+      android.util.Log.w("NextTVSwitch","early release retained UHD decoder")
+      flushRetained()
+     }
+    }
+   }
+  }
   else{flushRetained();old?.release()}
   val playbackStats=androidx.media3.exoplayer.analytics.PlaybackStatsListener(false){_,_->};statsListener=playbackStats;target.addAnalyticsListener(playbackStats)
   target.addAnalyticsListener(object:androidx.media3.exoplayer.analytics.AnalyticsListener {
