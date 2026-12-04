@@ -196,14 +196,17 @@ private const val DUAL_HANDOFF_WATCHDOG_MS = 1_600L
    retaining = true
    val outgoing = layers[prevSlot]
    val incoming = layers[nextSlot]
-   // Outgoing: do not attach/detach — only ensure it stays composed.
-   outgoing.showRetained()
-   outgoing.setMediaOverlay(false)
-   // Incoming: new player binds here only; stay invisible until first frame.
+   // Incoming must stay VISIBLE under the retained peer. Several TV stacks
+   // (including TCL 4K HLG) never deliver frames to an INVISIBLE SurfaceView,
+   // which made 4K→4K dual handoff look like "the other 4K is always black".
+   // Outgoing uses media-overlay so it stays on top until reveal.
    incoming.setMediaOverlay(false)
-   incoming.prepareLayer(hideUntilFrame = true)
+   incoming.prepareLayer(hideUntilFrame = false)
    incoming.configure(forceSurface, preferTexture, resize, sourceAspect)
    incoming.attachPlayer(player)
+   // Outgoing: do not rebind the player — only keep the last buffer composed on top.
+   outgoing.showRetained()
+   outgoing.setMediaOverlay(true)
    onPreviousFrame(true)
    android.util.Log.w(
     "NextTVSwitch",
@@ -237,6 +240,7 @@ private const val DUAL_HANDOFF_WATCHDOG_MS = 1_600L
   if (handedOffGen == generation) return@LaunchedEffect
   val incoming = layers[activeSlot]
   if (retaining) {
+   // Incoming was already visible under the overlay; raise it, then drop peer.
    incoming.setMediaOverlay(true)
    incoming.revealLayer()
    // A couple of vsyncs so HWC promotes the overlay before we drop the peer.
