@@ -73,27 +73,11 @@ class ChannelSwitchPolicyTest {
             (0 until 90).map { "c$it" }, (0 until 90).map { "c$it" }, "c0", 1).size)
     }
 
-    @Test fun hardFailureCanWalkSmallLineupAndStaysBoundedOnLargeOne() {
-        assertTrue(AutoRecoveryPolicy.canHop(0, 0, definitive = true, visibleCount = 7))
-        assertTrue(AutoRecoveryPolicy.canHop(5, 0, definitive = true, visibleCount = 7))
-        assertFalse(AutoRecoveryPolicy.canHop(6, 0, definitive = true, visibleCount = 7))
-        assertTrue(AutoRecoveryPolicy.canHop(0, 0, definitive = true, visibleCount = 90))
-        assertTrue(AutoRecoveryPolicy.canHop(6, 0, definitive = true, visibleCount = 90))
-        assertFalse(AutoRecoveryPolicy.canHop(8, 0, definitive = true, visibleCount = 90))
-        assertTrue(AutoRecoveryPolicy.canHop(0, 0, definitive = false, visibleCount = 7))
-        assertFalse(AutoRecoveryPolicy.canHop(2, 1, definitive = false, visibleCount = 7))
-    }
-
-    @Test fun channelHopLimitNeverExceedsVisibleCandidates() {
-        assertEquals(6, AutoRecoveryPolicy.channelHopLimit(7))
-        assertEquals(8, AutoRecoveryPolicy.channelHopLimit(90))
-        assertEquals(1, AutoRecoveryPolicy.channelHopLimit(1))
-    }
-
-    @Test fun searchPausedOnlyWhenCapLeavesUntriedChannels() {
-        assertFalse(AutoRecoveryPolicy.searchPaused(6, 7))
-        assertTrue(AutoRecoveryPolicy.searchPaused(8, 90))
-        assertFalse(AutoRecoveryPolicy.searchPaused(0, 90))
+    @Test fun hopLadderStopsAtFiveAndCruisesAfterTheThird() {
+        assertEquals(AutoRecoveryPolicy.HopPhase.FAST, AutoRecoveryPolicy.hopPhase(0, 0L))
+        assertEquals(AutoRecoveryPolicy.HopPhase.WAIT, AutoRecoveryPolicy.hopPhase(3, 100L))
+        assertEquals(AutoRecoveryPolicy.HopPhase.CRUISE, AutoRecoveryPolicy.hopPhase(3, 5_000L))
+        assertEquals(AutoRecoveryPolicy.HopPhase.NONE, AutoRecoveryPolicy.hopPhase(5, 9_000L))
     }
 
     @Test fun probeGateOnlyAllowsFullScanWhenIdle() {

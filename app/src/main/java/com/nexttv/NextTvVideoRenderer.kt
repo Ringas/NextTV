@@ -77,33 +77,34 @@ internal class NextTvVideoRenderer(
         val randomAccess = isRandomAccessPoint(videoMime(), buffer.data, buffer.isKeyFrame)
         if (randomAccess) {
             awaitingRandomAccess = false
-            if (discardedBeforeAccess > 0) {
-                Log.i(
-                    TAG,
-                    "open-GOP guard: skipped $discardedBeforeAccess samples in " +
-                        (SystemClock.elapsedRealtime() - discardStartedAt) + " ms before IDR"
-                )
-            }
+            val waited = if (discardStartedAt == 0L) 0L else SystemClock.elapsedRealtime() - discardStartedAt
+            OpenGopState.markReady(if (buffer.isKeyFrame) "key" else "nal", waited)
+            Log.w(
+                TAG,
+                "open-GOP guard: ready after $waited ms, skipped $discardedBeforeAccess samples" +
+                    " (keyFlag=${buffer.isKeyFrame})"
+            )
             return super.shouldDiscardDecoderInputBuffer(buffer)
         }
         val now = SystemClock.elapsedRealtime()
         if (discardStartedAt == 0L) discardStartedAt = now
-        // Never hide a channel forever because its encoder only emits CRA/BLA
-        // frames or the extractor cannot expose NAL types. Five seconds is
-        // longer than a normal live GOP.
+        // 1 s 是普通直播 GOP 的上限；再长就宁可先出画（并让解码器自己重同步）
+        // 也不能让用户对着上一台画面等 5 s。
         if (now - discardStartedAt >= MAX_OPEN_GOP_WAIT_MS) {
             awaitingRandomAccess = false
+            val waited = now - discardStartedAt
+            OpenGopState.markTimeout(waited)
             Log.w(
                 TAG,
-                "open-GOP guard: no random-access point after " +
-                    (now - discardStartedAt) + " ms, feeding samples anyway"
+                "open-GOP guard: no random-access point after " + waited +
+                    " ms, feeding samples anyway"
             )
             return super.shouldDiscardDecoderInputBuffer(buffer)
         }
         discardedBeforeAccess++
         if (!firstDiscardLogged) {
             firstDiscardLogged = true
-            Log.i(TAG, "open-GOP guard: stream starts mid-GOP, waiting for IDR")
+            Log.w(TAG, "open-GOP guard: stream starts mid-GOP, waiting for random access point")
         }
         return true
     }
@@ -121,6 +122,7 @@ internal class NextTvVideoRenderer(
 
     private companion object {
         const val TAG = "NextTVGop"
-        const val MAX_OPEN_GOP_WAIT_MS = 5000L
+        /** 上限只用来兜底；真正的出发点由 NAL / SEI / 提取器判定。 */
+        const val MAX_OPEN_GOP_WAIT_MS = 1000L
     }
 }

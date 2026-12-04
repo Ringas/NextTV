@@ -2,42 +2,108 @@
 package com.nexttv.core.tv
 
 /**
- * Limits automatic channel hops so a source/CDN outage cannot walk through the
- * whole lineup. A hard failure may move through the visible list, but never more
- * than [MAX_CHANNEL_HOPS] channels. A soft failure may move only one, then the UI
- * waits for the user or for the network to recover.
+ * 自动跳台与判死时限的唯一口径。
  *
- * Small subscriptions are exhausted completely; a 70-channel lineup stays
- * bounded. This avoids the old "two hops, then report no channels" behavior
- * when a healthy channel sits just behind two dead neighbors.
+ * 目标只有一个：**用户按了一台播不了，就自动给他播相邻能播的台，全程不弹卡、
+ * 不退回首页、不占住他下一次按键。**
+ *
+ * 为此把两件以前混在一起的事分开：
+ *
+ *  - 「判死一条线路/一个频道」是内部动作，只花时间，不产生任何 UI；
+ *  - 「报错」只在真的走完全部候选、确实没路可走时才发生。
+ *
+ * 跳台分两段，理由是可测的：网关是 9 s / 5 个不同频道的硬窗口，用户自己按的那
+ * 一下已经占 1 条，所以一个窗口里最多再开 4 个频道。如果把这 4 条一次用完，
+ * 用户下一次按键就要等 3–6 s —— 那是比多等一跳更糟的体感。于是：
+ *
+ *  - [HOP_FAST_LIMIT] 跳在按键窗口内完成，只占 4 条中的 3 条，**永远留 1 条**给
+ *    用户的下一次按键；
+ *  - 剩下 [HOP_TOTAL_LIMIT] - [HOP_FAST_LIMIT] 跳改成「巡航」：必须等用户停手
+ *    [HOP_CRUISE_DELAY_MILLIS] 之后才继续，那时等待不落在他的手指上。
  */
 internal object AutoRecoveryPolicy {
-    const val MAX_CHANNEL_HOPS = 8
-    const val MAX_SOFT_CHANNEL_HOPS = 1
+    /** 一次故障最多跳到第几个邻居（含巡航段）。 */
+    const val HOP_TOTAL_LIMIT = 5
+    /** 按键窗口内允许的即时跳台数；1 次用户换台 + 3 跳 = 4 条，留 1 条给用户。 */
+    const val HOP_FAST_LIMIT = 3
+    /** 最后一次按键之后多久算「用户已经停手」，可以进入巡航段。 */
+    const val HOP_CRUISE_DELAY_MILLIS = 2_500L
+    /** 第一跳之前的短延迟：先给同频道的下一条线路一个机会。 */
+    const val HOP_DELAY_MILLIS = 300L
+    /** 跳台抢不到额度时最多等几轮；每轮由窗口滑动给出的剩余时间决定。 */
+    const val HOP_QUOTA_RETRIES = 2
+    /** 连续这么多个同源频道失败即认定订阅源故障，停止跳台并说明原因。 */
+    const val SOURCE_FUSE_CHANNELS = 5
+
+    // ---------------- 判死时限（内部动作，不是报错） ----------------
+    //
+    // 实测：正常台首字节 0.10–0.45 s、首帧 0.4–1.4 s；慢台 4.9 s 出画仍属正常。
+    // 所以「没有字节」可以判得很早，「有字节但在慢慢来」必须让它继续。
+
+    /** 连首字节都没有：1.2 s 就够证明这条线路此刻不通。 */
+    const val FIRST_BYTE_DEADLINE_MILLIS = 2_000L
+    /** 首字节到了但之后完全不涨：2 s 没有新数据同样是死。 */
+    const val NO_PROGRESS_DEADLINE_MILLIS = 3_000L
+    /** 数据一直在进、但迟迟不出画：8 s 才判死（大立电视台 4.96 s 必须能播完）。 */
+    const val FIRST_FRAME_DEADLINE_MILLIS = 8_000L
 
     /**
-     * How long after a manual zap the viewer still counts as browsing.
-     *
-     * While browsing, a channel that fails immediately must not walk the lineup:
-     * the viewer is pressing next/prev and expects each press to move exactly one
-     * channel. Two seconds covers the gap between two presses on a remote.
+     * A gateway that fronts a real line answers an error body instead of media
+     * when several sessions are opened at once: measured on the TCL test source,
+     * 30 different channels requested inside 1.8 s had 22 of them switched to a
+     * plain-text refusal, and a single request seconds later played again.
+     * So a source-payload failure is a temporary refusal, not a dead channel -
+     * retry the same channel in place before showing anything to the viewer.
      */
-    const val MANUAL_ZAP_SETTLE_MILLIS = 2_000L
+    val SOURCE_RETRY_DELAYS_MILLIS = longArrayOf(900L, 1_800L)
 
-    /** True when the viewer has stopped zapping and an automatic hop is fair. */
+    /**
+     * The gateway states its own recovery time: "已暂停解析；停止探测约 5 秒后自动
+     * 恢复". Retrying earlier simply burns the retry budget inside that window, so
+     * a throttle answer waits it out once instead of backing off twice.
+     */
+    const val THROTTLE_RETRY_DELAY_MILLIS = 5_300L
+
+    /** 一次故障里跳台走到哪一段。 */
+    enum class HopPhase {
+        /** 按键窗口内的即时跳，额度上永远给用户留一条。 */
+        FAST,
+        /** 快跳额度用完，但用户可能还在按：不说话，等停手。 */
+        WAIT,
+        /** 用户已经停手：继续跳，界面显示进度。 */
+        CRUISE,
+        /** 到顶了，停止。 */
+        NONE,
+    }
+
+    fun isGatewayThrottleText(text: String): Boolean =
+        text.contains("暂停解析") || text.contains("连续请求")
+
+    fun canRetryUnplayableSource(retries: Int, throttled: Boolean = false): Boolean =
+        if (throttled) retries.coerceAtLeast(0) < 1
+        else retries.coerceAtLeast(0) < SOURCE_RETRY_DELAYS_MILLIS.size
+
+    fun sourceRetryDelayMillis(retries: Int, throttled: Boolean = false): Long =
+        if (throttled) THROTTLE_RETRY_DELAY_MILLIS
+        else SOURCE_RETRY_DELAYS_MILLIS[retries.coerceIn(0, SOURCE_RETRY_DELAYS_MILLIS.lastIndex)]
+
+    /** True when the viewer has stopped zapping long enough for a cruise hop. */
     fun settledAfterManualZap(now: Long, lastManualZapAt: Long): Boolean =
-        lastManualZapAt <= 0L || now - lastManualZapAt >= MANUAL_ZAP_SETTLE_MILLIS
+        lastManualZapAt <= 0L || now - lastManualZapAt >= HOP_CRUISE_DELAY_MILLIS
 
-    /** Never hop past the visible list; at least one candidate remains possible. */
-    fun channelHopLimit(visibleCount: Int): Int =
-        minOf(MAX_CHANNEL_HOPS, (visibleCount - 1).coerceAtLeast(1))
+    /**
+     * 这一段跳台要不要立刻发。
+     *
+     * [hops] 是本轮故障已经跳过的台数，[idleMillis] 是最后一次按键距今多久。
+     */
+    fun hopPhase(hops: Int, idleMillis: Long): HopPhase = when {
+        hops >= HOP_TOTAL_LIMIT -> HopPhase.NONE
+        hops < HOP_FAST_LIMIT -> HopPhase.FAST
+        idleMillis >= HOP_CRUISE_DELAY_MILLIS -> HopPhase.CRUISE
+        else -> HopPhase.WAIT
+    }
 
-    fun canHop(channelHops: Int, softHops: Int, definitive: Boolean, visibleCount: Int): Boolean =
-        if (definitive) channelHops.coerceAtLeast(0) < channelHopLimit(visibleCount)
-        else softHops.coerceAtLeast(0) < MAX_SOFT_CHANNEL_HOPS
-
-    /** True only when the safety cap stopped a list that still has untried channels. */
-    fun searchPaused(channelHops: Int, visibleCount: Int): Boolean =
-        channelHops >= channelHopLimit(visibleCount) &&
-            (visibleCount - 1).coerceAtLeast(0) > channelHopLimit(visibleCount)
+    /** 过渡卡上的进度文案：只在巡航段出现，快跳段保持「正在切换」。 */
+    fun hopSubtitle(hops: Int): String =
+        "正在寻找可用频道 ${(hops + 1).coerceAtMost(HOP_TOTAL_LIMIT)}/$HOP_TOTAL_LIMIT"
 }

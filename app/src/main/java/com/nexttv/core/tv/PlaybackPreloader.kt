@@ -62,11 +62,14 @@ internal class PlaybackPreloader(
    val primary=plan.firstOrNull{it.deep}
    val backups=plan.filter{it!==primary}
    var primaryReady=false
+   var quotaBlocked=false
    coroutineScope {
     val primaryJob=primary?.let{target->async{warmTarget(settledChannels[target.index],target.slot,true,stillCurrent)}}
     val backupJobs=backups.map{target->async{warmTarget(settledChannels[target.index],target.slot,false,stillCurrent)}}
-    primaryReady=primaryJob?.await()?:false
-    backupJobs.awaitAll()
+    val primaryOutcome=primaryJob?.await()
+    primaryReady=primaryOutcome==WarmOutcome.READY
+    val backupOutcomes=backupJobs.awaitAll()
+    quotaBlocked=primaryOutcome==WarmOutcome.NO_QUOTA||backupOutcomes.any{it==WarmOutcome.NO_QUOTA}
     if(primary!=null&&!primaryReady&&confirmedUnavailable(settledChannels[primary.index])){
      val promote=backups.firstOrNull{it.slot==0}
      if(promote!=null){
@@ -77,7 +80,10 @@ internal class PlaybackPreloader(
      }
     }
    }
-   delay(PreloadPolicy.refreshIntervalMillis(resources.memoryClass,resources.isLowRamDevice))
+   // 预热被窗口占用水位拒掉时不能等一个完整刷新周期（8 s）：跳台链刚把窗口占满，
+   // 落台后 1.5 s 就再试，窗口一滑动就能立刻补位；真的预热失败才退回长周期。
+   if(!primaryReady&&quotaBlocked)delay(GatewayQuota.WARM_RETRY_DELAY_MILLIS)
+   else delay(PreloadPolicy.refreshIntervalMillis(resources.memoryClass,resources.isLowRamDevice))
   }
  }
  /**
@@ -94,18 +100,21 @@ internal class PlaybackPreloader(
   val opposite=plan.filter{it.slot!=0}.map{it.copy(deep=false)}
   return listOf(chosen)+rest+opposite
  }
- private suspend fun warmTarget(channel:Channel,slot:Int,deep:Boolean,stillCurrent:()->Boolean):Boolean {
-  if(!stillCurrent())return false
+ private suspend fun warmTarget(channel:Channel,slot:Int,deep:Boolean,stillCurrent:()->Boolean):WarmOutcome {
+  if(!stillCurrent())return WarmOutcome.FAILED
   return withTimeoutOrNull(if(deep)PreloadPolicy.DIRECTION_TIMEOUT_MS else PreloadPolicy.SHALLOW_TIMEOUT_MS){
    warmChannel(channel,slot,deep,stillCurrent)
-  }?:false
+  }?:WarmOutcome.FAILED
  }
- private suspend fun warmChannel(channel:Channel,slot:Int,deep:Boolean,stillCurrent:()->Boolean):Boolean {
+ /** 预热结果：命中 / 因为窗口占用水位被拒 / 真的失败。只有前两种需要不同的重试节奏。 */
+ private enum class WarmOutcome { READY, NO_QUOTA, FAILED }
+ private suspend fun warmChannel(channel:Channel,slot:Int,deep:Boolean,stillCurrent:()->Boolean):WarmOutcome {
   val routes=channel.playbackRoutes
   val attempts=PreloadPolicy.routeAttempts(routes.size,preferredRoute(channel))
   var definitiveFailures=0
+  var quotaDenied=false
   for(index in attempts){
-   if(!stillCurrent())return false
+   if(!stillCurrent())return WarmOutcome.FAILED
    var entry:DataPreloadPool.Entry?=null
    var ready=false
    try {
@@ -118,8 +127,17 @@ internal class PlaybackPreloader(
      preloadPool.existing(channel.id)?.let{existing->
       if(existing.failed||(deep&&!existing.deep))preloadPool.remove(channel.id)
      }
+     // 预热是「借用」额度：按 WARM 档申请，领不到就安静跳过这一轮，绝不排队等窗口。
+     // 申请通过后 create 传 chargeQuota=false —— 不能再以「前台」身份重复记账，
+     // 否则一次预热就把用户的真实落台挤进等待（10 s 窗口只能过 5 个不同频道）。
+     if(!GatewayQuota.acquireWarm(channel.id)){
+      android.util.Log.w("NextTVWarm","warm-skip ch=${channel.name}#${channel.number} slot=$slot deep=$deep route=$index reason=noquota")
+      quotaDenied=true
+      return@withTimeoutOrNull
+     }
+     android.util.Log.w("NextTVWarm","warm-start ch=${channel.name}#${channel.number} slot=$slot deep=$deep route=$index")
      val httpFailure=CompletableDeferred<Exception>()
-     val media=sourceFactory.create(channel,index,onPreloadHttpFailure={httpFailure.complete(it)})
+     val media=sourceFactory.create(channel,index,onPreloadHttpFailure={httpFailure.complete(it)},chargeQuota=false)
      ensureActive()
      val owned=preloadPool.add(channel.id,slot,media,index,deep)
      val pending=owned?:preloadPool.existing(channel.id)?:return@withTimeoutOrNull
@@ -134,7 +152,8 @@ internal class PlaybackPreloader(
     if(ready){
      RouteHealth.markProbeSuccess(routes[index])
      unavailableWarmChannels.remove(channel.id)
-     return true
+     android.util.Log.w("NextTVWarm","warm-ok ch=${channel.name}#${channel.number} slot=$slot deep=$deep route=$index")
+     return WarmOutcome.READY
     }
    } catch(e:CancellationException){
     throw e
@@ -147,6 +166,6 @@ internal class PlaybackPreloader(
   if(attempts.isNotEmpty()&&attempts.distinct().size==routes.size&&definitiveFailures==attempts.size){
    unavailableWarmChannels[channel.id]=WarmFailure(routes,android.os.SystemClock.elapsedRealtime()+PreloadPolicy.FAILURE_TTL_MS)
   }
-  return false
+  return if(quotaDenied)WarmOutcome.NO_QUOTA else WarmOutcome.FAILED
  }
 }
