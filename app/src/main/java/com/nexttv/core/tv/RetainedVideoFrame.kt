@@ -16,6 +16,13 @@ import android.view.ViewGroup
 
 /** A fully black HDR/PixelCopy result is not a usable retained frame. */
 private const val MIN_BLACK_FRAME_VARIATION=6
+
+/**
+ * 很多 IPTV 源的清单里没有 VIDEO-RANGE / 色彩传输特性，Media3 拿不到 colorInfo，
+ * 但解码器实际吐的是 10bit BT.2020。这种情况下只能“先照 8bit 拷，黑了再按 HLG 拷”。
+ */
+internal val TRANSFER_HLG=androidx.media3.common.C.COLOR_TRANSFER_HLG
+internal val TRANSFER_PQ=androidx.media3.common.C.COLOR_TRANSFER_ST2084
 private fun hasVisibleFrame(frame:Bitmap):Boolean{
  var low=255;var high=0
  for(y in 1..7)for(x in 1..11){
@@ -37,12 +44,51 @@ internal class RetainedVideoFrame {
  var lastSourceHeight=0;private set
  var lastDestWidth=0;private set
  var lastDestHeight=0;private set
+ /** True when [bitmap] came from an HDR capture and therefore needs a longer cover. */
+ var hdrFrame by mutableStateOf(false);private set
  private var generation=0
  private var ticket=0
  private var inFlight=0
  private var latestNeed:(()->Boolean)?=null
- fun clear(){generation++;bitmap=null;latestNeed=null}
- fun capture(replace:Boolean=false,stillNeeded:()->Boolean){
+ fun clear(){generation++;bitmap=null;latestNeed=null;hdrFrame=false}
+
+ /**
+  * Copying an HDR (HLG / HDR10) surface into a sRGB ARGB_8888 target makes the
+  * driver return pure black: the plane is BT.2020/10bit and the format converter
+  * refuses to tone-map. That is why 4K 10bit tunes had no retained frame at all
+  * while 4K 8bit worked. Capture into a matching BT.2020 RGBA_F16 target first,
+  * then tone-map down to 8bit for the on-screen cover.
+  */
+ private fun namedColorSpace(name:String):android.graphics.ColorSpace?=
+  runCatching{android.graphics.ColorSpace.get(android.graphics.ColorSpace.Named.valueOf(name))}.getOrNull()
+
+ private fun hdrCaptureTarget(width:Int,height:Int,transfer:Int):Bitmap?{
+  if(Build.VERSION.SDK_INT<26)return null
+  // 只能用名字反射：Named.BT2020_HLG / BT2020_PQ 是 API 29 才加的枚举字段，
+  // 直接引用在 Android 9 上会抛 NoSuchFieldError（R8 还会把它提到 try 外，进程直接崩）。
+  // 目标位图的色彩空间越接近源越不容易被硬件转换器拒绝，逐级降级：
+  // 对应 HDR 传输特性 → BT2020 → 线性扩展 sRGB（三者都足以承接 10bit 平面）。
+  val order=if(transfer==TRANSFER_PQ)listOf("BT2020_PQ","BT2020_HLG","BT2020","EXTENDED_SRGB")
+   else listOf("BT2020_HLG","BT2020_PQ","BT2020","EXTENDED_SRGB")
+  for(name in order){
+   val space=namedColorSpace(name)?:continue
+   val result=runCatching{Bitmap.createBitmap(width,height,Bitmap.Config.RGBA_F16,false,space)}
+   result.onSuccess{return it}
+   android.util.Log.w("NextTVFrame","f16 $name failed ${result.exceptionOrNull()}")
+  }
+  return null
+ }
+
+ /** GPU tone-map of the captured HDR plane onto an 8bit cover bitmap. */
+ private fun toneMapToSdr(source:Bitmap):Bitmap?{
+  val output=runCatching{Bitmap.createBitmap(source.width,source.height,Bitmap.Config.ARGB_8888)}.getOrNull()?:return null
+  val canvas=runCatching{android.graphics.Canvas(output)}.getOrNull()?:return null
+  val paint=android.graphics.Paint(android.graphics.Paint.FILTER_BITMAP_FLAG)
+  runCatching{canvas.drawBitmap(source,0f,0f,paint)}.onFailure{return null}
+  return output
+ }
+
+ fun capture(replace:Boolean=false,hdrTransfer:Int=0,hdrFallback:Int=0,stillNeeded:()->Boolean){
   latestNeed=stillNeeded
   if(inFlight!=0){if(replace)generation++;return}
   if(bitmap!=null&&!replace)return
@@ -55,17 +101,25 @@ internal class RetainedVideoFrame {
   val scale=minOf(1f,edge/surface.width,edge/surface.height)
   val width=(surface.width*scale).toInt().coerceAtLeast(1);val height=(surface.height*scale).toInt().coerceAtLeast(1)
   lastDestWidth=width;lastDestHeight=height
-  val output=runCatching{createBitmap(width,height,Bitmap.Config.ARGB_8888)}.getOrNull()?:return
+  val output=(if(hdrTransfer>0)hdrCaptureTarget(width,height,hdrTransfer)
+   else runCatching{createBitmap(width,height,Bitmap.Config.ARGB_8888)}.getOrNull())
+   ?:run{lastResult=if(hdrTransfer>0)"hdrTargetFail" else "allocFail";return}
+  val hdrTarget=hdrTransfer>0
   val request=++ticket;val requestedGeneration=generation;inFlight=request
   fun finish(success:Boolean){
    if(inFlight!=request)return
    inFlight=0
    lastCaptureMs=android.os.SystemClock.elapsedRealtime()-started
-   val usable=success&&hasVisibleFrame(output)
-   lastResult=when{!success->"fail";!usable->"black";else->"success"}
+   val display=if(success&&hdrTarget)toneMapToSdr(output)else output
+   val usable=success&&display!=null&&hasVisibleFrame(display)
+   lastResult=when{!success->"fail";display==null->"toneMapFail";!usable->"black";else->"success"}
+   android.util.Log.w("NextTVFrame","copy hdr=$hdrTarget transfer=$hdrTransfer ${lastCaptureMs}ms result=$lastResult ${width}x$height")
    val need=latestNeed
-   if(usable&&requestedGeneration==generation&&need?.invoke()==true){bitmap=output;captureVersion++}
-   else if(requestedGeneration!=generation&&need?.invoke()==true)capture(replace=true,stillNeeded=need)
+   if(usable&&requestedGeneration==generation&&need?.invoke()==true){bitmap=display;hdrFrame=hdrTarget;captureVersion++}
+   else if(requestedGeneration!=generation&&need?.invoke()==true)capture(replace=true,hdrTransfer=hdrTransfer,hdrFallback=hdrFallback,stillNeeded=need)
+   // 8bit 拷出来是黑的，而上一台确实是 4K：多半是 10bit 表面，改按 HLG 再拷一次。
+   else if(!usable&&hdrTransfer==0&&hdrFallback>0&&requestedGeneration==generation&&need?.invoke()==true)
+    capture(replace=true,hdrTransfer=hdrFallback,hdrFallback=0,stillNeeded=need)
   }
   if(surface is SurfaceView&&Build.VERSION.SDK_INT>=24){
    runCatching{PixelCopy.request(surface,output,{result->finish(result==PixelCopy.SUCCESS)},Handler(Looper.getMainLooper()))}.onFailure{finish(false)}
@@ -75,7 +129,7 @@ internal class RetainedVideoFrame {
  fun diagnostics():org.json.JSONObject {
   val frame=bitmap;var low=255;var high=0
   if(frame!=null)for(y in 1..7)for(x in 1..11){val pixel=frame[frame.width*x/12,frame.height*y/8];val value=(android.graphics.Color.red(pixel)+android.graphics.Color.green(pixel)+android.graphics.Color.blue(pixel))/3;low=minOf(low,value);high=maxOf(high,value)}
-  return org.json.JSONObject().put("pendingCopy",inFlight!=0).put("retained",frame!=null).put("width",frame?.width?:0).put("height",frame?.height?:0).put("variation",if(frame!=null)high-low else 0).put("captureMs",lastCaptureMs).put("captureResult",lastResult).put("sourceW",lastSourceWidth).put("sourceH",lastSourceHeight).put("destW",lastDestWidth).put("destH",lastDestHeight)
+  return org.json.JSONObject().put("pendingCopy",inFlight!=0).put("retained",frame!=null).put("hdr",hdrFrame).put("width",frame?.width?:0).put("height",frame?.height?:0).put("variation",if(frame!=null)high-low else 0).put("captureMs",lastCaptureMs).put("captureResult",lastResult).put("sourceW",lastSourceWidth).put("sourceH",lastSourceHeight).put("destW",lastDestWidth).put("destH",lastDestHeight)
  }
  fun dispose(){surfaceRoot=null;clear()}
 }

@@ -145,6 +145,8 @@ internal class DataPreloadPool(private val context:Context) {
  fun releaseBorrowed(){borrowed?.let{it.manager.remove(it.item)};borrowed=null}
  fun clear(){val count=entries.size;entries.values.toList().forEach{it.manager.remove(it.item)};entries.clear();PreloadActivity.cleared(count)}
  fun readyIds()=entries.values.filter{it.ready}.map{it.channelId}
+ /** 这个频道是否已预热就绪（跳台优先挑它，命中即复用同一条额度、起播 ~0.4 s）。 */
+ fun isReady(channelId:String):Boolean{val entry=entries[channelId]?:return false;return entry.ready&&!entry.failed}
  fun deepCount()=entries.values.count{it.deep}
  fun shallowCount()=entries.values.count{!it.deep}
  fun size()=entries.size

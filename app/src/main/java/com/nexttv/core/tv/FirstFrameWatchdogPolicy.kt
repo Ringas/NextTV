@@ -2,12 +2,18 @@
 package com.nexttv.core.tv
 
 /**
- * First-frame watchdog policy for slow but healthy upstreams.
+ * 首帧看门狗：区分「上游是慢」和「上游是死」。
  *
- * The old watchdog killed every attempt after a fixed short deadline even when
- * bytes were still arriving. This policy keeps waiting while the source makes
- * progress, and only fails when the source stops producing data for a while or
- * the absolute first-frame budget is exhausted.
+ * 两档判据，因为两件事完全不同：
+ *
+ *  - **非 4K**：先看有没有字节。1.2 s 一个字节都没有，这条线路此刻就是不通
+ *    （实测正常首字节 0.10–0.45 s）；字节到了却 2 s 不涨，同样是死。只有「数据
+ *    一直在进但还没出画」才允许等到 [AutoRecoveryPolicy.FIRST_FRAME_DEADLINE_MILLIS]，
+ *    因为慢台 4.9 s 出画是正常的（大立电视台实测），不能杀。
+ *  - **4K**：沿用宽预算。4K HEVC 首包可能几十秒才来，按 1.2 s 判死会把本来能播
+ *    的台跳掉。宁可让 4K 等，也不让 4K 乱跳。
+ *
+ * 这里返回的失败只是「这条线路判死」：先换线路、再跳邻台，不会直接变成红卡。
  */
 internal object FirstFrameWatchdogPolicy {
     const val MAX_HARD_WAIT_MILLIS = 30_000L
@@ -33,7 +39,37 @@ internal object FirstFrameWatchdogPolicy {
     fun zeroDataWaitMillis(budgetMillis: Long): Long =
         minOf(MAX_ZERO_DATA_WAIT_MILLIS, (budgetMillis / 3).coerceAtLeast(MIN_ZERO_DATA_WAIT_MILLIS))
 
-    fun failure(elapsedMillis: Long, sinceDataMillis: Long, budgetMillis: Long): Failure? {
+    /**
+     * [firstByteSeen] 表示这条线路已经拿到过数据；[tight] 为非 4K 的快速判死档。
+     */
+    fun failure(
+        elapsedMillis: Long,
+        sinceDataMillis: Long,
+        budgetMillis: Long,
+        firstByteSeen: Boolean = true,
+        tight: Boolean = false,
+    ): Failure? {
+        if (tight) {
+            if (!firstByteSeen && elapsedMillis >= AutoRecoveryPolicy.FIRST_BYTE_DEADLINE_MILLIS) {
+                return Failure(
+                    "FIRST_BYTE_DEAD",
+                    "线路无响应（${AutoRecoveryPolicy.FIRST_BYTE_DEADLINE_MILLIS / 1000} 秒无首字节）",
+                )
+            }
+            if (firstByteSeen && sinceDataMillis >= AutoRecoveryPolicy.NO_PROGRESS_DEADLINE_MILLIS) {
+                return Failure(
+                    "TUNE_NO_PROGRESS",
+                    "线路数据中断（${AutoRecoveryPolicy.NO_PROGRESS_DEADLINE_MILLIS / 1000} 秒无新数据）",
+                )
+            }
+            if (elapsedMillis >= AutoRecoveryPolicy.FIRST_FRAME_DEADLINE_MILLIS) {
+                return Failure(
+                    "FIRST_FRAME_SLOW",
+                    "等待首帧超时（已等待 ${AutoRecoveryPolicy.FIRST_FRAME_DEADLINE_MILLIS / 1000} 秒）",
+                )
+            }
+            return null
+        }
         val zeroDataWait = zeroDataWaitMillis(budgetMillis)
         val hardWait = hardWaitMillis(budgetMillis)
         if (sinceDataMillis >= zeroDataWait) {

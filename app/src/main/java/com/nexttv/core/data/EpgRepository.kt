@@ -26,8 +26,6 @@ import java.io.File
 import java.net.HttpURLConnection
 import java.net.URL
 import java.text.SimpleDateFormat
-import java.time.LocalDate
-import java.time.ZoneId
 import java.util.Locale
 import java.util.TimeZone
 
@@ -243,13 +241,11 @@ class EpgRepository(private val context: Context, private val prefs: Prefs) {
     }
 
     fun availableDays(channel:Channel):List<Int> {
-        val today=java.time.LocalDate.now()
-        return (programsFor(channel).map{java.time.temporal.ChronoUnit.DAYS.between(today,java.time.Instant.ofEpochMilli(it.start).atZone(java.time.ZoneId.systemDefault()).toLocalDate()).toInt()}+0).distinct().sorted()
+        val now=System.currentTimeMillis()
+        return (programsFor(channel).map{LocalDays.dayOffsetOf(it.start,now=now)}+0).distinct().sorted()
     }
     fun programsForDay(channel: Channel, dayOffset: Int): List<Program> {
-        val zone = ZoneId.systemDefault()
-        val date = LocalDate.now(zone).plusDays(dayOffset.toLong())
-        val (start, end) = programmeDayBounds(date, zone)
+        val (start, end) = programmeDayBounds(LocalDays.startOfDayOffset(dayOffset))
         return programsFor(channel).filter { it.stop > start && it.start < end }
     }
 
@@ -300,7 +296,3 @@ class EpgRepository(private val context: Context, private val prefs: Prefs) {
     }
 }
 
-
-internal fun programmeDayBounds(date: LocalDate, zone: ZoneId): Pair<Long, Long> =
-    date.atStartOfDay(zone).toInstant().toEpochMilli() to
-        date.plusDays(1).atStartOfDay(zone).toInstant().toEpochMilli()
