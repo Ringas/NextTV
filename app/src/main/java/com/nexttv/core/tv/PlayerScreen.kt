@@ -48,6 +48,20 @@ private const val EXIT_NOTICE="再按一次退出播放"
 // PixelCopy is asynchronous and a 4K surface can take longer than two frames.
 // Keep the old live surface visible until the copy really finishes.
 private const val RETAINED_FRAME_WAIT_MS=400L
+/**
+ * Double-tap window for OK in replay. The first press arms a deferred pause;
+ * a second press inside this window cancels it and opens the side panel, so the
+ * picture is never paused for a double-click that was meant to open the list.
+ */
+private const val OK_DOUBLE_TAP_MILLIS=350L
+/**
+ * 暂停态只有一枚胶囊、一句文案，直播与回放共用。
+ *
+ * 复用原来那块「已暂停」胶囊本身：同字号（body）、同内边距（18/12）、同底部偏移，
+ * 因此与「继续播放」胶囊高度完全一致——不是另造一枚小一号的胶囊。
+ * 唯一的区别是它不随 1.8 s 计时消失，只要还在暂停就一直在。
+ */
+private const val PAUSE_PILL_TEXT="已暂停"
 internal fun playbackErrorTitle(message:String)=message.lineSequence().firstOrNull{it.isNotBlank()}?.trim().orEmpty()
 private val ASPECT_NAMES=mapOf(
  ASPECT_ORIGINAL to "原始",
@@ -75,26 +89,36 @@ private fun aspectSummary(mode:Int)=aspectName(mode)
  androidx.activity.compose.ReportDrawnWhen{engine.rendered}
  val retained=remember{RetainedVideoFrame()}
  var previousSurface by remember{mutableStateOf(false)}
- // engine.surfaceHasFrame 每次 attempt 都会清零，而画面层把旧层举到前面要等一次
- // recomposition。中间这两帧里旧画面其实在屏上，黑幕却按"没有画面"判成 true，
- // 于是换台会闪一下黑——用一次"曾经出过画"的粘性状态挡住这个空窗。
- var hadFrame by remember{mutableStateOf(false)}
- LaunchedEffect(engine.rendered,keepFrame){if(engine.rendered)hadFrame=true;if(!keepFrame)hadFrame=false}
+ // 换台那一刻旧 video layer 到底有没有帧。卡是否需要盖上去只看这个 + 位图，
+ // 不使用 previousSurface 单独判断：一次失败的落台也会留下一个空层。
+ var priorPictureAtTune by remember{mutableStateOf(false)}
  val frameOpacity=remember{androidx.compose.animation.core.Animatable(1f)}
  val revealOpacity=remember{androidx.compose.animation.core.Animatable(1f)}
- DisposableEffect(engine,context){val activity=context as TvActivity;activity.videoFrameDiagnostics={retained.diagnostics().put("visible",retained.bitmap!=null&&keepFrame).put("opacity",frameOpacity.value).put("captureVersion",retained.captureVersion).put("surfaceHasFrame",engine.surfaceHasFrame).put("previousSurface",previousSurface).put("blackCover",videoTransitionNeedsCover(keepFrame,retained.bitmap!=null||previousSurface||hadFrame,engine.surfaceHasFrame,engine.rendered)&&revealOpacity.value>.01f)};onDispose{activity.videoFrameDiagnostics=null}}
+ DisposableEffect(engine,context){val activity=context as TvActivity;activity.videoFrameDiagnostics={retained.diagnostics().put("visible",retained.bitmap!=null&&keepFrame).put("opacity",frameOpacity.value).put("captureVersion",retained.captureVersion).put("surfaceHasFrame",engine.surfaceHasFrame).put("previousSurface",previousSurface).put("previousUhd",engine.previousUhd).put("priorPicture",priorPictureAtTune).put("coverCard",videoTransitionNeedsCard(keepFrame,retained.bitmap!=null||(previousSurface&&priorPictureAtTune),engine.surfaceHasFrame)&&revealOpacity.value>.01f)};onDispose{activity.videoFrameDiagnostics=null}}
  // Only install the retain gate when keep-frame is active. A non-null
  // beforeRetune forces every zap through an async retune job; with keepFrame
  // off (emulator) that raced continuous channel changes into a black surface.
  DisposableEffect(engine,keepFrame){
   if(keepFrame){
    engine.beforeRetune={
+    priorPictureAtTune=engine.surfaceHasFrame
     if(engine.surfaceHasFrame){
-     // 4K HLG on TCL cannot be copied (PixelCopy returns pure black). The old
-     // SurfaceView already holds that frame, so leave it alone and do not wait.
-     if(!engine.uhd){
+     // 4K 8bit：dataspace 不变（全程 BT.709），合成器不会清层，旧 SurfaceView
+     // 上的最后一帧能一直顶到新首帧，不需要位图。
+     // 4K 10bit（HLG / HDR10）：换台时显示管线要从 BT.709 切到 BT.2020+HLG，
+     // 那一帧会被清空，而新首帧还要 500~800 ms —— 这就是「闪一下黑」。
+     // 这一类必须提前抓一张 HDR 位图（F16 目标 + 源色彩空间）当遮罩。
+     val hdrTransfer=engine.previousHdrTransfer
+     // 4K 一律先按 8bit 试拷：SDR 的 4K 拷得到（与 1080p 同款硬切），10bit 会返回
+     // 纯黑，这时自动回退到 BT.2020/HLG 的 F16 目标再拷一次。
+     val hdrFallback=if(engine.previousUhd&&hdrTransfer==0)TRANSFER_HLG else 0
+     // 以前只在「上一台是 4K」时才抓遮罩，于是 720P/1080P(SDR) → 4K 10bit(HLG)
+     // 这一路完全没有遮罩：面板从 BT.709 切到 BT.2020/HLG 时合成器清层，新首帧
+     // 又还没到，用户看到的就是「有上一台画面 → 闪一下黑 → 出新台」。
+     // SDR 拷贝只要 10~14 ms，直接每次都抓，换来 4K 方向也有遮罩。
+     run{
       val captureVersion=retained.captureVersion
-      retained.capture(replace=true){!engine.rendered&&keepFrame}
+      retained.capture(replace=true,hdrTransfer=hdrTransfer,hdrFallback=hdrFallback){!engine.rendered&&keepFrame}
       withTimeoutOrNull(RETAINED_FRAME_WAIT_MS){snapshotFlow{retained.captureVersion>captureVersion}.first{it}}
       if(retained.captureVersion>captureVersion)frameOpacity.snapTo(1f)
       else retained.clear()
@@ -108,14 +132,52 @@ private fun aspectSummary(mode:Int)=aspectName(mode)
   onDispose{engine.beforeRetune=null}
  }
  DisposableEffect(retained){onDispose{retained.dispose()}}
+ // 4K 10bit（HLG/HDR10）的「闪一下黑」根因是显示管线换 dataspace 时合成器清层。
+ // 光靠「首帧之后再多盖 350 ms」是在赌面板什么时候切完；这里改成在首帧之前就
+ // 把窗口的 colorMode 提到 HDR，让面板的模式切换提前发生在遮罩下面，
+ // 首帧一到就是新模式下的稳定画面。目标不是 HDR 时，等新台出画后再退回默认模式，
+ // 避免退回那一下又把旧画面清掉。
+ var appliedColorMode by remember{mutableStateOf(-1)}
+ LaunchedEffect(engine.targetHdrHint,engine.rendered,engine.tuneSerial){
+  val activity=context as? TvActivity?:return@LaunchedEffect
+  val hdr=engine.targetHdrHint>0
+  if(!hdr&&!engine.rendered)return@LaunchedEffect
+  val want=if(hdr)android.content.pm.ActivityInfo.COLOR_MODE_HDR else android.content.pm.ActivityInfo.COLOR_MODE_DEFAULT
+  if(appliedColorMode!=want){
+   appliedColorMode=want
+   android.util.Log.w("NextTVSwitch","window colorMode=$want hdr=$hdr rendered=${engine.rendered}")
+   runCatching{activity.window.colorMode=want}
+  }
+ }
  LaunchedEffect(engine.tuneSerial,engine.rendered,keepFrame,app.prefs.reduceMotion){
   val fadeSerial=engine.tuneSerial
   if(!engine.rendered){revealOpacity.snapTo(1f);if(!keepFrame)retained.clear()}
   else{
    withFrameNanos{};withFrameNanos{}
+   // 保留帧还在时，多盖住新流开头约 3 帧（~50 ms）再揭幕：硬解吐出的第一个
+   // 输出帧在部分机型（qcom hevc / TV 上的 MT5879）是脏的，露出来就是一块块
+   // 花屏，到下一个 IDR 才自愈。旧画面此时是全屏不透明位图，正好可以当遮罩，
+   // 代价只有 50 ms，且只在有保留帧时发生。
+   // HDR 走的是 F16 位图 + 面板切 HDR 模式（约 100~300 ms），遮罩要盖到新模式
+   // 稳定之后，否则中间仍会闪一帧黑。落台目标是 HDR 时实测面板 HAL 在首帧之后
+   // 约 300 ms 才完成 `trans_to_hlg_mode`，所以这里按目标色域决定遮罩时长。
+   if(retained.bitmap!=null&&keepFrame){
+    val holdMs=when{
+     // 窗口已在首帧之前切到 HDR（见上面的 LaunchedEffect），面板切换落在遮罩下，
+     // 这里只需要盖住「硬解第一帧偏脏」的那几帧，不再赌 350 ms。
+     engine.targetHdrHint>0->160L
+     retained.hdrFrame->120L
+     else->48L
+    }
+    delay(holdMs)
+   }
    if(app.prefs.reduceMotion){frameOpacity.snapTo(0f);revealOpacity.snapTo(0f)}
    else coroutineScope{
-    launch{frameOpacity.animateTo(0f,androidx.compose.animation.core.tween(180,easing=androidx.compose.animation.core.LinearOutSlowInEasing))}
+    // 保留位图必须硬切，不能淡出：
+    // 旧实现 180 ms 把「上一台的一帧」叠在新画面之上渐隐，人眼看到的是两张
+    // 图重影（用户口径的「起播花屏」），而且这一段里新画面本身是干净的。
+    // 现在等两帧确保新画面已在屏，然后同一帧撤掉旧图 —— 观感是干净的硬切。
+    launch{frameOpacity.snapTo(0f)}
     launch{revealOpacity.animateTo(0f,androidx.compose.animation.core.tween(140,easing=androidx.compose.animation.core.LinearOutSlowInEasing))}
    }
    if(engine.rendered&&engine.tuneSerial==fadeSerial)retained.clear()
@@ -170,9 +232,25 @@ private fun aspectSummary(mode:Int)=aspectName(mode)
  // Single OK toggles pause immediately; a second OK inside the window reverses the
  // toggle and opens the channel list, so double-click leaves playback as it was.
  var okTapAt by remember{mutableLongStateOf(0L)}
+ /**
+  * Deferred single-press pause for replay.
+  *
+  * The old handler paused on the first OK and un-paused on the second, so a
+  * double-click "open the channel list" showed a pause/resume flicker first.
+  * Now the first press only arms this job for one double-tap window: a second
+  * press cancels it and opens the side panel with the picture never touched.
+  */
+ var pauseJob by remember{mutableStateOf<Job?>(null)}
  fun cancelPendingDigits(){digits="";digitGeneration++}
  fun showBars(focus:Boolean=false,deferActionFocus:Boolean=false){cancelPendingDigits();side=false;bars=true;actionsVisible=focus;if(focus){consumeOkUp=false;longOk=false;okTapAt=0L;if(deferActionFocus){actionFocusPending=true}else{actionFocusPending=false;requestActions++}}else actionFocusPending=false;deadline=System.currentTimeMillis()+if(focus)InteractionStyle.actionsMillis else InteractionStyle.infoMillis}
  fun hideBars(){bars=false;actionsVisible=false;actionFocused=false;actionFocusPending=false;runCatching{root.requestFocus()}}
+ /**
+  * 长按换台时把信息栏「续命」：每一次换台键都算一次交互，5 s 计时从最后一个键
+  * 重新开始。此前按键分支完全不碰 bars/deadline，长按超过 5 s 信息栏整块消失，
+  * 循环滚动的频道就只剩黑屏可看。这里只延长同一个信息栏的寿命（内容本来就是
+  * zapTarget），不新增第二块卡片，因此不会出现两块 UI 交替。
+  */
+ fun holdInformation(){if(actionsVisible)return;bars=true;deadline=System.currentTimeMillis()+InteractionStyle.infoMillis}
  fun openSide(){cancelPendingDigits();browserController.move=null;browserController.pending=0;bars=false;actionsVisible=false;actionFocused=false;actionFocusPending=false;group=engine.current.groupName;sideGeneration++;side=true}
  fun perform(action:String){cancelPendingDigits();when(action){
   "选台"->openSide()
@@ -185,11 +263,11 @@ private fun aspectSummary(mode:Int)=aspectName(mode)
   "音轨"->if(engine.audioChoices().isEmpty())notice="暂无可选音轨"else dialog="音轨选择"
   "画幅"->dialog="画幅"
   "主页"->(onHome?:onClose)(engine.current)
-  "播放暂停"->{notice=if(engine.player.togglePlaybackIntent())"继续播放"else"已暂停"}
+  "播放暂停"->{notice=if(engine.player.togglePlaybackIntent())"继续播放"else""}
   "收藏"->{notice=if(app.prefs.toggleFavorite(engine.current))"已添加收藏"else"已取消收藏"}
   "返回直播"->{engine.returnLive();hideBars()}
  };deadline=System.currentTimeMillis()+InteractionStyle.actionsMillis}
- fun dismissOverlays(){cancelPendingDigits();browserController.move=null;browserController.pending=0;dialog="";side=false;bars=false;actionsVisible=false;digits="";notice="";actionFocused=false;actionFocusPending=false;exitGate.reset();runCatching{root.requestFocus()}}
+ fun dismissOverlays(){cancelPendingDigits();pauseJob?.cancel();pauseJob=null;browserController.move=null;browserController.pending=0;dialog="";side=false;bars=false;actionsVisible=false;digits="";notice="";actionFocused=false;actionFocusPending=false;exitGate.reset();runCatching{root.requestFocus()}}
  fun back(){
   // BACK is routed from both the root preview and BackHandler. Do not debounce
   // it with a wall-clock "fast repeat" window: that dropped the second press
@@ -239,7 +317,7 @@ private fun aspectSummary(mode:Int)=aspectName(mode)
  // Channel +/- bypasses Compose focus so the very first press after entering
  // playback always switches, instead of only revealing the info layer.
  val latestPlayerZap by rememberUpdatedState<(Int)->Boolean> { delta ->
-  if(dialog.isBlank()&&!side&&!actionsVisible){engine.zap(delta);true}else false
+  if(dialog.isBlank()&&!side&&!actionsVisible){holdInformation();engine.zap(delta);true}else false
  }
  DisposableEffect(context){val activity=context as TvActivity;activity.playerBack={latestPlayerBack()};activity.playerZap={latestPlayerZap(it)};activity.playerInteraction={if(actionsVisible)deadline=System.currentTimeMillis()+InteractionStyle.actionsMillis;exitGate.reset();if(notice==EXIT_NOTICE)notice=""};onDispose{activity.playerBack=null;activity.playerZap=null;activity.playerInteraction=null}}
  KeepScreenOnWhilePlayback(engine.player,foregroundUi)
@@ -274,7 +352,10 @@ private fun aspectSummary(mode:Int)=aspectName(mode)
   // A focused quick action owns CONFIRM; otherwise the root's "OK opens channel list"
   // fallback would swallow every action press.
   if(actionsVisible&&key.action==InputAction.CONFIRM)return@onPreviewKeyEvent false
-  if(key.up&&consumeOkUp&&key.action==InputAction.CONFIRM){consumeOkUp=false;if(!longOk){if(engine.replay==null){openSide()}else{val now=android.os.SystemClock.uptimeMillis();if(now-okTapAt<=350L){okTapAt=0L;engine.player.togglePlaybackIntent();notice="";openSide()}else{okTapAt=now;notice=if(engine.player.togglePlaybackIntent())"继续播放"else"已暂停"}}};longOk=false;return@onPreviewKeyEvent true}
+  if(key.up&&consumeOkUp&&key.action==InputAction.CONFIRM){consumeOkUp=false;if(!longOk){if(engine.replay==null){openSide()}else{val now=android.os.SystemClock.uptimeMillis();if(now-okTapAt<=OK_DOUBLE_TAP_MILLIS){okTapAt=0L;pauseJob?.cancel();pauseJob=null;notice="";openSide()}else{okTapAt=now;pauseJob?.cancel();pauseJob=scope.launch{delay(OK_DOUBLE_TAP_MILLIS);if(!side&&dialog.isBlank()&&engine.replay!=null)notice=if(engine.player.togglePlaybackIntent())"继续播放"else"";pauseJob=null}}}};longOk=false;return@onPreviewKeyEvent true}
+  // 换台键抬起 = 这一串连按结束，立刻落台。长按期间的状态只由 DOWN 推进：
+  // 遥控器按住时会一直发 DOWN(repeatCount++)，UP 只有松手那一次。
+  if(!key.down&&(key.vertical||key.action==InputAction.NEXT_CHANNEL||key.action==InputAction.PREVIOUS_CHANNEL)){engine.zapKeyUp();return@onPreviewKeyEvent true}
   if(!key.down){if(key.action==InputAction.LEFT||key.action==InputAction.RIGHT||key.action==InputAction.SEEK_FORWARD||key.action==InputAction.SEEK_BACKWARD)replayHold[0]=0;return@onPreviewKeyEvent false}
   if(key.down&&key.action!=InputAction.CONFIRM)okTapAt=0L
   if(key.action==InputAction.BACK){back();return@onPreviewKeyEvent true}
@@ -288,19 +369,26 @@ private fun aspectSummary(mode:Int)=aspectName(mode)
   return@onPreviewKeyEvent resumed
  }
   if(actionFocused){deadline=System.currentTimeMillis()+InteractionStyle.actionsMillis;return@onPreviewKeyEvent false}
-  if(key.space&&engine.replay!=null){if(!key.repeated)notice=if(engine.player.togglePlaybackIntent())"继续播放"else"已暂停";return@onPreviewKeyEvent true}
+  if(key.space&&engine.replay!=null){if(!key.repeated)notice=if(engine.player.togglePlaybackIntent())"继续播放"else"";return@onPreviewKeyEvent true}
   if(key.digit==null)cancelPendingDigits()
   when(key.action){
-   InputAction.UP,InputAction.PREVIOUS_CHANNEL->{engine.zap(-1);true}
-   InputAction.DOWN,InputAction.NEXT_CHANNEL->{engine.zap(1);true}
+   InputAction.UP,InputAction.PREVIOUS_CHANNEL->{holdInformation();engine.zap(-1);true}
+   InputAction.DOWN,InputAction.NEXT_CHANNEL->{holdInformation();engine.zap(1);true}
    InputAction.LEFT,InputAction.RIGHT->{val direction=key.horizontal!!;if(engine.replay!=null){seekStep((if ((context as TvActivity).pointerNavigation) -direction else direction),key.repeated)}else if(engine.switchRoute(direction))notice=engine.routeLabel;true}
    InputAction.CONFIRM->{consumeOkUp=true;longOk=false;true}
-   InputAction.PLAY_PAUSE->{notice=if(engine.player.togglePlaybackIntent())"继续播放"else"已暂停";true}
+   InputAction.PLAY_PAUSE->{notice=if(engine.player.togglePlaybackIntent())"继续播放"else"";true}
    InputAction.SEEK_FORWARD->{if(engine.replay!=null)seekStep(1,key.repeated);true}
    InputAction.SEEK_BACKWARD->{if(engine.replay!=null)seekStep(-1,key.repeated);true}
    else->{val digit=key.digit;if(digit!=null){if(!key.repeated){digits=appendChannelDigit(digits,digit,digitCapacity);digitGeneration++};true}else false}
   }
  }.focusable()){
+  // HDR 换出：旧 4K 帧只存在于可见 surface 的最后一帧缓冲里，新 player 一 attach 就清层。
+  // 这一段把 attach 推迟到新台首帧就绪，期间可见层完全不动，旧画面留在屏上。
+  // 离屏预解码（defer）在 MT5879 上不可用：解码器拒绝非上屏 surface（-22），
+  // 强行切回可见层时新 player 又拿不到画面，结果「卡在上一台保留画面」。
+  // 保留代码但默认关闭，换台可靠性优先。
+  val deferHdrHandoff=false
+  androidx.compose.runtime.SideEffect{android.util.Log.w("NextTVSwitch","card-state keep=$keepFrame emu=$emulator def=$deferHdrHandoff prevHdr=${engine.previousHdrTransfer} rendered=${engine.rendered} cancel=${engine.deferCancelled} bmp=${retained.bitmap!=null} prevSurf=$previousSurface prior=$priorPictureAtTune surfFrame=${engine.surfaceHasFrame}")}
   PlaybackVideoFrame(engine.aspect,engine.videoAspect){
    // True hardware UHD only: never pin Surface on emulator or when software is
    // chosen/active. Emulator uses TextureView so frames actually composite.
@@ -311,13 +399,28 @@ private fun aspectSummary(mode:Int)=aspectName(mode)
     videoWidth=engine.videoWidth,videoHeight=engine.videoHeight,
     forceSurface=engine.uhd&&!emulator&&!wantSoftware,
     preferTexture=emulator,
+    deferAttach=deferHdrHandoff,
     onPreviousFrame={previousSurface=it},
    )
    retained.bitmap?.takeIf{keepFrame}?.let{frame->androidx.compose.foundation.Image(frame.asImageBitmap(),null,Modifier.fillMaxSize().graphicsLayer{alpha=frameOpacity.value}.background(Color.Black),contentScale=playbackContentScale(engine.aspect))}
   }
-  if(videoTransitionNeedsCover(keepFrame,retained.bitmap!=null||previousSurface||hadFrame,engine.surfaceHasFrame,engine.rendered))Box(Modifier.fillMaxSize().graphicsLayer{alpha=revealOpacity.value}.background(Color.Black))
+  // 4K 切出：旧层是硬件视频层，交出去就是黑的，位图也拷不出来（PixelCopy 返回纯黑）。
+  // 1080/720 偶现闪黑是另一条：保留帧抓拍超时被信掉后，兜底画的是纯黑 Box。
+  //
+  // 卡只在「真的一张画面都没有」时出现。早期这里带了一个 `engine.previousUhd`
+  // 的无条件触发，结果是：双层交接已经把 4K 旧画面留在屏上、位图也抓到了可用帧
+  // （实测 previousSurface=true、captureResult=success、variation=184），深色卡
+  // 却照样盖上去 0.45–0.9 s —— 用户看到的「4K 切出必现闪黑」就是这张卡。
+  // 所以判据只看这一刻有没有可显示的画面：位图、或者「换台那一刻旧层确实有帧」
+  // 且在屏的保留层。previousUhd 只影响切台时走哪条保留路径，不再决定是否盖卡。
+  val hasRetainedPicture=retained.bitmap!=null||(previousSurface&&priorPictureAtTune)||deferHdrHandoff
+  val coverNeedsCard=videoTransitionNeedsCard(keepFrame,hasRetainedPicture,engine.surfaceHasFrame)
+  if(coverNeedsCard){
+   val cardAlpha=if(app.prefs.reduceMotion)(if(engine.rendered)0f else 1f) else revealOpacity.value
+   if(cardAlpha>0.01f)UhdTuneCard(engine.current,cardAlpha,subtitle=engine.failoverHint.ifBlank{"正在切换"})
+  }
   Box(Modifier.fillMaxSize().pointerInput(Unit){awaitPointerEventScope{var secondaryHeld=false;while(true){val event=awaitPointerEvent(PointerEventPass.Initial);if(event.type==PointerEventType.Press&&event.buttons.isSecondaryPressed){secondaryHeld=true;showBars(true)};if(secondaryHeld){event.changes.forEach{it.consume()};if(event.type==PointerEventType.Release)secondaryHeld=false};if(actionsVisible&&(event.type==PointerEventType.Press||event.type==PointerEventType.Scroll))deadline=System.currentTimeMillis()+InteractionStyle.actionsMillis}}}.pointerInput(side,bars){detectTapGestures(onLongPress={showBars(true)},onTap={if(side||actionsVisible)dismissOverlays()else openSide()})})
-  if(engine.loading&&!engine.waitingForNetwork&&!(engine.quietRecovery&&(engine.surfaceHasFrame||retained.bitmap!=null||previousSurface))&&engine.error.isBlank())Column(Modifier.align(Alignment.Center).padding(horizontal=36.dp,vertical=24.dp),horizontalAlignment=Alignment.CenterHorizontally){if(app.prefs.reduceMotion)AppText("◌",fontSize=InteractionStyle.title,color=androidx.compose.ui.graphics.Color.White)else TvLoadingRing(Modifier.size(42.dp));AppText("正在连接…",shadow=androidx.compose.ui.graphics.Shadow(Color.Black,androidx.compose.ui.geometry.Offset(0f,1f),4f),fontSize=InteractionStyle.body,color=androidx.compose.ui.graphics.Color.White,modifier=Modifier.padding(top=12.dp))}
+  if(engine.loading&&!engine.waitingForNetwork&&!deferHdrHandoff&&!(engine.quietRecovery&&(engine.surfaceHasFrame||retained.bitmap!=null||previousSurface))&&engine.error.isBlank())Column(Modifier.align(Alignment.Center).padding(horizontal=36.dp,vertical=24.dp),horizontalAlignment=Alignment.CenterHorizontally){if(app.prefs.reduceMotion)AppText("◌",fontSize=InteractionStyle.title,color=androidx.compose.ui.graphics.Color.White)else TvLoadingRing(Modifier.size(42.dp));AppText("正在连接…",shadow=androidx.compose.ui.graphics.Shadow(Color.Black,androidx.compose.ui.geometry.Offset(0f,1f),4f),fontSize=InteractionStyle.body,color=androidx.compose.ui.graphics.Color.White,modifier=Modifier.padding(top=12.dp))}
   // Never leave a bare black screen: a network outage or a placeholder error
   // must always explain itself and say what happens next.
   val panelText=engine.error.ifBlank{ if(engine.waitingForNetwork)"网络已断开，正在等待网络恢复…" else "" }
@@ -344,6 +447,14 @@ private fun aspectSummary(mode:Int)=aspectName(mode)
   if(digits.isNotBlank())AppText(
    digits,modifier=Modifier.align(Alignment.Center),color=Color.White,fontSize=InteractionStyle.displayLarge,
    fontWeight=FontWeight.Bold,shadow=androidx.compose.ui.graphics.Shadow(Color.Black,androidx.compose.ui.geometry.Offset(0f,1f),4f))
+  // 暂停必须常显，且必须与「继续播放」是同一块胶囊：
+  //   原来暂停只发一条 1.8 s 的 notice（"已暂停"），通知一过屏幕就只剩一张静止画面、
+  //   没有任何提示，回放里这与「卡住了」无法区分（实测连拍三张 md5 一致）。
+  //   现在不再另造小胶囊，直接把这块 notice 胶囊常驻化——渲染参数与下面 notice 分支
+  //   逐项相同（body 字阶 / 18·12 内边距 / 12% 底部偏移），高度与「继续播放」一致。
+  if(engine.paused&&engine.rendered&&engine.error.isBlank()&&!bars&&!side&&dialog.isBlank()&&notice.isBlank()&&digits.isBlank()){
+   AppText(PAUSE_PILL_TEXT,textAlign=androidx.compose.ui.text.style.TextAlign.Center,color=NextTvStyle.Text,fontSize=InteractionStyle.body,modifier=Modifier.align(Alignment.BottomCenter).padding(bottom=LocalConfiguration.current.screenHeightDp.dp*.12f).readingSurface(RoundedCornerShape(InteractionStyle.radius)).padding(horizontal=18.dp,vertical=12.dp))
+  }
   if(notice==EXIT_NOTICE)ExitNotice(notice)
   else if(notice.isNotBlank())AppText(notice,textAlign=androidx.compose.ui.text.style.TextAlign.Center,color=NextTvStyle.Text,fontSize=InteractionStyle.body,modifier=Modifier.align(Alignment.BottomCenter).padding(bottom=if(bars)with(LocalDensity.current){bottomPanelHeight.toDp()}+12.dp else LocalConfiguration.current.screenHeightDp.dp*.12f).readingSurface(RoundedCornerShape(InteractionStyle.radius)).padding(horizontal=18.dp,vertical=12.dp))
  }
