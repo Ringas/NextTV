@@ -32,11 +32,11 @@ class ChannelPresentationPolicyTest {
         )
     }
 
-    @Test fun hiddenChannelsLeaveGapsInsteadOfRenumberingTheirNeighbours() {
-        val a = channel("a", 10, 2)
-        val b = channel("b", 37, 2)
-        val deadMulti = channel("deadMulti", 60, 2)
-        val deadSingle = channel("deadSingle", 90, 1)
+    @Test fun hiddenChannelsAreRenumberedWithoutGaps() {
+        val a = channel("a", 1, 2)
+        val b = channel("b", 3, 2)
+        val deadMulti = channel("deadMulti", 4, 2)
+        val deadSingle = channel("deadSingle", 5, 1)
         val result = ChannelPresentationPolicy.build(
             channels = listOf(a, b, deadMulti, deadSingle),
             hideUnavailable = true,
@@ -44,9 +44,8 @@ class ChannelPresentationPolicyTest {
         )
 
         assertEquals(listOf("a", "b"), result.normal.map { it.id })
-        // The whole point of the stable numbering: 10 and 37 survive a health
-        // probe that hides 60 and 90, instead of becoming 1 and 2.
-        assertEquals(listOf(10, 37), result.normal.map { it.number })
+        // 编号跟着「看得见的列表」走：隐藏 4、5 之后不会在 001 / 003 之间留空洞。
+        assertEquals(listOf(1, 2), result.normal.map { it.number })
         assertEquals(listOf("deadMulti", "deadSingle"), result.hidden.map { it.id })
         assertTrue(result.hidden.all { it.group == ChannelRepository.GROUP_HIDDEN })
         assertTrue(result.hidden.all { it.number == 0 })
@@ -55,7 +54,7 @@ class ChannelPresentationPolicyTest {
     @Test fun channelWithOneDeadRouteButAnotherUsableStaysNormal() {
         // Channel-level availability is "any route usable"; one dead route alone
         // must not move the whole channel into the hidden group.
-        val partial = channel("partial", 7, 3)
+        val partial = channel("partial", 1, 3)
         val result = ChannelPresentationPolicy.build(
             channels = listOf(partial),
             hideUnavailable = true,
@@ -63,18 +62,18 @@ class ChannelPresentationPolicyTest {
         )
 
         assertEquals(listOf("partial"), result.normal.map { it.id })
-        assertEquals(listOf(7), result.normal.map { it.number })
+        assertEquals(listOf(1), result.normal.map { it.number })
         assertTrue(result.hidden.isEmpty())
     }
 
-    @Test fun nothingHiddenKeepsSourceNumbers() {
+    @Test fun nothingHiddenStaysNumberedFromOne() {
         val result = ChannelPresentationPolicy.build(
-            channels = listOf(channel("a", 3, 2), channel("b", 11, 2)),
+            channels = listOf(channel("a", 1, 2), channel("b", 2, 2)),
             hideUnavailable = true,
             isAvailable = { true },
         )
 
-        assertEquals(listOf(3, 11), result.normal.map { it.number })
+        assertEquals(listOf(1, 2), result.normal.map { it.number })
         assertTrue(result.hidden.isEmpty())
     }
 
