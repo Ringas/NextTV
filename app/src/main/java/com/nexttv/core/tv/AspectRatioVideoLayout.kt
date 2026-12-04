@@ -205,6 +205,16 @@ internal class AspectRatioVideoLayout(context: Context) : FrameLayout(context) {
         applyHostVisibility()
     }
 
+    /**
+     * SurfaceView Z-order relative to the window. Used by dual-slot HDR handoff:
+     * the incoming layer is raised with [mediaOverlay]=true only at reveal time,
+     * so View.bringToFront alone is not the sole control (unreliable on TCL HWC).
+     */
+    fun setMediaOverlay(enabled: Boolean) {
+        runCatching { surface.setZOrderMediaOverlay(enabled) }
+        if (!enabled) runCatching { surface.setZOrderOnTop(false) }
+    }
+
     /** Show the layer only after its new player has produced a frame. */
     fun revealLayer() {
         val container = parent as? android.view.ViewGroup
@@ -215,14 +225,15 @@ internal class AspectRatioVideoLayout(context: Context) : FrameLayout(context) {
         surface.alpha = 1f
         texture.alpha = 1f
         applyHostVisibility()
-        // Re-ordering a 4K SurfaceView on every recomposition made the composer
-        // rebuild the layer stack; only raise the layer when it is not on top yet.
+        // Dual-slot path also uses setMediaOverlay; bringToFront remains a fallback
+        // for single-layer SDR keeps. Avoid re-ordering every recomposition.
         if (!alreadyOnTop) bringToFront()
     }
 
     /**
      * Keep a previous frame on screen while the next player warms up.
      * Visibility (not alpha) is the only reliable control on TV HWCs.
+     * Does not attach/detach players — the retained slot must keep its binding.
      */
     fun showRetained() {
         revealed = true
@@ -230,6 +241,7 @@ internal class AspectRatioVideoLayout(context: Context) : FrameLayout(context) {
         surface.alpha = 1f
         texture.alpha = 1f
         applyHostVisibility()
+        setMediaOverlay(false)
     }
 
     /**
@@ -242,6 +254,7 @@ internal class AspectRatioVideoLayout(context: Context) : FrameLayout(context) {
         Log.i(dbg, "$label releaseLayer attached=${attachedPlayer?.let { System.identityHashCode(it) }} vis=$visibility")
         dropPlayer()
         revealed = false
+        setMediaOverlay(false)
         visibility = View.GONE
         surface.alpha = 1f
         texture.alpha = 1f

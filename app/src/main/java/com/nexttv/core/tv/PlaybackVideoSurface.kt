@@ -28,9 +28,7 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.media3.common.Player
-import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.delay
-import kotlinx.coroutines.withTimeoutOrNull
 import android.graphics.Color
 import android.view.View
 import android.widget.FrameLayout
@@ -119,17 +117,20 @@ internal fun playbackContentScale(aspect: Int): ContentScale = when (aspect.coer
  }
 }
 
+/** Dual-slot handoff: wait this long for a first frame before falling back. */
+private const val DUAL_HANDOFF_WATCHDOG_MS = 1_600L
+
 /**
- * Two alternating SurfaceViews keep the previous channel's last decoded frame
- * on screen while the next player starts.
+ * Video surface host.
  *
- * PixelCopy cannot read TCL's 4K HLG layer (it returns pure black), so the old
- * *surface* itself is the retained frame. The new player is attached to the
- * other layer; the old layer stays composed above it until the new layer has
- * rendered its first frame.
+ * Default path: one [AspectRatioVideoLayout]. Last buffer stays until the next
+ * player attaches (SDR / non-HDR keep-frame).
  *
- * When 换台保留画面 is off the active layer is reused and the player detaches
- * from it, so a switch goes through black immediately as requested.
+ * Dual path ([dualHandoff]=true, 4K HLG leave): two alternating slots. The
+ * outgoing slot is never re-bound until after the incoming slot has painted;
+ * the new player is attached only to the incoming slot. Reveal uses
+ * [AspectRatioVideoLayout.setMediaOverlay] so View.bringToFront is not the sole
+ * Z-order control (that path previously froze every other zap on TCL).
  */
 @Composable internal fun PlaybackVideoSurface(
  player: Player,
@@ -143,91 +144,151 @@ internal fun playbackContentScale(aspect: Int): ContentScale = when (aspect.coer
  videoHeight: Int = 0,
  forceSurface: Boolean = false,
  preferTexture: Boolean = false,
- deferAttach: Boolean = false,
+ dualHandoff: Boolean = false,
  onPreviousFrame: (Boolean) -> Unit = {},
 ) {
  val context = LocalContext.current
  val root = LocalView.current
- // 真实 SurfaceView 窗口做离屏解码目标：MT5879 的 OMX 解码器只认
- // SurfaceControl 支撑的 BufferQueue，SurfaceTexture / ImageReader 都会在
- // nativeWindowConnect 阶段被拒（-22 / DECODER_INIT_FAILED）。它只有 16x16 且
- // 加在大画面层下面，被大画面自身缓存的上一帧完全遮住，用户看不见。
- val offsetView = remember(context) {
-  android.view.SurfaceView(context).apply {
-   setZOrderMediaOverlay(false)
-   holder.setFixedSize(640, 360)
-  }
+ val layers = remember(context) {
+  arrayOf(
+   AspectRatioVideoLayout(context).apply { label = "L0" },
+   AspectRatioVideoLayout(context).apply { label = "L1" },
+  )
  }
- val layer = remember(context) { AspectRatioVideoLayout(context).apply { label = "L0" } }
- // 同一个 gen 只绑一次离屏面：重复 setVideoSurface 会让 ExoPlayer 拆掉刚连上的
- // 解码器再重连，第二次 nativeWindowConnect 直接报 already connected -22。
- var deferGen by remember { mutableIntStateOf(-1) }
  val layerHost = remember(context) {
   FrameLayout(context).apply {
    setBackgroundColor(Color.BLACK)
    clipChildren = true
-   addView(offsetView, FrameLayout.LayoutParams(16, 16, android.view.Gravity.TOP or android.view.Gravity.START))
-   addView(layer, FrameLayout.LayoutParams(FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT))
+   addView(layers[0], FrameLayout.LayoutParams(FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT))
+   addView(layers[1], FrameLayout.LayoutParams(FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT))
+   layers[1].visibility = View.GONE
   }
  }
+ var activeSlot by remember { mutableIntStateOf(0) }
+ var lastGeneration by remember { mutableIntStateOf(-1) }
+ var retaining by remember { mutableStateOf(false) }
+ var handedOffGen by remember { mutableIntStateOf(-1) }
+ var watchdogFiredGen by remember { mutableIntStateOf(-1) }
 
- // One surface for every tune. Hiding it (GONE) and showing it again makes the
- // platform destroy and re-create the Surface, and on x86/TCL stacks the new
- // player then never paints while the peer keeps the previous buffer composed
- // on top - the "every other zap stays on the old channel" regression. A single
- // surface that is never detached also keeps its last buffer, which is exactly
- // the keep-previous-picture behaviour we want, for every resolution (4K
- // included: PixelCopy reads black there, the surface does not).
- DisposableEffect(root, retained) {
-  retained.surfaceRoot = layer
-  onDispose { if (retained.surfaceRoot === layer) retained.surfaceRoot = null }
+ // PixelCopy root: prefer the slot that still holds the previous picture.
+ DisposableEffect(root, retained, activeSlot, retaining) {
+  val prefer = if (retaining) layers[1 - activeSlot] else layers[activeSlot]
+  retained.surfaceRoot = prefer
+  onDispose { if (retained.surfaceRoot === prefer) retained.surfaceRoot = null }
  }
 
- // HDR 换出（HLG → SDR）时旧画面只剩这一块可见 surface 上的最后一帧缓冲。
- // 新 player 一旦 attach 上来，缓冲队列重连 + dataspace 变更会把它清掉，旧画面就没了。
- // 所以这段先让新 player 在离屏 surface 上解出首帧，期间可见层一次都不碰；
- // 拿到首帧后再接管（此时只丢一帧交接空窗，而不是 1 秒空白）。
- LaunchedEffect(generation, player, forceSurface, preferTexture, aspect, sourceAspect, deferAttach, rendered) {
-  if (deferAttach && player != null && !rendered) {
-   if (deferGen == generation) return@LaunchedEffect
-   val surface = withTimeoutOrNull(700) {
-    while (!offsetView.holder.surface.isValid) delay(20)
-    offsetView.holder.surface
-   }
-   if (surface == null) {
-    android.util.Log.w("NextTVSwitch", "defer skip gen=$generation no-offscreen-surface")
-   } else {
-    val ok = runCatching { player.setVideoSurface(surface) }.isSuccess
-    deferGen = generation
-    android.util.Log.w("NextTVSwitch", "defer attach gen=$generation ok=$ok size=surfaceview keepOld=true")
-    SurfaceTrace.set("defer a0 p1 gen=$generation")
-    return@LaunchedEffect
-   }
+ val resize = playerResizeMode(aspect, forceSurface)
+
+ // Bind / dual handoff when the tune generation or player changes.
+ LaunchedEffect(generation, player, dualHandoff, keepFrame, forceSurface, preferTexture, aspect, sourceAspect) {
+  if (generation == lastGeneration) {
+   // Same tune: keep the active slot bound if the player instance changed mid-tune.
+   val active = layers[activeSlot]
+   active.configure(forceSurface, preferTexture, resize, sourceAspect)
+   active.attachPlayer(player)
+   return@LaunchedEffect
   }
-  if (deferAttach) {
-   runCatching { player?.setVideoSurface(null) }
-   android.util.Log.w("NextTVSwitch", "defer handoff gen=$generation -> visible")
+  val prevSlot = activeSlot
+  val useDual = dualHandoff && keepFrame && !preferTexture
+  if (useDual) {
+   val nextSlot = 1 - prevSlot
+   activeSlot = nextSlot
+   retaining = true
+   val outgoing = layers[prevSlot]
+   val incoming = layers[nextSlot]
+   // Outgoing: do not attach/detach — only ensure it stays composed.
+   outgoing.showRetained()
+   outgoing.setMediaOverlay(false)
+   // Incoming: new player binds here only; stay invisible until first frame.
+   incoming.setMediaOverlay(false)
+   incoming.prepareLayer(hideUntilFrame = true)
+   incoming.configure(forceSurface, preferTexture, resize, sourceAspect)
+   incoming.attachPlayer(player)
+   onPreviousFrame(true)
+   android.util.Log.w(
+    "NextTVSwitch",
+    "dual bind gen=$generation out=L$prevSlot in=L$nextSlot player=${System.identityHashCode(player)}",
+   )
+   SurfaceTrace.set("dual out=$prevSlot in=$nextSlot gen=$generation")
+  } else {
+   retaining = false
+   onPreviousFrame(false)
+   val idle = layers[1 - prevSlot]
+   if (idle.visibility != View.GONE) idle.releaseLayer()
+   val active = layers[prevSlot]
+   active.setMediaOverlay(false)
+   active.prepareLayer(hideUntilFrame = false)
+   active.configure(forceSurface, preferTexture, resize, sourceAspect)
+   active.attachPlayer(player)
+   android.util.Log.w(
+    "NextTVSwitch",
+    "single bind gen=$generation slot=$prevSlot dual=$dualHandoff keep=$keepFrame player=${System.identityHashCode(player)}",
+   )
+   SurfaceTrace.set("single a$prevSlot gen=$generation")
   }
-  SurfaceTrace.set("single a0 p-1 gen=$generation reatt=${player !== null}")
-  android.util.Log.w("NextTVSwitch", "attach visible gen=$generation defer=$deferAttach rendered=$rendered player=${player!=null}")
-  layer.prepareLayer(hideUntilFrame = false)
-  layer.configure(forceSurface, preferTexture, playerResizeMode(aspect, forceSurface), sourceAspect)
-  layer.attachPlayer(player)
+  lastGeneration = generation
+  handedOffGen = -1
+  watchdogFiredGen = -1
  }
 
- // Keep the retained overlay honest: there is no second layer any more, so the
- // player page must never treat "previous surface" as a source of pixels.
- SideEffect { onPreviousFrame(false) }
+ // Reveal incoming and drop outgoing after the first painted frame.
+ LaunchedEffect(generation, rendered, retaining, activeSlot) {
+  if (!rendered || generation != lastGeneration) return@LaunchedEffect
+  if (handedOffGen == generation) return@LaunchedEffect
+  val incoming = layers[activeSlot]
+  if (retaining) {
+   incoming.setMediaOverlay(true)
+   incoming.revealLayer()
+   // A couple of vsyncs so HWC promotes the overlay before we drop the peer.
+   repeat(3) { withFrameNanos { } }
+   val outgoing = layers[1 - activeSlot]
+   outgoing.releaseLayer()
+   incoming.setMediaOverlay(false)
+   retaining = false
+   onPreviousFrame(false)
+   android.util.Log.w("NextTVSwitch", "dual reveal gen=$generation slot=$activeSlot")
+  } else {
+   incoming.revealLayer()
+  }
+  if (videoWidth > 0 && videoHeight > 0) incoming.setVideoSize(videoWidth, videoHeight)
+  handedOffGen = generation
+ }
+
+ // Watchdog: if dual handoff never paints, force the incoming layer visible so
+ // we do not stay stuck on the previous channel (direction-key reuse regression).
+ LaunchedEffect(generation, dualHandoff, rendered, retaining) {
+  if (!dualHandoff || !retaining || rendered) return@LaunchedEffect
+  delay(DUAL_HANDOFF_WATCHDOG_MS)
+  if (rendered || generation != lastGeneration || watchdogFiredGen == generation) return@LaunchedEffect
+  watchdogFiredGen = generation
+  val incoming = layers[activeSlot]
+  incoming.prepareLayer(hideUntilFrame = false)
+  incoming.configure(forceSurface, preferTexture, resize, sourceAspect)
+  incoming.attachPlayer(player)
+  incoming.setMediaOverlay(true)
+  incoming.revealLayer()
+  android.util.Log.w("NextTVSwitch", "dual watchdog gen=$generation slot=$activeSlot -> force visible")
+ }
+
+ SideEffect {
+  // While retaining, the previous slot is a real pixel source.
+  if (retaining) onPreviousFrame(true)
+ }
 
  Box(Modifier.fillMaxSize().clipToBounds(), contentAlignment = Alignment.Center) {
   AndroidView(
    factory = { layerHost },
    modifier = Modifier.fillMaxSize().clipToBounds(),
    update = {
-    if (deferAttach && !rendered) return@AndroidView
-    layer.configure(forceSurface, preferTexture, playerResizeMode(aspect, forceSurface), sourceAspect)
-    layer.attachPlayer(player)
-    if (rendered) layer.setVideoSize(videoWidth, videoHeight)
+    val active = layers[activeSlot]
+    active.configure(forceSurface, preferTexture, resize, sourceAspect)
+    // Never re-bind the outgoing retained slot from update().
+    if (!retaining || rendered) {
+     active.attachPlayer(player)
+    }
+    if (rendered && videoWidth > 0 && videoHeight > 0) {
+     active.setVideoSize(videoWidth, videoHeight)
+    }
    },
   )
  }
