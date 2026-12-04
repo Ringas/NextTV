@@ -48,4 +48,28 @@ class OpenGopGuardTest {
         assertTrue(isRandomAccessPoint("video/avc", null, true))
         assertFalse(isRandomAccessPoint("video/avc", null, false))
     }
+
+    /**
+     * open-GOP 的 CGTN 类流（实测 4.7 s 分片里 232 个切片全是 NAL type 1、type 5 一个
+     * 都没有）只靠 SEI recovery_point 声明可起解点。旧实现不认它，于是每次换台都要
+     * 空等到 5 s 上限，然后强行喂 mid-GOP 样本 —— 用户看到的就是「卡住几秒 + 花屏」。
+     */
+    @Test fun avcSeiRecoveryPointIsAccepted() {
+        // NAL type 6 (SEI), payload type 6 (recovery_point), size 1, payload 0x00.
+        assertTrue(isRandomAccessPoint("video/avc", sample(0, 0, 0, 1, 0x06, 0x06, 0x01, 0x00), false))
+    }
+
+    @Test fun avcSeiWithoutRecoveryPointIsRejected() {
+        // payload type 5 (user_data_unregistered), size 2.
+        assertFalse(isRandomAccessPoint("video/avc", sample(0, 0, 0, 1, 0x06, 0x05, 0x02, 0xaa, 0xbb), false))
+    }
+
+    @Test fun hevcPrefixSeiRecoveryPointIsAccepted() {
+        // HEVC NAL type 39 (PREFIX_SEI): header 0x4e.
+        assertTrue(isRandomAccessPoint("video/hevc", sample(0, 0, 0, 1, 0x4e, 0x06, 0x01, 0x00), false))
+    }
+
+    @Test fun truncatedSeiDoesNotCrash() {
+        assertFalse(isRandomAccessPoint("video/avc", sample(0, 0, 0, 1, 0x06, 0xff), false))
+    }
 }
