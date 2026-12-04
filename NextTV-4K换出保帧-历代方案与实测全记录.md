@@ -1,10 +1,11 @@
 # NextTV 4K HLG 换出保帧 — 历代方案与实测全记录
 
-- 记录范围：r11 → r19g（2026-11-28 ~ 2026-12-05）
+- 记录范围：r11.1 → r19g（2026-12-03 ~ 2026-12-05）
+- 本文已并入 8 份分轮报告（r11.1 / r11.3 / r12 / r13 / r14 / r16 / r18 / 起播花屏）中**与「换台保留上一画面」直接相关**的部分；来源对照见第 8 节。
 - 目标：4K HLG（CCTV4K / CCTV8K，BT.2020 + HLG + 10bit）**换出**到 SDR 台时，屏幕保留上一台真实画面，
   直到新台首帧顶上，中间不出现石墨色过渡卡、不出现黑场。
 - 目标未达成。当前版本 **1.4.25** 已回退到「可靠换台优先」：4K 换出仍走石墨过渡卡，但不再卡死。
-- 本文只写实际实现过并上机测过的方案，以及每条方案被否的**直接证据**。未做过的方案单列在末尾。
+- 本文只写实际实现过并上机测过的方案，以及每条方案被否的**直接证据**。未做过的方案单列在第 6 节末尾。
 
 ---
 
@@ -12,7 +13,9 @@
 
 | # | 方案 | 版本 | 结果 |
 |---|------|------|------|
-| 1 | HDR 抓帧做遮罩（方案 A） | r16 / 1.4.16 | ❌ HLG 层像素读不回来，遮罩恒黑 |
+| 0 | 冻结用 `pause()` 而不是 `stop()` | r11.1 / 1.4.14 | ✅ 成立，**后续所有保帧方案的地基**；但只在「Surface 里留得住帧」的路径上有效 |
+| 0b | 保留位图：180 ms 淡出 → 硬切 + 48 ms 盖脏帧 + `resetVideoSize()` | r15 / 1.4.16 | ✅ 成立；修掉「双影发花」「4K→720p 头 1~3 帧几何错乱」两类被误叫成花屏的形态 |
+| 1 | HDR 抓帧做遮罩（方案 A） | r16 / 1.4.16 | ❌ 电视上 HLG 层像素读不回来，遮罩恒黑（手机可读出，是误判源） |
 | 2 | 双可见 surface + bringToFront | 12-02 六个 commit（3d2ac44 等） | ❌ 旧层压住新层，新 player 不画 →「每隔一台卡在旧画面」 |
 | 3 | 首帧前把窗口切到 HDR 显示模式 | r18 / 1.4.18 | ⚠️ 8bit 全达标，10bit 仍闪一帧黑 |
 | 4 | 离屏预解码 · ImageReader | r19 / 1.4.19 | ❌ 解码器拒绝该输出面（DECODER_INIT_FAILED） |
@@ -21,11 +24,15 @@
 | 7 | 离屏预解码 · 16×16 真实 SurfaceView | r19e / 1.4.24 | ⚠️ 单次数字换台可成功；**方向键连按必现卡在旧画面** |
 | 8 | 关闭离屏预解码（当前） | r19g / 1.4.25 | ✅ 换台恢复可靠；❌ 4K 换出仍丢帧→石墨卡 |
 
+一句话读法：**冻结留帧（方案 0）能解决「换台变黑」，解决不了「HDR 直通下 buffer 被丢」**；
+后面 1~7 条全是在试图绕开「buffer 被丢」，全部在这台电视上失败。
+
 ---
 
 ## 1. 设备、源与验证手段
 
 - 电视：TCL `192.168.9.110:5555`，`tcl_mt5879_cn`，Android 11，MT5879（4×A55），armeabi-v7a。
+- 手机（历代分轮验证机）：OnePlus 3T `29d395e2`，Android 9，arm64-v8a，1920×1080@60Hz，ExoPlayer 1.9.4，渲染 SurfaceView。
 - 订阅源：`http://192.168.9.115:8787/live.m3u`；网关 `192.168.9.115:1905`（9 s 窗口、5 个不同频道额度）。
 - 4K 源：`/relay/ysp-cctv4k.m3u8`（`BANDWIDTH=40000000`，主清单无 CODECS/VIDEO-RANGE）。
 - 关键频道编号（C 方案，只给可见台编号）：
@@ -33,26 +40,40 @@
 
 ### 1.1 截图这条路在 4K 上是废的（后面所有误判都源于此）
 
-| 手段 | 4K HLG 在播时结果 |
-|------|------------------|
-| `adb exec-out screencap -p` | 视频区**恒黑**，HUD 正常（文件 52 KB，`w1_4k.png`） |
-| `screenrecord` | 同上，视频区黑 |
-| `PixelCopy`（应用内抓 SurfaceView） | `W/NextTVFrame: copy hdr=true transfer=7 ... result=black` |
+| 手段 | 4K HLG 在播时（电视 MT5879） | 手机上 |
+|------|--------------------------|--------|
+| `adb exec-out screencap -p` | 视频区**恒黑**，HUD 正常（文件 52 KB，`w1_4k.png`） | 正常可读 |
+| `screenrecord` | 同上，视频区黑 | 正常可读（本报告多数逐帧结论来自手机录屏） |
+| `PixelCopy`（应用内抓 SurfaceView） | `W/NextTVFrame: copy hdr=true transfer=7 ... result=black` | `result=success`，27~82 ms |
 
-因此：**「截图是黑」≠「屏幕是黑」**。判断 4K 保帧是否成立，只能靠用户肉眼 + 结构日志，
+因此：**「截图是黑」≠「屏幕是黑」**。判断 4K 保帧是否成立，电视侧只能靠用户肉眼 + 结构日志，
 不能拿截图当证据。这一条必须写死在验收流程里。
 
-### 1.2 可用的客观证据（结构日志）
+### 1.2 证据分级（哪类结论在哪台机器上可证）
+
+| 结论类型 | 手机 OnePlus 3T | 电视 TCL MT5879 |
+|---|---|---|
+| 保帧是否成立（SDR / 8bit / 1080p / 720p） | ✅ 截图 + 帧差可证 | ✅ 截图可证 |
+| 4K HLG 换出保帧是否成立 | ⚠️ 只能证「遮罩链路」，不能证面板那一下 | ❌ 截图恒黑，只能人眼 + 日志 |
+| 面板 BT.709 ↔ BT.2020/HLG 切换是否整屏熄灭 | ❌ 手机无 HDR 面板（`hasHDRDisplay=0`） | 只有人眼能判 |
+| 双影 / 几何错乱 / 块状马赛克 | ✅ 逐帧可读 | ⚠️ 4K 段不可读 |
+
+这条分级是 r16 那次误判的直接教训：手机 5 次 HLG 抓帧全 `success`、无黑帧，据此报告「已通过」，
+到电视上 `result=black` —— **手机能出图，证明不了电视能出图**。
+
+### 1.3 可用的客观证据（结构日志）
 
 ```bash
 adb -s 192.168.9.110:5555 logcat -d -v time | grep -E "NextTVSwitch|NextTVFrame"
 # 关键行：defer attach / defer cancelled / tracks video / tune-phase / card-state / attach visible
 adb -s 192.168.9.110:5555 shell dumpsys activity com.nexttv | grep -o "coverCard[^}]*"
+adb -s 192.168.9.110:5555 shell dumpsys activity com.nexttv | grep -o "playback=.*"   # 含 ct=hlg bit=10
 ```
 
 > 注意：`proguard-rules.pro` 会剥掉 `Log.v/d/i`，诊断日志必须写 `Log.w`，否则 release 包里看不到。
+> 这一条踩过两次（r18 第一版 `window colorMode=` 一行在电视上根本不存在，不是没生效，是看不见）。
 
-### 1.3 换台按键的正确姿势（本轮踩过坑）
+### 1.4 换台按键的正确姿势（本轮踩过坑）
 
 - 数字键 = `7 + 数字`（0→7，1→8，9→16）。
 - **多位数必须一次连发**：`adb shell input keyevent 8 16`（=「19」）。
@@ -62,18 +83,112 @@ adb -s 192.168.9.110:5555 shell dumpsys activity com.nexttv | grep -o "coverCard
 
 ## 2. 方案逐条记录
 
-### 方案 1 · r16「HDR 抓帧遮罩」（已否）
+### 方案 0 · r11.1「冻结用 pause() 不用 stop()」（成立，保帧的地基）
+
+**背景**：原始实现对换台冻结调 `player.stop()`。`stop()` 释放 MediaCodec，**Surface 立刻被擦成黑**。
+于是 4K 换台时：屏幕先变纯黑 → `beforeRetune` 抓到的「上一帧」也是一张全黑位图 →
+`videoTransitionNeedsCard()` 判定「没有任何画面」→ 再盖上「正在切换」过渡卡。三层叠加。
+
+修前实拍（r11 早期，长按过程中黑场 + 过渡卡 + 两层文字叠压）：`https://aka.doubaocdn.com/s/c1NvykwIo8`
+
+**改法**：`freezeForZap()` 用 `pause()`。解码器还在、最后一帧还在 Surface 上；
+同时缓冲打满后加载器不再向网关取片 —— 「留帧」与「停止取片」两个目标同时满足。
+
+**实测（手机 OnePlus 3T，截图 + 信息栏对照）**：
+
+| 时刻 | 画面 | 信息栏 | 证据 |
+|---|---|---|---|
+| 4K→8K 切出 +0.55 s | CCTV4K 山景（真实保留帧） | CCTV8K超高清 · 0 B/s | `acdPTXsZVb` |
+| +3.5 s | CCTV8K 中秋晚会（真 8K 3840×2160） | CCTV8K超高清 · 11.3 MB/s | 同上 |
+
+12 台逐台 DOWN（4 s/台）扫描：12/12 均有画面；其中 3 台在 4 s 观察窗内仍 `video=0x0`
+（上游首包慢），屏幕保留的是**上一台的真实画面**，不是黑屏、不是过渡卡。
+
+**关键区分（后来源头）**：这一条在手机上成立，是因为手机把 HLG 由系统 tone-map 成 SDR 上屏，
+Surface 里躺的是 SDR 帧，`pause()` 之后 buffer 还在。
+电视上 HLG 走 HDR 直通，解码器解绑 / dataspace 回切时 buffer 被丢 —— 这就是为什么
+**当前 1.4.25 的 SDR / 8bit / 1080p / 720p 保帧是这条机制在撑着，而 4K HLG 换出仍然掉石墨卡**（见根因 4、6）。
+
+**遗留（当时记为 P2）**：过渡卡基本不再触发，只剩「一张画面都没有」时的兜底（冷启动直接进 4K、跨进程恢复）。
+
+---
+
+### 方案 0b · 保留位图的合成方式（r15 起，「人眼叫花屏」的两类形态）
+
+这条不属于「4K HLG 换出」，但它是**保留画面本身的显示质量**，也是后续所有「保留帧」方案的公共底座，
+且历史上被反复误当成「解码花屏」报障，必须写进来。
+
+**修前两个代码级根因**：
+
+1. `resetVideoSize()` / `releaseLayer()` 是**从没被调用过的死代码**。
+   `AspectRatioVideoLayout` 只有一个 layer，每次换台走
+   `prepareLayer(hideUntilFrame=false)` → `configure(...)` → `attachPlayer(player)`，
+   缓冲尺寸要等 `AndroidView.update` 里 `if (rendered) layer.setVideoSize(...)` —— 也就是**首帧之后**才钉。
+   于是 4K(#19) 把 holder 钉成 3840×2160，下一台 720p 的码流先写进这块 4K 缓冲，首帧后才改回来
+   → 中间 1~3 帧拉伸/裁切错位，随后自愈。人眼读作「花屏」。
+2. 保留位图是 **180 ms 淡出叠加**，不是硬切：`frameOpacity.animateTo(0f, tween(180, LinearOutSlowInEasing))`，
+   而位图是**全屏 Image 叠在 SurfaceView 之上** → 新画面出来后有约 180 ms 是「上一台的一帧」压在新画面上渐隐，
+   人眼就是两张图重影 / 发花。
+
+**三处修复（r15）**：
+
+1. `AspectRatioVideoLayout.prepareLayer()` 首行 `resetVideoSize()`：换代先还尺寸，4K→720p 不再把 720p 码流写进 4K 缓冲。
+2. 保留位图 `animateTo(0f)` → `frameOpacity.snapTo(0f)`，**硬切**；过渡卡 `revealOpacity` 的 140 ms 淡出未动。
+3. 有保留帧时多盖 **48 ms** 再揭幕（`if (retained.bitmap != null && keepFrame) delay(48)`），
+   把硬解开头约 3 帧脏输出藏在全屏不透明位图后面。代价 50 ms，且只在有保留帧时发生。
+
+**实测（手机逐帧，10/15/30 fps 抽帧）**：12 组样本里**块状马赛克一次都没复现**，
+实际存在的是上述两类形态。修复后：720p 换台过渡一帧硬切、干净（`sF3bPO4PzG`，f=3.03 s）；
+4K 揭幕一帧硬切、几何满屏正确（`UW9EiJmR7f`，f=3.23 s）；
+4K→1080p 回退 720p 满屏正确（`e7KbrV4XKC`，f=3.00 s）。
+仍未闭环：8K→720p 过渡处 1 帧几何可疑（内容对、缩放/裁切错），随后自愈。
+
+**遮罩时长演进**（都是同一块保留位图，只是盖多久）：
+`48 ms`（r15，盖硬解脏帧）→ `120 ms`（r16，HDR 时盖面板切模式那 100~300 ms）→
+`160 ms`（r18，判据从 `targetHdrTransfer>0` 换成 `targetHdrHint>0` 后收紧）。
+
+---
+
+### 方案 1 · r16「HDR 抓帧遮罩」（已否，但细节必须留）
 
 **思路**：换台瞬间把可见 SurfaceView 的当前帧抓成 Bitmap，用这张位图盖住过渡期。
+手机 4K→4K 实测首帧要 3.4 s（`firstFrameMs≈5000`，40 Mbps 4K 拉流本身慢），这 3.4 s 全靠这张位图撑。
 
-**实现**：`RetainedVideoFrame` + `PixelCopy`，HDR 走 `PixelCopy.request` 的 HDR 分支；
-顺带修掉 `NoSuchFieldError BT2020_HLG`（P0）。
+**实现**：
 
-**实测**：`copy hdr=true transfer=7 ... result=black`，抓到的位图全黑；
+- `RetainedVideoFrame.capture()` 新增 `hdrTransfer` / `hdrFallback`：HDR 时目标位图 `Config.RGBA_F16` + BT.2020 色彩空间，
+  抓完用 `Canvas` 降到 `ARGB_8888`（GPU 色调映射）再上屏，不把 F16 直接交给 Compose。
+- 色彩空间**不能**直接引用 `ColorSpace.Named.BT2020_HLG`：降级链 `BT2020_HLG → BT2020_PQ → BT2020 → EXTENDED_SRGB`，
+  按名字反射取值（`Named.valueOf(name)`）。
+- `PlaybackSession.previousHdrTransfer`：只在 `routeChanged` 时更新，供 `beforeRetune` 判断要不要抓 HDR 帧；
+  诊断串新增 `ct=hlg|pq|sdr`、`bit=10`。
+- 若上一路是 4K 但清单没有色彩信息：先按 8bit 拷，**拷成黑的自动回退成 HLG 再拷一次**（逻辑存在，本源未触发）。
+
+**顺带修掉的 P0**：第一次装 r16 按 4K 台**进程直接崩溃**
+`java.lang.NoSuchFieldError: No field BT2020_HLG of type Landroid/graphics/ColorSpace$Named`。
+两层原因：`BT2020_HLG` / `BT2020_PQ` 是 **API 29 才加的枚举字段**（手机是 Android 9，`compileSdk 35` 编得过、运行期没有）；
+且 `runCatching` 挡不住——**R8 把枚举常量初始化提到了 try 之外**，`NoSuchFieldError` 是 Error 不是 Exception，直接打穿主线程。
+
+**手机实测（全部 `success`，无黑帧）**：
+
+```
+18:52:49.597  copy hdr=true  transfer=7  82ms result=success 960x540   ← CCTV4K → CCTV16（HLG→HLG）
+18:54:19.292  copy hdr=true  transfer=7  33ms result=success 960x540   ← CCTV16 → 湖南卫视（离开 HDR）
+18:54:54.092  copy hdr=false transfer=0  47ms result=success 960x540   ← 湖南卫视 → 苏州4K（4K SDR 走 8bit）
+18:55:36.963  copy hdr=false transfer=0  32ms result=success 960x540   ← 苏州4K → CCTV4K（进 HDR，遮罩由上一台 SDR 帧提供）
+18:56:00.664  copy hdr=false transfer=0  27ms result=success 960x540   ← 湖南卫视 → CCTV4K（同上）
+```
+
+帧亮度曲线（`screenrecord` 10 fps，`signalstats.YAVG`，判据：出现黑场必有一帧 `YAVG→0~20`）：
+HLG→HLG 最小 79.5、HLG→SDR 最小 86.9、SDR→SDR 最小 95.3，**黑帧 0**。
+画面证据：切换中 OSD 已显示目标 `015`、画面仍是上一台 CCTV4K 真实内容（`ifskCuwSL5`）；
+新台首帧顶上无黑场、无重影、几何满屏（`RRNGNG2sVe`）。
+
+**电视实测（否证）**：`copy hdr=true transfer=7 260ms result=black`；
 4K 在播时 `screencap` 也是 52 KB「视频区黑 + HUD 正常」。
-手机端（SDR 渲染路径）该方案能出图，所以当时在手机上「验证通过」，到电视上失效。
 
 **结论**：MT5879 的 HDR 层不允许应用侧读回像素。方案 A 在本机不成立，已移除。
+**手机上的 success 只能证明遮罩链路成立，证明不了电视面板那一下被盖住**（手机 `hasHDRDisplay=0`）。
 
 ---
 
@@ -94,17 +209,48 @@ adb -s 192.168.9.110:5555 shell dumpsys activity com.nexttv | grep -o "coverCard
 
 ### 方案 3 · r17 / r18「首帧前把窗口切到 HDR 显示模式」
 
-**思路**：黑闪的一帧来自「面板/窗口 dataspace 从 BT.2020+HLG 切回 BT.709」。
+**思路**：黑闪的那一帧来自「面板/窗口 dataspace 从 BT.2020+HLG 切回 BT.709」。
 在首帧到达之前就切模式，让模式切换发生在遮罩下面。
 
-**实现**：`onDownstreamFormatChanged` 里读 `colorInfo.colorTransfer`，提前写 `pendingHdrTransfer`，
-窗口提前 `colorMode=2`；r18 追加「旧渲染器拆解噪声不计入失败」与「落台前切 HDR」。
+**实现**：
 
-**实测**（r18b 时序）：窗口切 HDR 比首帧早 500~965 ms，确实生效。
+- `PlaybackSession` 新增 `pendingHdrTransfer` + `targetHdrHint`（首帧之前就能拿到目标色域）。
+- **关键修正**：原判据挂在 `onDownstreamFormatChanged`，实测这条 HLS 4K 流在首帧之前根本不会回调 HLG
+  （`hdr hint` 一条都不打），等于没武装。改到 `onTracksChanged` 读视频轨 format 的 `colorInfo.colorTransfer`
+  —— 这一步在解码之前就有值：
+
+```
+W/NextTVSwitch: tracks video 3840x2160 transfer=7 ch=CCTV4K超高清#19
+W/NextTVSwitch: window colorMode=2 hdr=true rendered=false     ← 首帧之前
+```
+
+- `PlayerScreen`：目标 HDR → `window.colorMode = COLOR_MODE_HDR`；
+  目标非 HDR 时**必须等 `engine.rendered` 才退回** `COLOR_MODE_DEFAULT`（避免退回动作把旧画面清掉）。
+- `holdMs`：`350 ms` → `160 ms`（只用来盖硬解第一帧偏脏的几帧）。
+
+**实测时序（电视，同进程单次运行）**：
+
+| 场景 | 轨道告知 HLG | 窗口切 HDR | 首帧 | 提前量 |
+|---|---|---|---|---|
+| 020 CGTN法语 → 019 CCTV4K（第 1 次） | 22:55:38.700 `3840x2160 transfer=7` | 22:55:38.711 `colorMode=2 rendered=false` | 22:55:39.520（frameMs=2408） | **809 ms** |
+| 020 → 019（第 2 次） | 22:55:52.557 | 22:55:52.572 | 22:55:53.537（frameMs=1433） | **965 ms** |
+| 冷启动直接进 019（连拍 6 张制造 CPU 抢占） | 22:57:23.195 | 22:57:23.210 | 22:57:23.734（frameMs=1764） | **524 ms** |
+| 019 → 020 回落 | `transfer=3` | 22:55:49.992 `colorMode=0 rendered=true` | 22:55:49.956 | 退默认在出画之后 **+36 ms**（符合设计，不会清掉旧画面） |
+
+`dumpsys window windows` 确认窗口级声明已生效：`mAttrs={… colorMode=COLOR_MODE_HDR`。
+
+**结果**：
 - 4K SDR · BT.709 · 8bit：**上一台画面一直在，直到新台首帧顶上，无黑闪**（达标）。
 - 4K HLG · BT.2020 · 10bit：有上一台画面 → 闪一下黑 → 出新台（**未达标**）。
 
 **结论**：窗口侧已经做到能做的，剩下的黑来自「surface 自己丢帧」，不是窗口模式问题。
+判定分叉只剩一条：MT5879 面板「BT.709 → BT.2020/HLG」那一下是**只清视频层**（遮罩是 Compose 独立图层，不受影响 → 看不到黑闪），
+还是**整屏物理熄灭**（连 UI 一起 → 遮罩也黑 → 仍闪）。
+
+**这条当时列出的两条备选路**（一直没做，也没被你否掉）：
+1. **窗口常开 HDR**：SDR 频道也走 HDR 窗口，dataspace 全程不变 → 彻底不闪，但 SDR 频道可能偏色/偏亮，需逐台看。
+2. **解码器侧 tone-map 成 SDR 输出**：dataspace 全程 BT.709，旧帧能一路顶到新首帧（4K 8bit 就是这么做到的），
+   代价是 10bit 的高动态被压掉。
 
 ---
 
@@ -171,7 +317,7 @@ E/BufferQueueProducer: [SurfaceView - com.nexttv/…PhoneLauncher#0] connect: al
 
 ---
 
-## 3. 根因归纳（四条，都有实测支撑）
+## 3. 根因归纳（六条，都有实测支撑）
 
 1. **HLG 层不可读像素**：`screencap / screenrecord / PixelCopy` 三路全黑。
    ⇒ 任何「抓帧再画」的方案在本机不成立。
@@ -183,6 +329,11 @@ E/BufferQueueProducer: [SurfaceView - com.nexttv/…PhoneLauncher#0] connect: al
    ⇒ 一旦启用离屏预解码，必须有「失败即重挂可见层」的强制兜底，否则就是卡死。
 4. **SDR 能留帧、HDR 不能**：SDR 台在旧 player 释放后 buffer 仍留在 surface 上；
    HLG 台在解码器解绑 / dataspace 回切时 buffer 被丢，所以「旧画面保不住」只在 4K 出现。
+5. **`stop()` 会擦黑 surface**（r11.1 已修）：任何「释放解码器」的冻结手段都会让保留帧当场消失。
+   `pause()` 是唯一能同时满足「留帧」与「停止向网关取片」的手段 —— 但它只能保住**还没被丢掉的** buffer，
+   保不住第 4 条那种「解码器解绑时被丢」的 buffer。
+6. **手机可保帧 ≠ 电视可保帧**：手机上 HLG 被系统 tone-map 成 SDR 上屏，Surface 里是 SDR 帧；
+   电视上 HLG 走 HDR 直通。同一段代码在两边结论可以完全相反 —— r16 就是栽在这里。
 
 ---
 
@@ -190,16 +341,35 @@ E/BufferQueueProducer: [SurfaceView - com.nexttv/…PhoneLauncher#0] connect: al
 
 - `deferHdrHandoff=false`：离屏预解码代码保留但关闭，换台可靠性优先。
 - 4K HLG 换出：仍会掉石墨过渡卡（约 0.6~1.2 s），不卡死、不静默、不误跳。
-- 8bit / 1080p / 720p 换台：保帧正常（上一台画面留到首帧顶上）。
+- 4K SDR / 8bit、1080p、720p 换台：保帧正常（上一台画面留到首帧顶上），
+  机制就是方案 0 的 `pause()` + 方案 0b 的硬切 + 48 ms 盖脏帧。
+- 遮罩现值：`holdMs=160 ms`（r18 起），保留位图 `snapTo(0f)` 硬切，`prepareLayer()` 首行 `resetVideoSize()`。
+- 窗口 HDR：首帧前 `colorMode=2` 已生效（提前 524~965 ms），目标非 HDR 时等 `rendered` 才退回。
 - 已验证：方向键 019→020→021 出画正常；数字键直呼正常；`hop` 自动跳台逻辑未受影响。
 
-## 5. 还没做 / 待决策的三条路
+## 5. 与保帧间接相关、但会改变观感的旁支改动（r12 / r13 / r14）
+
+这些不是保帧方案本身，但会直接决定「保留画面能不能撑到首帧」，记在这里避免重复踩。
+
+| 项 | 版本 | 内容 | 与保帧的关系 |
+|---|---|---|---|
+| 首字节判死 1.2 s → 2 s + grace | r12 | 命中严格判死后先不跳台，原地放宽到 4 s 零字节 / 12 s 无帧；超时不再记为线路确定性失效 | 连切时旧画面 + 上下台预热 + 新请求抢同一条带宽，健康频道首字节也会 >1.2 s，被误判死并**静默切到下一台**（用户按 N 落到 N+1）—— 等于把「保留画面 + 落台」的因果打断 |
+| 过渡卡不渲染 `number == 0` | r12 | `UhdTuneCard` 对隐藏组直接不画号码位 | 改前 4K 换出卡上出现过「000 / CCTV2财经」 |
+| 判死 2 s → 3 s，且首字节从 302 之后算 | r14 | 同源实测：网关 302 只要 5~11 ms，`curl -L` 到可解码数据 1.21 s 起，抖动到几十秒；CCTV7 曾 `firstFrameMs=41346` 被判死并跳台 | 误判死同样会打断保帧窗口；顺带把预热 `noquota` 重试 8 s → 1.5 s、落台出首帧立即唤醒一次 |
+| 编号改可见台连续 1..N | r13 | 隐藏台 `number=0` 不占号 | 过渡卡号码与首页一致（001 CCTV1 / 002 CCTV2 …），不再 001/003/004 空洞 |
+| 跳台链内强制 tight | r13 | 原来每台都走一遍 grace（4 s 零字节 → 12 s 无帧），5 跳要 47 s；链内改 2 s 严格判 | 同一份死源 5 跳 47 s → 29 s，冻结/保帧窗口时长直接决定体感 |
+| 暂停胶囊复用原「已暂停」样式 | r11.3 | 与保帧无关（同一块胶囊常驻、高度与「继续播放」一致 112 px） | **未并入本文**，仅登记来源 |
+
+## 6. 还没做 / 待决策的三条路
 
 | 选项 | 内容 | 风险 |
 |------|------|------|
 | A | 离屏预解码 + **硬看门狗**：1.6 s 内可见层无新画面就销毁离屏面、重挂可见层、重试当前线路 | 低；失败时「一帧黑 + 一次重试延迟」，但绝不卡死 |
 | B | **双 surface 重做**：新 player 一开始就绑在「新层」，全程不切 surface，靠新层先透明、首帧后盖住旧层 | 中高；当年「每隔一台卡住」的根因就是中途切 surface，逻辑上不同，但必须重跑全量压测 |
 | C | 接受现状：4K 换出用石墨卡 | 无风险；观感不达标 |
+
+另有一条一直挂着、从未表态的**第 4 路**：窗口常开 HDR（见方案 3 末尾第 1 条）。
+它不属于「保帧」，是「让闪黑不发生」，理论上最彻底，代价是 SDR 频道可能偏色。
 
 若选 A 或 B，**必测矩阵**（本轮教训）：
 1) 方向键连按换出 4K（reuse 分支）；2) 长按连续换台跨 4K 段；
@@ -209,16 +379,31 @@ E/BufferQueueProducer: [SurfaceView - com.nexttv/…PhoneLauncher#0] connect: al
 
 ---
 
-## 6. 本轮过程复盘（必须记住的教训）
+## 7. 本轮过程复盘（必须记住的教训）
 
 - 上一轮我报告「已在真机验证」，实际只覆盖了**数字键**换台这一条分支；
   方向键连按的 reuse 分支没测，而它在复用 player 时正好绕过了所有 attach 逻辑，
   于是「卡在 4K 保留画面」被漏掉。**换台类改动，路径覆盖比次数重要。**
+- r16 在手机上「验证通过」就报了结论，电视上直接否证。**手机能出图 ≠ 电视能出图**，
+  涉及 HDR / 面板 / dataspace 的改动，必须拿到目标机器的证据才算数。
 - 4K 场景不能用截图证明「有没有画面」，只能靠结构日志 + 用户肉眼。
 - 同一 gen 重复 `setVideoSurface` 会让 ExoPlayer 拆解码器重建，必须去重。
-- 诊断日志一律 `Log.w`，release 包才留得住。
+- 诊断日志一律 `Log.w`，release 包才留得住（踩过两次）。
 
-## 7. 产物对照（本轮 APK）
+## 8. 来源报告索引（本文由这 8 份分轮报告合并而成）
+
+| 来源报告 | 并入位置 | 并入了什么 |
+|---|---|---|
+| `NextTV-r11.1-修复与验证报告.md` | 方案 0 | `stop()`→`pause()` 的根因与 4K→8K 保帧实拍、12 台逐台扫描、过渡卡兜底边界 |
+| `NextTV-r11.3-暂停胶囊复用原样式与验证.md` | 第 5 节 | 与保帧无关，仅登记（暂停胶囊 112 px 等高） |
+| `NextTV-r12-3加2跳台与C方案编号-手机互证报告.md` | 第 5 节 | 判死 1.2→2 s + grace、过渡卡不显示 000 |
+| `NextTV-r13-A′BC-手机互证报告.md` | 第 5 节 | 编号 1..N 无空洞、跳台链 tight 后 47 s→29 s |
+| `NextTV-live源验证-r14诊断-手机报告.md` | 第 5 节、1.3 | 判死 3 s 且 302 后算、预热 1.5 s 重试、诊断日志 `Log.w` 教训 |
+| `NextTV-r16-HDR保留画面报告.md` | 方案 1、1.2 | HDR 抓帧细节（F16→ARGB_8888、色彩空间降级链、P0 `NoSuchFieldError`）、手机 success 与电视 black 的分裂 |
+| `NextTV-r18-HDR提前切模式与旧渲染器隔离-电视验证.md` | 方案 3 | `onTracksChanged` 判据修正、524~965 ms 提前量、回退 +36 ms、两条备选路 |
+| `NextTV-起播花屏判别与修复-手机回归报告.md` | 方案 0b、1.2 | `resetVideoSize()` 死代码、180 ms 淡出→硬切、48 ms 盖脏帧、12 组样本无块状马赛克 |
+
+## 9. 产物对照（本轮 APK）
 
 | 文件 | versionName | 说明 |
 |------|-------------|------|
