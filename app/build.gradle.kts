@@ -77,7 +77,7 @@ android {
  namespace = "com.nexttv"
  compileSdk = 35
  defaultConfig { testInstrumentationRunner = providers.gradleProperty("perfRunner").orNull ?: "com.nexttv.AuditFixInstrumentation"; applicationId = "com.nexttv"; minSdk = 23; targetSdk = 35; versionCode = nextTvVersionCode; versionName = nextTvVersionName; ndk { abiFilters += ARM_ABIS }; resourceConfigurations += listOf("zh") }
- compileOptions { isCoreLibraryDesugaringEnabled = true; sourceCompatibility = JavaVersion.VERSION_17; targetCompatibility = JavaVersion.VERSION_17 }
+ compileOptions { isCoreLibraryDesugaringEnabled = false; sourceCompatibility = JavaVersion.VERSION_17; targetCompatibility = JavaVersion.VERSION_17 }
  kotlinOptions { jvmTarget = "17" }
  buildFeatures { compose = true; buildConfig = true }
  testOptions { unitTests { isIncludeAndroidResources = true } }
@@ -92,8 +92,14 @@ android {
   getByName("release") {
    isMinifyEnabled = true
    isShrinkResources = true
+   // 侧载验证用：-PappIdSuffix=.r17test 打一个同代码、不同包名的包。
+   // 只影响本地验证包，不带参数时与正式包的 applicationId 完全一致。
+   providers.gradleProperty("appIdSuffix").orNull?.takeIf{it.isNotBlank()}?.let{applicationIdSuffix=it}
    ndk { abiFilters.clear(); abiFilters += ARM_ABIS }
    if(nextTvSigningFile.exists())signingConfig = signingConfigs.getByName("Next TV")
+   // 电视上现役包是 debug 证书签的，正式证书无法覆盖安装（TCL 会报「安装校验失败」）。
+   // -PdebugSign=1 时改用 debug 证书签正式包，仅用于真机验证，不改发布链路。
+   if(providers.gradleProperty("debugSign").isPresent)signingConfig = signingConfigs.getByName("debug")
    proguardFiles(getDefaultProguardFile("proguard-android-optimize.txt"), "proguard-rules.pro")
   }
  }
@@ -102,7 +108,8 @@ baselineProfile { automaticGenerationDuringBuild = false }
 dependencies {
  add("baselineProfile",project(":baselineprofile"))
  implementation("androidx.tv:tv-material:1.1.0")
- coreLibraryDesugaring("com.android.tools:desugar_jdk_libs:2.1.4")
+ // 不发 core library desugaring：java.time 只在 EpgRepository/Replay 用过，已改成
+ // java.util.Calendar/SimpleDateFormat（见 LocalDays.kt），省下整套反糖库 dex。
  implementation("com.googlecode.soundlibs:jlayer:1.0.1.4")
  implementation("com.google.zxing:core:3.5.3")
  testImplementation("junit:junit:4.13.2")
