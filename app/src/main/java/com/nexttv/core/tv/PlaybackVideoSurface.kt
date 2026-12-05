@@ -117,6 +117,24 @@ internal fun playbackContentScale(aspect: Int): ContentScale = when (aspect.coer
  }
 }
 
+/**
+ * Lab switch for the UHD->UHD handoff, read from `debug.nexttv.uhdhandoff`:
+ *  0 = dual slot + release outgoing decoder (the 1.4.28 shape)
+ *  1 = release outgoing decoder and reuse the SAME layer in place, hoping the
+ *      frozen UHD buffer survives in the hardware plane until the new one paints
+ *  2 = keep the outgoing decoder alive (dual), let GRM preempt it
+ * Default is 1 because MT5879 only drives one UHD video plane: an extra layer
+ * makes the incoming 4K decoder run without ever producing a frame.
+ */
+internal fun uhdHandoffMode(): Int = sysPropInt("debug.nexttv.uhdhandoff", 1)
+
+/** Read an android system property without pulling in reflection plumbing. */
+internal fun sysPropInt(key: String, fallback: Int): Int = runCatching {
+ val c = Class.forName("android.os.SystemProperties")
+ val get = c.getMethod("get", String::class.java, String::class.java)
+ (get.invoke(null, key, fallback.toString()) as? String)?.trim()?.toIntOrNull() ?: fallback
+}.getOrDefault(fallback)
+
 /** Dual-slot handoff: wait this long for a first frame before falling back. */
 private const val DUAL_HANDOFF_WATCHDOG_MS = 1_600L
 
@@ -145,6 +163,13 @@ private const val DUAL_HANDOFF_WATCHDOG_MS = 1_600L
  forceSurface: Boolean = false,
  preferTexture: Boolean = false,
  dualHandoff: Boolean = false,
+ /** How long the retained peer may cover the incoming slot before we give up on
+  *  the frame and force the incoming layer visible. 4K HEVC on MT5879 needs
+  *  ~6 s to first frame (18 MB segments), so the 1.6 s default would drop the
+  *  previous 4K picture long before the new one can paint. */
+ watchdogMs: Long = DUAL_HANDOFF_WATCHDOG_MS,
+ /** Reuse the current slot in place without resetting it (UHD->UHD lab mode 1). */
+ inPlaceReuse: Boolean = false,
  onPreviousFrame: (Boolean) -> Unit = {},
 ) {
  val context = LocalContext.current
@@ -180,7 +205,7 @@ private const val DUAL_HANDOFF_WATCHDOG_MS = 1_600L
  val resize = playerResizeMode(aspect, forceSurface)
 
  // Bind / dual handoff when the tune generation or player changes.
- LaunchedEffect(generation, player, dualHandoff, keepFrame, forceSurface, preferTexture, aspect, sourceAspect) {
+ LaunchedEffect(generation, player, dualHandoff, keepFrame, forceSurface, preferTexture, aspect, sourceAspect, inPlaceReuse) {
   if (generation == lastGeneration) {
    // Same tune: keep the active slot bound if the player instance changed mid-tune.
    val active = layers[activeSlot]
@@ -220,7 +245,13 @@ private const val DUAL_HANDOFF_WATCHDOG_MS = 1_600L
    if (idle.visibility != View.GONE) idle.releaseLayer()
    val active = layers[prevSlot]
    active.setMediaOverlay(false)
-   active.prepareLayer(hideUntilFrame = false)
+   // inPlaceReuse: do NOT touch the layer (no prepareLayer, no alpha/visibility
+   // reset) so the frozen UHD buffer stays composed while the new decoder warms
+   // up. prepareLayer() calls resetVideoSize() which makes the SurfaceView drop
+   // the queued buffer -> graphite card.
+   if (!(inPlaceReuse && !retaining && lastGeneration >= 0)) {
+    active.prepareLayer(hideUntilFrame = false)
+   }
    active.configure(forceSurface, preferTexture, resize, sourceAspect)
    active.attachPlayer(player)
    android.util.Log.w(
@@ -260,17 +291,24 @@ private const val DUAL_HANDOFF_WATCHDOG_MS = 1_600L
 
  // Watchdog: if dual handoff never paints, force the incoming layer visible so
  // we do not stay stuck on the previous channel (direction-key reuse regression).
- LaunchedEffect(generation, dualHandoff, rendered, retaining) {
+ LaunchedEffect(generation, dualHandoff, rendered, retaining, watchdogMs) {
   if (!dualHandoff || !retaining || rendered) return@LaunchedEffect
-  delay(DUAL_HANDOFF_WATCHDOG_MS)
+  delay(watchdogMs)
   if (rendered || generation != lastGeneration || watchdogFiredGen == generation) return@LaunchedEffect
   watchdogFiredGen = generation
   val incoming = layers[activeSlot]
+  val outgoing = layers[1 - activeSlot]
+  // 必须先把 outgoing 层彻底让出来：只把 incoming 抬到 overlay 上、旧层还挂着
+  // overlay 的话，MT5879 上两块 video 面同时要 overlay，新面会一直不出帧
+  // （2026-12-05 11:01 实测：CGTN 1080 在 4K 之后 6 s 仍是纯黑）。
+  runCatching { outgoing.releaseLayer() }
   incoming.prepareLayer(hideUntilFrame = false)
   incoming.configure(forceSurface, preferTexture, resize, sourceAspect)
   incoming.attachPlayer(player)
   incoming.setMediaOverlay(true)
   incoming.revealLayer()
+  retaining = false
+  onPreviousFrame(false)
   android.util.Log.w("NextTVSwitch", "dual watchdog gen=$generation slot=$activeSlot -> force visible")
  }
 

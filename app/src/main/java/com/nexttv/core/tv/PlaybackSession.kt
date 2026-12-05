@@ -784,10 +784,22 @@ class PlaybackSession(private val context:Context,initial:Channel,private val sc
    val known=route?.let{app.channels.resolutionClassOf(it)}
    val hint=com.nexttv.core.data.ResolutionClass.hint(channel.name)
    val targetUhd=(known?:hint).let{it==com.nexttv.core.data.ResolutionClass.UHD4K||it==com.nexttv.core.data.ResolutionClass.UHD8K}
-   if(previousUhd&&targetUhd){
-    android.util.Log.w("NextTVSwitch","release retained for UHD→UHD (single codec) ch=${channel.name}")
+   val handoffMode=uhdHandoffMode()
+   // Mode 2 keeps the outgoing decoder alive on purpose (lab comparison): GRM must
+   // preempt it, which costs ~5 s and often kills both codecs.
+   if(targetUhd&&handoffMode!=2){
+    // MT5879 只有一个 UHD HEVC 硬解块：旧解码器活着时，新 4K 必须等 GRM 抢占，
+    // 实测要 5 s 左右，而且经常把新旧两路一起打死（old AVC 0x80001013 + new
+    // HEVC 0x80001000）。所以这里必须立刻放掉旧解码器。
+    // 关键：放掉的是 player，不是 surface。双槽里 outgoing 层只 showRetained()、
+    // 从不重绑 player，SurfaceView 的最后一个 buffer 仍留在合成里，画面不会被清。
+    // （c405e14 把 keepSurfaceHandoff 一起置 false，等于把双槽关了、让新 player
+    // 回到同一块 surface 上，旧画面才被顶掉变成石墨卡。）
+    android.util.Log.w("NextTVSwitch","release retained for →UHD tune (single codec, dual kept) prevUhd=$previousUhd ch=${channel.name}")
+    runCatching{old.pause()}
     runCatching{old.release()}
-    keepSurfaceHandoff=false
+    retainedPlayer=null
+    keepSurfaceHandoff=true
    }else{
     runCatching{old.pause()};retainedPlayer=old
     keepSurfaceHandoff=true
