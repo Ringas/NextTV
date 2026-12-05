@@ -418,3 +418,28 @@ E/BufferQueueProducer: [SurfaceView - com.nexttv/…PhoneLauncher#0] connect: al
 > 装机通道备注：`adb install -r` 会被 TCL 校验拦（`INSTALL_FAILED_VERIFICATION_FAILURE`），
 > 必须走媒体中心 U 盘手动安装；装完用 `dumpsys package com.nexttv | grep versionName` 确认，
 > `versionCode` 固定 12299999 无法区分版本。
+
+## 2026-12-05 11:00–11:45 · r23b/r24 实验：4K HLG → 4K HLG 的物理边界
+
+设备：TCL MT5879（Android 11，4×A55）。开关：`debug.nexttv.uhdhandoff`(0/1/2)、`debug.nexttv.watchdog`(ms)。
+
+### 三条候选路径真机对照（毫秒级日志 + 屏幕连拍 + SurfaceFlinger 层 buffer）
+
+| 模式 | 做法 | 现象 | 首帧 |
+|---|---|---|---|
+| 0 | 双槽 + 释放旧解码器（1.4.28/29 形状） | 解码器 start/configure/输出格式变化都正常，**30 s 零帧**，`rendered=false` | 不出画 |
+| 1（默认）| 释放旧解码器 + 同一 layer 就地复用（跳过 `prepareLayer`，避免 `resetVideoSize()` 丢已排队 buffer） | 新台正常出画、石墨过渡卡被抑制；放掉旧 player 后旧 4K buffer 约 0.7 s 被逐出 | **2.17–2.59 s**，期间 ~1.5–2.2 s 黑场 |
+| 2 | 不释放旧解码器，让 GRM 抢占 | `allocateBuffers` 卡 ~5.05 s，旧 `OMX.MS.AVC.Decoder` 被踢死（0x80001013），新 HEVC 也起不来 | 长时间无帧 |
+
+### 结论
+MT5879 只有**一个 UHD 硬解块 + 一块 UHD 视频面**。「保帧」要求旧解码器/旧面继续占用，「出画」要求唯一 UHD 块交给新解码器 —— 二者互斥。因此 4K HLG → 4K HLG **在本芯片上不可能既保帧又出画**；可争取的最优形态是「无石墨卡 + ~1.5–2.2 s 黑场 + 新台 ~2.2 s 顶上」。4K HLG → 1080/720 保帧（1.4.26 基线）不受影响。
+
+### 本轮顺带修掉的两个真 bug（已在 r24 落地）
+1. **看门狗强制让位不彻底**：`4K → 1080` 时 1.6 s 看门狗把 incoming 抬到 overlay，但 outgoing 层仍挂 overlay，MT5879 上两块 video 面同时要 overlay → 新台 6 s 仍纯黑。改为先 `outgoing.releaseLayer()` 再 reveal。
+2. **4K 之后进 1080 的看门狗太短**：首帧实测 2.1–2.6 s，1.6 s 会先撤掉上一台 4K。改为 `上一台 HDR → 3.5 s`、`incoming 4K → 7 s`、其他 1.6 s。
+
+### r24 回归（画面 + 日志双证）
+- 019 CCTV4K → 020 CCTV8K：`frameMs=2592`，无过渡卡（截图仅 HUD），黑场后新台出画。
+- 020 CCTV8K → 021 CGTN（修复点）：`dual bind → frameMs=2174 → dual reveal`，看门狗未触发，CGTN 正常出画（截图 1.8 MB 实画面），不再卡死。
+- 021→022→024→025 1080 连切：`1914 / 1233 / 1013 ms`，无跳台、无卡死。
+- 019 → 017 CCTV16（4K 进台）：`2505 ms`；017 → 018（4K→1080）：`1134 ms`。
