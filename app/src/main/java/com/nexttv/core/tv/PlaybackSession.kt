@@ -130,6 +130,10 @@ class PlaybackSession(private val context:Context,initial:Channel,private val sc
  var previousHdrTransfer by mutableIntStateOf(0);private set
  /** True when the outgoing player was paused for dual-slot keep-frame (not released). */
  var keepSurfaceHandoff by mutableStateOf(false);private set
+ /** True when the route we are tuning into is expected to be 4K/8K (route class or name hint).
+  *  Distinct from [uhd], which only reflects the *decoded* size and stays stale until the new
+  *  channel reports its format. */
+ var targetUhd by mutableStateOf(false);private set
  /**
   * HDR 换出时界面会把 attach 推迟到新台首帧之后（旧 4K 帧因此留在可见层上）。
   * 离屏预解码一旦起不来，就立刻放弃推迟、回到可见 surface 重新 prepare，
@@ -715,6 +719,7 @@ class PlaybackSession(private val context:Context,initial:Channel,private val sc
   // 软件解码 / 模拟器天然慢，必须沿用宽判死；硬件解码才允许按 1.2 s / 8 s 快速判。
   slowTune=slowDecoder
   current=channel;routeIndex=index;aspect=app.prefs.routeAspect(aspectKey(channel,index));uhdSettleJob?.cancel();uhdSettled=false
+  run{val r=channel.playbackRoutes.getOrNull(index);val k=r?.let{app.channels.resolutionClassOf(it)};val h=com.nexttv.core.data.ResolutionClass.hint(channel.name);targetUhd=(k?:h).let{it==com.nexttv.core.data.ResolutionClass.UHD4K||it==com.nexttv.core.data.ResolutionClass.UHD8K}}
   staleRendererRearms=0
   if(routeChanged){pendingHdrTransfer=0;previousUhd=uhd;previousHdrTransfer=activeHdrTransfer;activeHdrTransfer=0;deferCancelled=false;ready=false;rendered=false;videoWidth=0;videoHeight=0;videoAspect=0f;uhd=false}
   tuneSerial++
@@ -780,10 +785,6 @@ class PlaybackSession(private val context:Context,initial:Channel,private val sc
    // Only free the outgoing UHD decoder when the *incoming* route is also expected
    // to be UHD. A blind early release on every previousUhd tune made 4K→1080/720
    // flash black (retained surface cleared before the lighter channel painted).
-   val route=channel.playbackRoutes.getOrNull(index)
-   val known=route?.let{app.channels.resolutionClassOf(it)}
-   val hint=com.nexttv.core.data.ResolutionClass.hint(channel.name)
-   val targetUhd=(known?:hint).let{it==com.nexttv.core.data.ResolutionClass.UHD4K||it==com.nexttv.core.data.ResolutionClass.UHD8K}
    val handoffMode=uhdHandoffMode()
    // Mode 2 keeps the outgoing decoder alive on purpose (lab comparison): GRM must
    // preempt it, which costs ~5 s and often kills both codecs.
