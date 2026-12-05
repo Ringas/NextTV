@@ -95,8 +95,13 @@ class ZapBurstPolicyTest {
     }
 
     @Test
-    fun anUnpaintedRunKeepsItsAnchorNoMatterHowSlowTheKeysAre() {
-        // adb keyevents arrive 500-800 ms apart; a slow burst must still merge.
-        assertFalse(ZapBurstPolicy.startsNewBurst(true, false, 5_000))
+    fun aSlowPressAfterTheHoldWindowStartsANewRunEvenIfTheLastTuneNeverPainted() {
+        // 真机 r36：CCTV12#13 那一跳还没出画，观众 4 s 后再按一次，
+        // 旧规则把它并进上一段，落点变成 +5 台（CCTV12#13 -> CCTV17#18）。
+        // 停手超过 BURST_HOLD_MILLIS 就是一次新的单键，必须只走一格。
+        assertTrue(ZapBurstPolicy.startsNewBurst(true, false, 5_000))
+        assertTrue(ZapBurstPolicy.startsNewBurst(true, false, ZapBurstPolicy.BURST_HOLD_MILLIS))
+        // 真正的连按（< 1 s）仍然合并成一段。
+        assertFalse(ZapBurstPolicy.startsNewBurst(true, false, 600))
     }
 }

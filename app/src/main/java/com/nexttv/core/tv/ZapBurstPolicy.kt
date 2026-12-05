@@ -116,7 +116,17 @@ internal object ZapBurstPolicy {
         }
     }
 
-    /** Whether this press starts a new merged run instead of continuing one. */
+    /**
+     * Whether this press starts a new merged run instead of continuing one.
+     *
+     * 判据只看「上一次按键过去多久」，不再要求上一跳已经出画。
+     * 原来带 `rendered` 条件：一跳还没出画时（4K 常见 1.5–3 s），即使观众已经停手
+     * 3–5 s，下一次按键仍被并进上一段，步数继续累加 —— 真机实测一次「按一下」
+     * 落在 +5 台（CCTV12#13 → CCTV17#18），正是用户说的「按一次跳好几个台」。
+     * 锚点用的是 `current`，而 `current` 在 attempt() 一开始就指向在飞目标，
+     * 所以「停手超过 [BURST_HOLD_MILLIS] 后从在飞目标再走一格」本身就是对的。
+     */
+    @Suppress("UNUSED_PARAMETER")
     internal fun startsNewBurst(hasAnchor: Boolean, rendered: Boolean, sinceLastPressMs: Long): Boolean =
-        !hasAnchor || (rendered && sinceLastPressMs >= BURST_HOLD_MILLIS)
+        !hasAnchor || sinceLastPressMs >= BURST_HOLD_MILLIS
 }
