@@ -398,11 +398,13 @@ private fun aspectSummary(mode:Int)=aspectName(mode)
   // MT5879 只有一个 UHD 视频面：UHD→UHD 时开双槽，新 4K 解码器能 start、能
   // configure、能拿到输出格式，却 30 s 一帧都不出（2026-12-05 10:23 实测）。
   // 单槽就地复用同一块 surface 才能出画，所以 4K 进台时强制单槽。
-  val dualHdrHandoff=keepFrame&&!emulator&&engine.keepSurfaceHandoff&&!inPlaceUhd&&(
-   engine.previousHdrTransfer==androidx.media3.common.C.COLOR_TRANSFER_HLG||
-   engine.previousHdrTransfer==androidx.media3.common.C.COLOR_TRANSFER_ST2084
-  )
-  androidx.compose.runtime.SideEffect{android.util.Log.w("NextTVSwitch","card-state keep=$keepFrame emu=$emulator dual=$dualHdrHandoff prevHdr=${engine.previousHdrTransfer} rendered=${engine.rendered} cancel=${engine.deferCancelled} bmp=${retained.bitmap!=null} prevSurf=$previousSurface prior=$priorPictureAtTune surfFrame=${engine.surfaceHasFrame}")}
+  // 双槽交接不再只给 HDR：SDR→SDR 走单槽时必须 prepareLayer()（resetVideoSize +
+  // 重新 attach），这几步会让承载着上一台最后一帧的 Surface 掉一次 buffer，
+  // 观感就是每次换台「闪一下 / 频闪」。双槽路径（旧层 showRetained 保帧 + 新层
+  // 出首帧后再 reveal）在 4K→1080 上早已实测零黑场，因此对所有热换台统一启用。
+  // 唯一例外是 4K→4K：MT5879 只有一个 UHD 解码块，必须就地复用单槽。
+  val dualHandoff=keepFrame&&!emulator&&engine.keepSurfaceHandoff&&!inPlaceUhd
+  androidx.compose.runtime.SideEffect{android.util.Log.w("NextTVSwitch","card-state keep=$keepFrame emu=$emulator dual=$dualHandoff prevHdr=${engine.previousHdrTransfer} rendered=${engine.rendered} cancel=${engine.deferCancelled} bmp=${retained.bitmap!=null} prevSurf=$previousSurface prior=$priorPictureAtTune surfFrame=${engine.surfaceHasFrame}")}
   PlaybackVideoFrame(engine.aspect,engine.videoAspect){
    // True hardware UHD only: never pin Surface on emulator or when software is
    // chosen/active. Emulator uses TextureView so frames actually composite.
@@ -413,13 +415,15 @@ private fun aspectSummary(mode:Int)=aspectName(mode)
     videoWidth=engine.videoWidth,videoHeight=engine.videoHeight,
     forceSurface=engine.uhd&&!emulator&&!wantSoftware,
     preferTexture=emulator,
-    dualHandoff=dualHdrHandoff,
+    dualHandoff=dualHandoff,
     // 4K 首帧实测 6.2 s（18 MB 分片），1.6 s 的看门狗会把上一台 4K 画面提前撤掉。
     watchdogMs=sysPropInt("debug.nexttv.watchdog",when{
      engine.uhd||engine.targetHdrHint>0 -> 7_000
      // 4K 之后进 1080/720：实测首帧 2.1–2.6 s，1.6 s 看门狗会在出画前就把上一台 4K 撤掉。
      engine.previousHdrTransfer==androidx.media3.common.C.COLOR_TRANSFER_HLG||engine.previousHdrTransfer==androidx.media3.common.C.COLOR_TRANSFER_ST2084 -> 3_500
-     else -> 1_600
+     // 普清换台现在也走双槽：留一帧旧画面等新台首帧，1.6 s 偏紧（实测普清首帧 1.0–2.0 s，
+     // 冷缓存或网关排队时会到 2.5 s），提前撤帧等于白保。给到 2.8 s。
+     else -> 2_800
     }).toLong(),
     inPlaceReuse=inPlaceUhd,
     onPreviousFrame={previousSurface=it},
@@ -435,14 +439,14 @@ private fun aspectSummary(mode:Int)=aspectName(mode)
   // 却照样盖上去 0.45–0.9 s —— 用户看到的「4K 切出必现闪黑」就是这张卡。
   // 所以判据只看这一刻有没有可显示的画面：位图、或者「换台那一刻旧层确实有帧」
   // 且在屏的保留层。previousUhd 只影响切台时走哪条保留路径，不再决定是否盖卡。
-  val hasRetainedPicture=retained.bitmap!=null||(previousSurface&&priorPictureAtTune)||dualHdrHandoff||inPlaceUhd
+  val hasRetainedPicture=retained.bitmap!=null||(previousSurface&&priorPictureAtTune)||dualHandoff||inPlaceUhd
   val coverNeedsCard=videoTransitionNeedsCard(keepFrame,hasRetainedPicture,engine.surfaceHasFrame)
   if(coverNeedsCard){
    val cardAlpha=if(app.prefs.reduceMotion)(if(engine.rendered)0f else 1f) else revealOpacity.value
    if(cardAlpha>0.01f)UhdTuneCard(engine.current,cardAlpha,subtitle=engine.failoverHint.ifBlank{"正在切换"})
   }
   Box(Modifier.fillMaxSize().pointerInput(Unit){awaitPointerEventScope{var secondaryHeld=false;while(true){val event=awaitPointerEvent(PointerEventPass.Initial);if(event.type==PointerEventType.Press&&event.buttons.isSecondaryPressed){secondaryHeld=true;showBars(true)};if(secondaryHeld){event.changes.forEach{it.consume()};if(event.type==PointerEventType.Release)secondaryHeld=false};if(actionsVisible&&(event.type==PointerEventType.Press||event.type==PointerEventType.Scroll))deadline=System.currentTimeMillis()+InteractionStyle.actionsMillis}}}.pointerInput(side,bars){detectTapGestures(onLongPress={showBars(true)},onTap={if(side||actionsVisible)dismissOverlays()else openSide()})})
-  if(engine.loading&&!engine.waitingForNetwork&&!dualHdrHandoff&&!inPlaceUhd&&!(engine.quietRecovery&&(engine.surfaceHasFrame||retained.bitmap!=null||previousSurface))&&engine.error.isBlank())Column(Modifier.align(Alignment.Center).padding(horizontal=36.dp,vertical=24.dp),horizontalAlignment=Alignment.CenterHorizontally){if(app.prefs.reduceMotion)AppText("◌",fontSize=InteractionStyle.title,color=androidx.compose.ui.graphics.Color.White)else TvLoadingRing(Modifier.size(42.dp));AppText("正在连接…",shadow=androidx.compose.ui.graphics.Shadow(Color.Black,androidx.compose.ui.geometry.Offset(0f,1f),4f),fontSize=InteractionStyle.body,color=androidx.compose.ui.graphics.Color.White,modifier=Modifier.padding(top=12.dp))}
+  if(engine.loading&&!engine.waitingForNetwork&&!dualHandoff&&!inPlaceUhd&&!(engine.quietRecovery&&(engine.surfaceHasFrame||retained.bitmap!=null||previousSurface))&&engine.error.isBlank())Column(Modifier.align(Alignment.Center).padding(horizontal=36.dp,vertical=24.dp),horizontalAlignment=Alignment.CenterHorizontally){if(app.prefs.reduceMotion)AppText("◌",fontSize=InteractionStyle.title,color=androidx.compose.ui.graphics.Color.White)else TvLoadingRing(Modifier.size(42.dp));AppText("正在连接…",shadow=androidx.compose.ui.graphics.Shadow(Color.Black,androidx.compose.ui.geometry.Offset(0f,1f),4f),fontSize=InteractionStyle.body,color=androidx.compose.ui.graphics.Color.White,modifier=Modifier.padding(top=12.dp))}
   // Never leave a bare black screen: a network outage or a placeholder error
   // must always explain itself and say what happens next.
   val panelText=engine.error.ifBlank{ if(engine.waitingForNetwork)"网络已断开，正在等待网络恢复…" else "" }

@@ -1341,6 +1341,8 @@ class PlaybackSession(private val context:Context,initial:Channel,private val sc
  /** 4K 深预热闸门：重缓冲后 10 分钟内一律只做浅预热，避免继续抢带宽。 */
  private fun deepWarmAllowed():Boolean{
   if(!uhd)return true
+  // 实验开关：量「只预取不预解码」到底能不能把 4K→4K 的首帧压进 0.7 s。
+  if(sysPropInt("debug.nexttv.deepuhd",0)==1)return true
   val bitrate=peakVideoBitrate.takeIf{it>0}?:lastVideoFormat?.bitrate?.takeIf{it>0}?:0
   val buffered=runCatching{player.totalBufferedDuration}.getOrDefault(0L)
   return PreloadDeepPolicy.allowsDeep(

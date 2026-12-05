@@ -213,9 +213,14 @@ private const val DUAL_HANDOFF_WATCHDOG_MS = 1_600L
    active.attachPlayer(player)
    return@LaunchedEffect
   }
-  val prevSlot = activeSlot
   val useDual = dualHandoff && keepFrame && !preferTexture
   if (useDual) {
+   // 连切时 activeSlot 指的那一块可能还没出首帧（buffer 是空的）。保留它等于
+   // 把石墨底露出来：实测 20 连切 642 帧里 208 帧全黑、每次 2~3 帧一闪。
+   // 因此保留层要选「真正有画面」的那一块，另一块才拿来绑新播放器。
+   val flashing = activeSlot
+   val peer = 1 - flashing
+   val prevSlot = if (layers[flashing].painted || !layers[peer].painted) flashing else peer
    val nextSlot = 1 - prevSlot
    activeSlot = nextSlot
    retaining = true
@@ -239,6 +244,7 @@ private const val DUAL_HANDOFF_WATCHDOG_MS = 1_600L
    )
    SurfaceTrace.set("dual out=$prevSlot in=$nextSlot gen=$generation")
   } else {
+   val prevSlot = activeSlot
    retaining = false
    onPreviousFrame(false)
    val idle = layers[1 - prevSlot]
@@ -271,14 +277,19 @@ private const val DUAL_HANDOFF_WATCHDOG_MS = 1_600L
   if (handedOffGen == generation) return@LaunchedEffect
   val incoming = layers[activeSlot]
   if (retaining) {
-   // Incoming was already visible under the overlay; raise it, then drop peer.
-   incoming.setMediaOverlay(true)
-   incoming.revealLayer()
-   // A couple of vsyncs so HWC promotes the overlay before we drop the peer.
-   repeat(3) { withFrameNanos { } }
+   // 交接顺序：先撤旧层，再露新层。
+   // 旧层在 bind 时被 setMediaOverlay(true) 提到了新层之上，它一 GONE，
+   // 已经画好首帧、一直保持 VISIBLE 的新层就会原样露出来 —— 不需要再动
+   // 新层的 Z 序。之前这里是「先 setMediaOverlay(true) 抬新层 → 露新层 →
+   // 撤旧层 → setMediaOverlay(false) 放回」，最后那次 Z 序回退会让
+   // SurfaceView 重新挂载一次 surface，丢掉刚画上的 buffer：普清换台偶发
+   // 的那 1~3 帧「频闪」（实测 12.79 fps 下 382~384 帧全黑、385 帧恢复）
+   // 就是这一步造成的。Z 序只在 bind 时设置，reveal 阶段一次都不碰。
    val outgoing = layers[1 - activeSlot]
    outgoing.releaseLayer()
-   incoming.setMediaOverlay(false)
+   // 旧层已经 GONE，新层本来就在下面且已画好首帧；这里再 bringToFront 会把
+   // SurfaceView 重新挂进 ViewGroup，仍可能丢掉刚合成的 buffer。
+   incoming.revealLayer(skipBringToFront = true)
    retaining = false
    onPreviousFrame(false)
    android.util.Log.w("NextTVSwitch", "dual reveal gen=$generation slot=$activeSlot")
