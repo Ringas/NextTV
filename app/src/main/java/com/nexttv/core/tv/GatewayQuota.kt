@@ -38,7 +38,7 @@ internal object GatewayQuota {
     /** 实测允许的不同频道数：第 6 个就被拒，所以应用侧最多占 5。 */
     const val LIMIT = 5
     /** 预热 + 快检 + 预览共享的窗口预算；5 - 2 = 3 条永远留给前台。 */
-    const val BACKGROUND_BUDGET = 2
+    const val BACKGROUND_BUDGET = 1
     /**
      * 落台之后这么久之内不做任何预热。
      *
@@ -52,8 +52,14 @@ internal object GatewayQuota {
     const val WARM_QUIET_AFTER_TUNE_MILLIS = 400L
     /** 落台之后这么久之内不发快检 / 预览。 */
     const val BACKGROUND_QUIET_AFTER_TUNE_MILLIS = 6_000L
-    /** 窗口内最多预热几个不同频道。 */
-    const val WARM_LIMIT = 2
+    /**
+     * 窗口内最多预热几个不同频道。
+     *
+     * 原来是 2。手机实测（r35）这条转发源的 5 条/9 s 上限里，2 条预热 + 1 条落台
+     * + 1 条重试就已经把窗口顶满，下一次按键直接吃 503 并被迫跳台（一次连按
+     * 跳过 4 个台、22 s）。降到 1：预热只保一台，把 3 条额度留给观众按键。
+     */
+    const val WARM_LIMIT = 1
     /**
      * 预热只在这个占用水位以下才允许**开新 key**。
      *
@@ -62,7 +68,7 @@ internal object GatewayQuota {
      * 所以门槛定在「已有 ≤2 条」而不是「已有 <5 条」——宁可少预热一台，
      * 也不能把用户的即时换台换成等待。
      */
-    const val WARM_START_MAX_OCCUPANCY = 2
+    const val WARM_START_MAX_OCCUPANCY = 1
     /** 预热因为额度被拒时的重试间隔；比刷新周期短得多，落台后尽快补位。 */
     const val WARM_RETRY_DELAY_MILLIS = 1_500L
     /** 窗口内最多快检/预览几个不同频道（与预热共享 [BACKGROUND_BUDGET]）。 */
@@ -95,6 +101,12 @@ internal object GatewayQuota {
      * 新的进来，等于给等待续命——第 2 跳的 4 s 会变成 9 s，越等越久。
      */
     private var failoverActive = false
+    /**
+     * 有换台正在飞。预热是「借额度」，换台是「观众在用」——借的必须让路。
+     * 只靠 [WARM_QUIET_AFTER_TUNE_MILLIS] 不够：那是落台之后 0.4 s，落台前
+     * （首帧 1–3 s 的整段）预热仍然可以开新会话，正是 503 的来源。
+     */
+    private var tuneInFlight = false
 
     /** Monotonic millis. Kept injectable so JVM unit tests do not need Android clocks. */
     internal var clock: () -> Long = { System.nanoTime() / 1_000_000L }
@@ -108,6 +120,9 @@ internal object GatewayQuota {
 
     /** 跳台开始 / 结束：跳台期间预热与快检全部停手。 */
     internal fun setFailoverActive(active: Boolean) = synchronized(lock) { failoverActive = active }
+
+    /** 换台开始 / 结束（出画或判失败）：换台期间预热一律不申请额度。 */
+    internal fun setTuneInFlight(active: Boolean) = synchronized(lock) { tuneInFlight = active }
 
     /** 窗口里一条都没有：启动快扫只在这种时候才允许开始，免得和用户的第一次落台抢额度。 */
     internal fun windowQuiet(now: Long = clock()): Boolean = synchronized(lock) { prune(now); entries.isEmpty() }
@@ -151,6 +166,7 @@ internal object GatewayQuota {
     internal fun reserveWarm(key: String, now: Long): Boolean {
         prune(now)
         if (failoverActive) return false
+        if (tuneInFlight) return false
         if (now < silencedUntil) return false
         if (entries.any { it.key == key }) { lastWarmAt = now; return true }
         if (now - lastForegroundAt < WARM_QUIET_AFTER_TUNE_MILLIS) return false

@@ -40,8 +40,15 @@ internal object AutoRecoveryPolicy {
     // 实测：正常台首字节 0.10–0.45 s、首帧 0.4–1.4 s；慢台 4.9 s 出画仍属正常。
     // 所以「没有字节」可以判得很早，「有字节但在慢慢来」必须让它继续。
 
-    /** 连首字节都没有：1.2 s 就够证明这条线路此刻不通。 */
-    const val FIRST_BYTE_DEADLINE_MILLIS = 2_000L
+    /**
+     * 连首字节都没有多久才算这条线路此刻不通。
+     *
+     * 原来是 2 s。手机实测这条 40 Mbps 网关源在「刚跳完一个台、窗口里还有预热」
+     * 的瞬间，首字节会拖到 2.2–2.9 s（20:51:51 CCTV11、20:52:02 CCTV10 都是这样），
+     * 2 s 判死会把它当成坏线，紧接着换线路/换台，反而把一次正常换台拖成 20 s 的
+     * 「跳过 4 个台」。首字节从 302 跳转之后才开始计时，因此 3 s 仍足够早。
+     */
+    const val FIRST_BYTE_DEADLINE_MILLIS = 3_000L
     /** 首字节到了但之后完全不涨：2 s 没有新数据同样是死。 */
     const val NO_PROGRESS_DEADLINE_MILLIS = 3_000L
     /** 数据一直在进、但迟迟不出画：8 s 才判死（大立电视台 4.96 s 必须能播完）。 */
@@ -78,6 +85,22 @@ internal object AutoRecoveryPolicy {
 
     fun isGatewayThrottleText(text: String): Boolean =
         text.contains("暂停解析") || text.contains("连续请求")
+
+    /**
+     * 网关/转发层「忙」的回执：HTTP 5xx、429，或我们自己的文案「播放源服务器异常」。
+     *
+     * 这类失败不是「这个台不存在」。手机实测（r34，20:51–20:52）一次连按里
+     * CCTV11/CCTV10/CCTV9 依次收到 503，跳台阶梯把它们当成坏台一路跳到 CCTV8，
+     * 22 秒、跳过 4 个台 —— 而同一个 URL 用 curl 单独请求立刻 200。
+     * 也就是：**5xx 是并发太高的临时回执，必须原位等，不能跳台**。
+     */
+    private val SERVER_BUSY = Regex("""HTTP\s*(429|5\d\d)|服务器异常|请求过于频繁""")
+
+    fun isServerBusyText(text: String): Boolean = SERVER_BUSY.containsMatchIn(text)
+
+    /** 5xx 原位重试的间隔：第一次 1.2 s，第二次 2.4 s，之后才允许走跳台阶梯。 */
+    const val SERVER_BUSY_RETRY_DELAY_MILLIS = 1_200L
+    const val SERVER_BUSY_MAX_RETRIES = 2
 
     fun canRetryUnplayableSource(retries: Int, throttled: Boolean = false): Boolean =
         if (throttled) retries.coerceAtLeast(0) < 1
