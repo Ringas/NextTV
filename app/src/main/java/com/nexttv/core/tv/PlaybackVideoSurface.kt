@@ -278,17 +278,12 @@ private const val DUAL_HANDOFF_WATCHDOG_MS = 1_600L
   val incoming = layers[activeSlot]
   if (retaining) {
    // 交接顺序：先撤旧层，再露新层。
-   // 旧层在 bind 时被 setMediaOverlay(true) 提到了新层之上，它一 GONE，
-   // 已经画好首帧、一直保持 VISIBLE 的新层就会原样露出来 —— 不需要再动
-   // 新层的 Z 序。之前这里是「先 setMediaOverlay(true) 抬新层 → 露新层 →
-   // 撤旧层 → setMediaOverlay(false) 放回」，最后那次 Z 序回退会让
-   // SurfaceView 重新挂载一次 surface，丢掉刚画上的 buffer：普清换台偶发
-   // 的那 1~3 帧「频闪」（实测 12.79 fps 下 382~384 帧全黑、385 帧恢复）
-   // 就是这一步造成的。Z 序只在 bind 时设置，reveal 阶段一次都不碰。
+   // 旧层在 bind 时就被提到了新层之上，撤掉它，下面那块（已画好首帧、
+   // 一直是 VISIBLE）自然露出来，全程不改新层的 Z 序。
+   // 反过来「先抬新层再撤旧层」会在新层提 overlay 时重新挂载它的 surface，
+   // 丢掉刚合成的首帧 —— 手机实测 10 次换台里必有一次 ~0.7 s 全黑。
    val outgoing = layers[1 - activeSlot]
    outgoing.releaseLayer()
-   // 旧层已经 GONE，新层本来就在下面且已画好首帧；这里再 bringToFront 会把
-   // SurfaceView 重新挂进 ViewGroup，仍可能丢掉刚合成的 buffer。
    incoming.revealLayer(skipBringToFront = true)
    retaining = false
    onPreviousFrame(false)

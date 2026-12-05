@@ -428,7 +428,12 @@ private fun aspectSummary(mode:Int)=aspectName(mode)
     inPlaceReuse=inPlaceUhd,
     onPreviousFrame={previousSurface=it},
    )
-   retained.bitmap?.takeIf{keepFrame}?.let{frame->androidx.compose.foundation.Image(frame.asImageBitmap(),null,Modifier.fillMaxSize().graphicsLayer{alpha=frameOpacity.value}.background(Color.Black),contentScale=playbackContentScale(engine.aspect))}
+   // 双槽交接时，上一台的画面是「真的还在一层 SurfaceView 上」，不需要也不该再叠位图：
+   // 位图是 PixelCopy 抓的，在部分机型上带 alpha（手机实测只有 ~8% 不透明度），
+   // 叠在可用的旧画面之上等于给整屏压了一层黑 —— 这就是「所有分辨率一起闪黑」。
+   // 只有当旧层没交出画面时才用位图兜底。
+   val surfaceRetained=previousSurface&&priorPictureAtTune
+   retained.bitmap?.takeIf{keepFrame&&!surfaceRetained}?.let{frame->androidx.compose.foundation.Image(frame.asImageBitmap(),null,Modifier.fillMaxSize().graphicsLayer{alpha=frameOpacity.value}.background(Color.Black),contentScale=playbackContentScale(engine.aspect))}
   }
   // 4K 切出：旧层是硬件视频层，交出去就是黑的，位图也拷不出来（PixelCopy 返回纯黑）。
   // 1080/720 偶现闪黑是另一条：保留帧抓拍超时被信掉后，兜底画的是纯黑 Box。
