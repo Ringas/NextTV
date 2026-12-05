@@ -443,3 +443,40 @@ MT5879 只有**一个 UHD 硬解块 + 一块 UHD 视频面**。「保帧」要�
 - 020 CCTV8K → 021 CGTN（修复点）：`dual bind → frameMs=2174 → dual reveal`，看门狗未触发，CGTN 正常出画（截图 1.8 MB 实画面），不再卡死。
 - 021→022→024→025 1080 连切：`1914 / 1233 / 1013 ms`，无跳台、无卡死。
 - 019 → 017 CCTV16（4K 进台）：`2505 ms`；017 → 018（4K→1080）：`1134 ms`。
+
+---
+
+## r26–r29（1.4.33 → 1.4.36）：普清连切频闪的根因与 4K 邻居预热的实测
+
+### r26（1.4.33 alldual）——SDR→SDR 不再走单槽
+`dualHandoff` 去掉「上一台必须是 HDR」的限制：SDR→SDR 若走单槽，必然 `prepareLayer()/resetVideoSize()`，会把承载上一台最后一帧的 Surface 掉一次 buffer，观感就是「闪一下」。改成双槽后 6 次普清换台 `dual bind/reveal`、逐帧暗帧 0、`frameMs` 825–1264 ms。
+
+### r27（1.4.34 deepuhd）——「只预取不预解码」实验开关
+`deepWarmAllowed()` 加 `debug.nexttv.deepuhd`（默认 0，仅实验）。当时测出的关键事实不是深度预热，而是**电视上的「换台预加载」被设成了「关闭」**：
+
+| 配置（019→020，4K HLG→4K HLG） | frameMs | pullMs |
+|---|---|---|
+| 预加载=关闭（用户当时的状态） | 2361 / 2333 | 1797 / 1768 |
+| 预加载=上下台，4K 邻居仅浅预热（默认） | **922 / 998 / 1091 / 1130** | 399–552 |
+| 预加载=上下台，`deepuhd=1` 强制深预热 | 1021 / 1130 / 1091 | 457–541 |
+
+结论：**深预热（预取分片）相对浅预热没有任何收益**（差异落在噪声内），收益全部来自「预加载开启」——路由与 playlist 提前解析，首字节从 ~250 ms 起来、pull 从 4.8 s 掉到 0.4–0.6 s。所以不必为 4K 开深预热，也就不会和当前 40 Mbps 流抢带宽。
+
+### r28（1.4.35 revealorder）——交接不再动 Z 序
+原 reveal：`incoming.setMediaOverlay(true) → revealLayer → 3 vsync → outgoing.releaseLayer() → incoming.setMediaOverlay(false)`。最后一次 Z 序回退 + `bringToFront()` 会让 SurfaceView 重新挂载 surface，丢掉刚合成的 buffer。改为「先撤旧层、再露新层」，新层已经在下面且已画好首帧；`revealLayer(skipBringToFront=true)`；`showRetained()` 不再先 `setMediaOverlay(false)`（避免每次装订两次 Z 序切换）。
+
+### r29（1.4.36 nopflash）——保留层只选「真的有画面」的那块
+连切时 `activeSlot` 指向的层可能刚 bind、还没出首帧（空 buffer）。把它当保留层 = 把石墨底露出来。新增 `painted` 标记（`prepareLayer`/`releaseLayer` 清零，`revealLayer` 置位），bind 时保留层改为「有画面的那一块」，新播放器绑到另一块。
+
+20 连切（1.2 s 间隔，1280×720@16.4 fps，736 帧）逐帧统计：
+
+| 版本 | 暗帧（mean<20） |
+|---|---|
+| r28（1.4.35） | 208 / 642（每次 2~3 帧一闪） |
+| r29（1.4.36） | **0 / 736** |
+
+### r29 最终形态（preload=上下台，4K 邻居浅预热）
+- 普清 10 连切（3 s 间隔）：`frameMs` 416–755 ms，暗帧 0/845。
+- 4K→1080（020→021）：`dual bind → dual reveal`，`frameMs=745`，旧 4K 保留到 reveal，无黑场。
+- 4K→4K（019→020）：`frameMs=1253 / 1598`（预热命中时 0.9–1.3 s），黑场 ≈ 首帧时长；单 UHD 解码块，仍是硬边界。
+- 1080→4K（022→019）：`dual bind gen=22`，`frameMs=945`，旧台保留到 reveal。
