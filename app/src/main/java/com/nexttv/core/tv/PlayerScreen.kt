@@ -385,7 +385,9 @@ private fun aspectSummary(mode:Int)=aspectName(mode)
   // 4K HLG 换出：双槽交接（Phase 1～2）。旧层只 showRetained、绝不把新 player
   // bind 上去；新 player 只绑另一槽，首帧后再 setMediaOverlay 揭示。
   // 模拟器 / 软解走单槽 TextureView，不启用 dual。
-  val dualHdrHandoff=keepFrame&&!emulator&&(
+  // keepSurfaceHandoff is false for UHD→UHD (outgoing decoder released for the
+  // single hardware codec); dual overlay would only cover the incoming paint with black.
+  val dualHdrHandoff=keepFrame&&!emulator&&engine.keepSurfaceHandoff&&(
    engine.previousHdrTransfer==androidx.media3.common.C.COLOR_TRANSFER_HLG||
    engine.previousHdrTransfer==androidx.media3.common.C.COLOR_TRANSFER_ST2084
   )

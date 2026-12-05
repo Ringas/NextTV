@@ -43,6 +43,9 @@ class ChannelRepository(private val context: Context, private val prefs: Prefs) 
     private val resolutions = ResolutionLedger({ prefs.routeResolutionsJson }, { prefs.routeResolutionsJson = it })
 
     /** Playback reports the first decoded size; a class change rebuilds the table off the UI thread. */
+    /** Last observed resolution class for a route, or null if never painted. */
+    fun resolutionClassOf(route: ChannelRoute): ResolutionClass? = resolutions.classOf(route.healthKey)
+
     fun recordResolution(route: ChannelRoute, width: Int, height: Int) {
         if (!resolutions.record(route.healthKey, width, height)) return
         Thread {

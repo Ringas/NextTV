@@ -128,6 +128,8 @@ class PlaybackSession(private val context:Context,initial:Channel,private val sc
   * 所以界面必须提前抓一张 HDR 位图顶住这一段。（[activeHdrTransfer] 是当前这路。）
   */
  var previousHdrTransfer by mutableIntStateOf(0);private set
+ /** True when the outgoing player was paused for dual-slot keep-frame (not released). */
+ var keepSurfaceHandoff by mutableStateOf(false);private set
  /**
   * HDR 换出时界面会把 attach 推迟到新台首帧之后（旧 4K 帧因此留在可见层上）。
   * 离屏预解码一旦起不来，就立刻放弃推迟、回到可见 surface 重新 prepare，
@@ -769,26 +771,29 @@ class PlaybackSession(private val context:Context,initial:Channel,private val sc
   // painted is dead weight - under a held key these stacked up faster than the
   // decoders could be recycled (MediaCodec 0xe / "codec in use"), so release it
   // immediately instead of pausing it.
-  if(reuse){/* 同一个实例继续用：既不 pause 也不 release */}
+  if(reuse){/* 同一个实例继续用：既不 pause 也不 release */;keepSurfaceHandoff=false}
   // Exactly one outgoing player may stay alive: the one whose frame is still on
   // screen. Anything older is released first, and the slot is flushed the moment
   // the incoming player paints, so at most two decoders ever exist at once.
   else if(keepOld&&old!=null&&activePaintedBefore){
-   flushRetained();runCatching{old.pause()};retainedPlayer=old
-   // One UHD HEVC block per chip: free the paused outgoing decoder quickly so a
-   // second 4K tune can start. Dual-slot UI still holds the SurfaceView buffer.
-   if(previousUhd){
-    val held=old
-    scope.launch{
-     delay(64)
-     if(!closed&&retainedPlayer===held){
-      android.util.Log.w("NextTVSwitch","early release retained UHD decoder")
-      flushRetained()
-     }
-    }
+   flushRetained()
+   // Only free the outgoing UHD decoder when the *incoming* route is also expected
+   // to be UHD. A blind early release on every previousUhd tune made 4K→1080/720
+   // flash black (retained surface cleared before the lighter channel painted).
+   val route=channel.playbackRoutes.getOrNull(index)
+   val known=route?.let{app.channels.resolutionClassOf(it)}
+   val hint=com.nexttv.core.data.ResolutionClass.hint(channel.name)
+   val targetUhd=(known?:hint).let{it==com.nexttv.core.data.ResolutionClass.UHD4K||it==com.nexttv.core.data.ResolutionClass.UHD8K}
+   if(previousUhd&&targetUhd){
+    android.util.Log.w("NextTVSwitch","release retained for UHD→UHD (single codec) ch=${channel.name}")
+    runCatching{old.release()}
+    keepSurfaceHandoff=false
+   }else{
+    runCatching{old.pause()};retainedPlayer=old
+    keepSurfaceHandoff=true
    }
   }
-  else{flushRetained();old?.release()}
+  else{flushRetained();old?.release();keepSurfaceHandoff=false}
   val playbackStats=androidx.media3.exoplayer.analytics.PlaybackStatsListener(false){_,_->};statsListener=playbackStats;target.addAnalyticsListener(playbackStats)
   target.addAnalyticsListener(object:androidx.media3.exoplayer.analytics.AnalyticsListener {
    override fun onAudioDecoderInitialized(eventTime:androidx.media3.exoplayer.analytics.AnalyticsListener.EventTime,name:String,initializedTimestampMs:Long,initializationDurationMs:Long){
