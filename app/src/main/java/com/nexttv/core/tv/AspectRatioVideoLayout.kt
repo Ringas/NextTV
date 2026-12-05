@@ -54,6 +54,13 @@ internal class AspectRatioVideoLayout(context: Context) : FrameLayout(context) {
     private var videoHeight=0
     /** 只有收到新播放器自己的首帧后才允许显示，避免空 Surface 盖住保留画面。 */
     private var revealed=false
+    /**
+     * 这一层当前是否真的有一帧画面（不是被 prepareLayer/resetVideoSize 清空的空 buffer）。
+     * 连切时用它决定「保留哪一块」：刚 bind 完还没出首帧的层是空的，拿它当保留层
+     * 就是把石墨底露出来（实测 20 连切里 208/642 帧全黑）。
+     */
+    var painted=false
+        private set
 
     var resizeMode = RESIZE_FIT
         set(value) {
@@ -199,6 +206,7 @@ internal class AspectRatioVideoLayout(context: Context) : FrameLayout(context) {
         // resetVideoSize() 一直存在却从来没人调用，所以这条路径从来没生效过。
         resetVideoSize()
         revealed = false
+        painted = false
         visibility = if (hideUntilFrame) View.INVISIBLE else View.VISIBLE
         surface.alpha = 1f
         texture.alpha = 1f
@@ -216,18 +224,19 @@ internal class AspectRatioVideoLayout(context: Context) : FrameLayout(context) {
     }
 
     /** Show the layer only after its new player has produced a frame. */
-    fun revealLayer() {
+    fun revealLayer(skipBringToFront: Boolean = false) {
         val container = parent as? android.view.ViewGroup
         val alreadyOnTop = revealed && visibility == View.VISIBLE && container != null &&
             container.indexOfChild(this) == container.childCount - 1
         revealed = true
+        painted = true
         visibility = View.VISIBLE
         surface.alpha = 1f
         texture.alpha = 1f
         applyHostVisibility()
         // Dual-slot path also uses setMediaOverlay; bringToFront remains a fallback
         // for single-layer SDR keeps. Avoid re-ordering every recomposition.
-        if (!alreadyOnTop) bringToFront()
+        if (!alreadyOnTop && !skipBringToFront) bringToFront()
     }
 
     /**
@@ -241,7 +250,8 @@ internal class AspectRatioVideoLayout(context: Context) : FrameLayout(context) {
         surface.alpha = 1f
         texture.alpha = 1f
         applyHostVisibility()
-        setMediaOverlay(false)
+        // 不再在这里 setMediaOverlay(false)：bind 里紧接着会把它提到 overlay 上，
+        // 两次 Z 序切换会让 SurfaceView 重新挂载两次，旧帧缓冲区丢掉 1~2 帧。
     }
 
     /**
@@ -254,6 +264,7 @@ internal class AspectRatioVideoLayout(context: Context) : FrameLayout(context) {
         Log.i(dbg, "$label releaseLayer attached=${attachedPlayer?.let { System.identityHashCode(it) }} vis=$visibility")
         dropPlayer()
         revealed = false
+        painted = false
         setMediaOverlay(false)
         visibility = View.GONE
         surface.alpha = 1f
