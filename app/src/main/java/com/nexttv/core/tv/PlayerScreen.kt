@@ -390,7 +390,11 @@ private fun aspectSummary(mode:Int)=aspectName(mode)
   val uhdHandoffMode=uhdHandoffMode()
   // 4K→4K 就地复用：旧画面还留在同一块 surface/合成层里，绝对不能盖石墨卡，
   // 否则用户看到的是「正在连接」，而不是上一台 4K。
-  val inPlaceUhd=uhdHandoffMode==1&&engine.uhd
+  // 只有「上一台是 4K 且这一台也是 4K」才就地复用同一块 surface。
+ // 必须用 targetUhd 而不是 engine.uhd：后者是上一次解码尺寸，换出 4K 之后仍是 true，
+ // 会让 4K→1080/720 也跳过 prepareLayer（resetVideoSize），把 4K 的 holder 尺寸
+ // 带进下一台，起播 1–3 帧几何/缓冲错位（观感就是频闪/花屏）。
+ val inPlaceUhd=uhdHandoffMode==1&&engine.targetUhd&&engine.previousUhd
   // MT5879 只有一个 UHD 视频面：UHD→UHD 时开双槽，新 4K 解码器能 start、能
   // configure、能拿到输出格式，却 30 s 一帧都不出（2026-12-05 10:23 实测）。
   // 单槽就地复用同一块 surface 才能出画，所以 4K 进台时强制单槽。
@@ -417,7 +421,7 @@ private fun aspectSummary(mode:Int)=aspectName(mode)
      engine.previousHdrTransfer==androidx.media3.common.C.COLOR_TRANSFER_HLG||engine.previousHdrTransfer==androidx.media3.common.C.COLOR_TRANSFER_ST2084 -> 3_500
      else -> 1_600
     }).toLong(),
-    inPlaceReuse=uhdHandoffMode==1,
+    inPlaceReuse=inPlaceUhd,
     onPreviousFrame={previousSurface=it},
    )
    retained.bitmap?.takeIf{keepFrame}?.let{frame->androidx.compose.foundation.Image(frame.asImageBitmap(),null,Modifier.fillMaxSize().graphicsLayer{alpha=frameOpacity.value}.background(Color.Black),contentScale=playbackContentScale(engine.aspect))}
