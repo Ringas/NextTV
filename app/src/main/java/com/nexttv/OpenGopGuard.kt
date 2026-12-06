@@ -14,17 +14,29 @@ import java.nio.ByteBuffer
  *
  * 现在的判定顺序（任一命中即可开始解码）：
  *  1. SEI recovery_point（payload type 6）：open-GOP 流标准的“这里可以起解”信号；
- *  2. AVC IDR(5) / HEVC IRAP(16..21)；
- *  3. 提取器给的 key-frame 标志（TS 的 random_access_indicator 等）。
- * 三者都没有才继续丢样本，并由调用方用 1 s 上限兜底（见 MAX_OPEN_GOP_WAIT_MS）。
+ *  2. AVC IDR(5) / HEVC IRAP(16..21)。
+ * 两者都没有就继续丢样本，直到出现真正的起点为止。非 MPEG-TS 容器（fMP4 的
+ * AVCC/HVCC 长度前缀样本等）扫不了 NAL，直接信提取器的关键帧标志；TS 的
+ * random_access_indicator 常把非 IDR 的 I 帧也标成关键帧，不能作为起解依据。
+ * 会话层 8 s / 30 s 的首帧看门狗负责判死走不通的线路
+ * （见 NextTvVideoRenderer.shouldDiscardDecoderInputBuffer）。
  */
-internal fun isRandomAccessPoint(mime: String?, data: ByteBuffer?, keyFrameFlag: Boolean): Boolean {
+internal fun isRandomAccessPoint(
+    mime: String?,
+    data: ByteBuffer?,
+    keyFrameFlag: Boolean,
+    containerMime: String? = null,
+): Boolean {
     if (mime != "video/avc" && mime != "video/hevc") return keyFrameFlag
+    // 只有 MPEG-TS 的样本是 Annex-B（能按 start code 扫 NAL）。fMP4/Matroska 的
+    // AVCC/HVCC 是长度前缀，扫不出真实 NAL，只能信提取器的关键帧标志。
+    if (containerMime != null && containerMime != "video/mp2t") return keyFrameFlag
     val source = data ?: return keyFrameFlag
     val bytes = source.duplicate()
     val limit = bytes.remaining()
     if (limit <= 0) return keyFrameFlag
     var i = 0
+    var sawStartCode = false
     while (i + 3 < limit) {
         val headerIndex = when {
             bytes.get(i) == 0.toByte() && bytes.get(i + 1) == 0.toByte() &&
@@ -34,6 +46,7 @@ internal fun isRandomAccessPoint(mime: String?, data: ByteBuffer?, keyFrameFlag:
             else -> 0
         }
         if (headerIndex > 0 && headerIndex < limit) {
+            sawStartCode = true
             val header = bytes.get(headerIndex).toInt()
             val type = if (mime == "video/avc") header and 0x1F else (header ushr 1) and 0x3F
             if (mime == "video/avc" && type == 5) return true
@@ -47,8 +60,10 @@ internal fun isRandomAccessPoint(mime: String?, data: ByteBuffer?, keyFrameFlag:
     }
     // 扫完既没有 IDR/IRAP、也没有 recovery_point。这里不看提取器的 key-frame 标志：
     // TS 的 random_access_indicator 在 open-GOP 流里经常把非 IDR 的 I 帧也标成关键帧，
-    // 而参考帧不在解码器里，喂进去就是花屏（r8 的教训）。交给调用方用 1 s 上限兜底。
-    return false
+    // 而参考帧不在解码器里，喂进去就是花屏（r8 的教训）。继续丢，等真正的起点。
+    // 例外：一个 start code 都没扫到（fMP4 的 AVCC/HVCC 长度前缀样本）就解析不了
+    // NAL，必须回到提取器的关键帧标志，否则 HLS-FMP4 会永远等不到「起点」。
+    return if (sawStartCode) false else keyFrameFlag
 }
 
 /**

@@ -28,6 +28,13 @@ internal object FirstFrameWatchdogPolicy {
      */
     const val SLOW_FIRST_FRAME_BUDGET_MILLIS = 30_000L
 
+    /**
+     * 4K 解码器已经初始化却这么久拿不到首帧：这不是「上游慢」，是这块 UHD
+     * 硬解被别的会话占着/卡死（MT5879 只有一个 UHD 解码块）。冷启动实测
+     * 6.2 s 出画，12 s 仍无帧足以判死，且远早于 30 s 的宽预算。
+     */
+    const val UHD_DECODER_STALL_MILLIS = 12_000L
+
     fun budgetMillis(retained: Boolean, slowDecoder: Boolean, stallMillis: Long): Long =
         if (retained || slowDecoder) SLOW_FIRST_FRAME_BUDGET_MILLIS else stallMillis
 

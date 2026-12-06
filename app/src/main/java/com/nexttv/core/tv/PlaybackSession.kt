@@ -76,6 +76,8 @@ class PlaybackSession(private val context:Context,initial:Channel,private val sc
   * one surface at the same time, which is what produced the torn/garbled frames.
   */
  private var retainedPlayer:ExoPlayer?=null
+ /** UHD class of the paused decoder in [retainedPlayer]; `uhd` is already reset by its tune. */
+ private var retainedUhd=false
  // ---- 本轮故障的自动跳台状态 ----
  //
  // 「判死一台」是内部动作，「跳邻台」才是对用户的承诺。状态挂在一个"故障轮次"
@@ -113,17 +115,42 @@ class PlaybackSession(private val context:Context,initial:Channel,private val sc
  var ready by mutableStateOf(false);private set
  var rendered by mutableStateOf(false);private set
  var tuneSerial by mutableIntStateOf(0);private set
+ /**
+  * [tuneSerial] of the player currently in [activePlayer]. The UI must not bind
+  * a player whose serial is older than the generation being composed: during
+  * the retain hand-off the previous (paused) player is still `player` for a few
+  * moments and attaching it to the incoming layer steals the retained picture.
+  */
+ var playerSerial by mutableIntStateOf(0);private set
  var aspect by mutableIntStateOf(initialAspect.coerceIn(0,ASPECT_MAX));private set
  /** Source display aspect from Media3; 0 until the first video size is known. */
  var videoAspect by mutableFloatStateOf(0f);private set
  /** Real decoded video size. Surface buffers must match it or 4K is cropped/scaled twice. */
  var videoWidth by mutableIntStateOf(0);private set
  var videoHeight by mutableIntStateOf(0);private set
+ /**
+  * Format size the extractor reported before the first frame (trackFormat /
+  * onDownstreamFormatChanged). Used to pin the SurfaceView buffer before decode
+  * starts: pinning only after the first frame made the first 1-3 frames use a
+  * layout-sized buffer and then glitch when the holder was resized.
+  */
+ var targetVideoWidth by mutableIntStateOf(0);private set
+ var targetVideoHeight by mutableIntStateOf(0);private set
  /** True once the selected video track is 4K/UHD; drives preload/probe/surface policy. */
  var uhd by mutableStateOf(false);private set
  // 上一次落台前的那一路是不是 4K。4K 切出时旧的硬件视频层在 GPU 合成下会变黑，
  // 位图也拷不出来（PixelCopy 读 TCL HLG 层返回纯黑），界面需要据此改画频道卡而不是黑幕。
  var previousUhd by mutableStateOf(false);private set
+ /**
+  * UHD class of the decoder/picture that is outgoing for the current tune: the
+  * paused [retainedPlayer] wins, otherwise the last decoded size. `uhd` alone
+  * is wrong after a failed tune (it was reset although a 4K retained decoder is
+  * still alive), and [previousUhd] alone is wrong on the tune right after a 4K
+  * zap (it describes the channel before the current outgoing one).
+  */
+ var outgoingUhd by mutableStateOf(false);private set
+ /** `uhd` snapshot of [activePlayer] taken before the route reset overwrites it. */
+ private var activeUhdAtTune=false
  /**
   * 上一次落台那一路的 color transfer（0 = 非 HDR）。HDR 换台时显示管线要切
   * dataspace（BT.709 → BT.2020/HLG），SurfaceView 上那一帧会被合成器清掉，
@@ -143,6 +170,23 @@ class PlaybackSession(private val context:Context,initial:Channel,private val sc
   */
  var deferCancelled by mutableStateOf(false);private set
  internal fun cancelDefer(reason:String){if(!deferCancelled){deferCancelled=true;android.util.Log.w("NextTVSwitch","defer cancelled: $reason ch=${current.name}#${current.number}")}}
+ /**
+  * True while a real picture is still composed on a video layer, even when the
+  * *current* tune has not painted (and `surfaceHasFrame` was reset). After a
+  * failed tune the outgoing player is still paused under the retained slot, or
+  * (→UHD) only its frozen buffer is left; `keepSurfaceHandoff` marks both. Judging
+  * retention only by `surfaceHasFrame` released the slot on the next route retry
+  * and the screen went black until the replacement painted.
+  */
+ internal val onScreenPicture:Boolean get()=surfaceHasFrame||keepSurfaceHandoff
+ /**
+  * 画面层看门狗在保留帧仍占屏时到点：不再强制揭示空层（那只会变成黑屏），
+  * 交给会话层按正常失败流程换线路/跳台，旧画面留到下一台真正出画。
+  */
+ internal fun handoffTimedOut(serial:Int){
+  if(closed||serial!=tuneSerial)return
+  failWithReason("HANDOFF_TIMEOUT","等待首帧超时，正在换线路",serial)
+ }
  private var activeHdrTransfer=0
  /**
   * 当前这路的 color transfer（0 = 非 HDR）。界面在撤掉保留帧之前要读它：
@@ -178,7 +222,10 @@ class PlaybackSession(private val context:Context,initial:Channel,private val sc
    // UHD codec while the first still holds the hardware block — the incoming
    // channel then stays black. Free the outgoing decoder as soon as we know the
    // new route is UHD; the dual SurfaceView can still hold the last buffer.
-   if(uhd&&retainedPlayer!=null){
+   // Only an outgoing decoder that is itself UHD can occupy the single UHD
+   // codec block. Flushing on any UHD detection killed the retained 720/1080
+   // picture in the middle of an SDR→4K tune even though no UHD conflict existed.
+   if(uhd&&retainedPlayer!=null&&retainedUhd){
     android.util.Log.w("NextTVSwitch","flush retained for concurrent UHD ${width}x${height}")
     flushRetained()
    }
@@ -239,6 +286,9 @@ class PlaybackSession(private val context:Context,initial:Channel,private val sc
  private var peakVideoBitrate=0
  private var lastLoadMs=0L
  private var statsListener:androidx.media3.exoplayer.analytics.PlaybackStatsListener?=null
+ /** Per-attempt listeners; removed before the player instance is reused (4K retarget). */
+ private var attemptAnalyticsListener:androidx.media3.exoplayer.analytics.AnalyticsListener?=null
+ private var attemptPlayerListener:Player.Listener?=null
  internal val firstFrameMillis get()=firstFrameMs
  // Phases are derived in one place so they never overlap and always sum to the total.
  private val startupPhases get()=startupPhases(tuneStarted,firstByteAt,readyAt,firstFrameAt)
@@ -397,7 +447,7 @@ class PlaybackSession(private val context:Context,initial:Channel,private val sc
   *  when a newer outgoing player takes the single slot, and on close. */
  private fun flushRetained(){
   val outgoing=retainedPlayer?:return
-  retainedPlayer=null
+  retainedPlayer=null;retainedUhd=false
   runCatching{outgoing.release()}
  }
  private fun makePlayer():ExoPlayer {
@@ -415,7 +465,8 @@ class PlaybackSession(private val context:Context,initial:Channel,private val sc
   selector.setParameters(parameters)
   return ExoPlayer.Builder(context,DecoderCompatibility.renderers(context,decoderPreferences.copy(discouragedVideoNames=historyRoute?.let{decoderHistory.discouraged(it)}?:emptySet()),onEmulator=onEmulator){mime->historyRoute?.let{decoderHistory.preferred(it,mime)}}).setTrackSelector(selector)
    .setAudioAttributes(AudioAttributes.Builder().setUsage(C.USAGE_MEDIA).setContentType(C.AUDIO_CONTENT_TYPE_MOVIE).build(),true)
-   .setHandleAudioBecomingNoisy(true).setPlaybackLooper(preloadPool.looper).setLoadControl(preloadPool.playbackLoadControl).build()
+   .setHandleAudioBecomingNoisy(true).setPlaybackLooper(preloadPool.looper)
+   .setLoadControl(if(targetUhd)preloadPool.playbackUhdLoadControl else preloadPool.playbackLoadControl).build()
  }
  private fun retryDecoder(preferences:DecoderPreferences){
   val autoplay=player.playWhenReady
@@ -524,6 +575,7 @@ class PlaybackSession(private val context:Context,initial:Channel,private val sc
    runCatching{
     val vg=tracks.groups.firstOrNull{it.type==C.TRACK_TYPE_VIDEO}
     val vf=vg?.mediaTrackGroup?.let{f->if(f.length>0)f.getFormat(0) else null}
+    vf?.let{f->if(f.width>0&&f.height>0){targetVideoWidth=f.width;targetVideoHeight=f.height}}
     val t=vf?.colorInfo?.colorTransfer
     if(t!=null)android.util.Log.w("NextTVSwitch","tracks video ${vf.width}x${vf.height} transfer="+t+" ch=${current.name}#${current.number}")
     if(t==C.COLOR_TRANSFER_HLG||t==C.COLOR_TRANSFER_ST2084)pendingHdrTransfer=t
@@ -640,9 +692,22 @@ class PlaybackSession(private val context:Context,initial:Channel,private val sc
      now-started,now-lastDataAt,firstFrameBudgetMs,
      firstByteSeen=lastBytes>0,
      // 4K 与软件解码沿用宽预算；其余按「有没有字节 / 字节还在不在涨」快速判死。
+     // 这里必须看 targetUhd：uhd 要等首帧才知道，4K 起播阶段它一直是 false，
+     // 旧写法会让 4K 在 ~8.5 s 被当成 SDR 杀掉。
      // 跳台链里的台不再给宽预算：它不是用户的落点，慢就是这条源整体不可用。
-     tight=!uhd&&!slowTune&&(failoverHops>0||!escalated),
+     tight=!targetUhd&&!slowTune&&(failoverHops>0||!escalated),
     )
+    // 4K 解码器已经初始化却 12 s 不出帧：不是「上游慢」，是唯一的 UHD 硬解
+    // 被别的会话占着/卡死。等满 30 s 宽预算毫无意义，直接换线路。
+    if(failure==null&&targetUhd&&decoderInitAt>0L&&now-decoderInitAt>=FirstFrameWatchdogPolicy.UHD_DECODER_STALL_MILLIS){
+     if(!escalated){escalated=true;continue}
+     failWithReason(
+      "UHD_DECODER_STALL",
+      "4K 解码器无输出（已等待 ${FirstFrameWatchdogPolicy.UHD_DECODER_STALL_MILLIS / 1000} 秒）",
+      serial,
+     )
+     return@launch
+    }
     if(failure!=null){
      if(!escalated){escalated=true;android.util.Log.i("NextTVSwitch","tune-grace ch=${current.name}#${current.number} code=${failure.code} — 先等常规预算，不跳台");continue}
      // 超时只说明「慢」，不能当成线路确定性失效（那会把好线路标死）。
@@ -700,6 +765,10 @@ class PlaybackSession(private val context:Context,initial:Channel,private val sc
   retuneJob?.cancel();requestedAutoplay=autoplay
   timeoutJob?.cancel();retryJob?.cancel();prepareJob?.cancel();stableJob?.cancel()
   val routeChanged=current.id!=channel.id||routeIndex!=index
+  // 目标分辨率必须在选择「复用/新建播放器」和看门狗预算之前定下来：
+  // targetUhd 来自线路实际记录或频道名提示，首帧之前就能用；engine.uhd 要等
+  // 解码尺寸出来，拿它判 4K 必然把起播阶段当成 SDR。
+  run{val r=channel.playbackRoutes.getOrNull(index);val k=r?.let{app.channels.resolutionClassOf(it)};val h=com.nexttv.core.data.ResolutionClass.hint(channel.name);targetUhd=(k?:h).let{it==com.nexttv.core.data.ResolutionClass.UHD4K||it==com.nexttv.core.data.ResolutionClass.UHD8K}}
   // Must be read before anything below clears `rendered`: only a tune that has
   // not painted yet may be retargeted in place.
   //
@@ -710,34 +779,51 @@ class PlaybackSession(private val context:Context,initial:Channel,private val sc
   // is already presenting (that was the MediaCodec 0xe / 「不支持该媒体或清单格式」
   // path), and a run only commits once the keys have been quiet for
   // [ZapBurstPolicy.SETTLE_MILLIS].
-  val reuseEligible=retargetInFlight&&activePlayer!=null&&!rendered
+  //
+  // 4K→4K additionally allows reusing a *painted* player behind a debug gate:
+  // rebuilding the only UHD decoder is where 2.2-2.6 s of every 4K zap goes.
+  // The transition card already covers this path, so a decoder flush behind the
+  // card is invisible. Off by default until the TV validates the reuse path.
+  activeUhdAtTune=uhd
+  // 未出画时沿用上一跳的出画分辨率类：失败那一跳不会产生新 uhd，但它留在
+  // 屏上的保留层（或过渡卡）还是原来的 4K/SDR，看门狗与卡片都要按它判。
+  outgoingUhd=retainedPlayer?.let{retainedUhd}?:if(rendered)uhd else outgoingUhd
+  val reuseRendered4k=targetUhd&&outgoingUhd&&rendered&&activePlayer!=null&&
+   sysPropInt("debug.nexttv.reuse4k",0)==1
+  val reuseEligible=(retargetInFlight&&activePlayer!=null&&!rendered)||reuseRendered4k
   // 保留画面的双层交接必须让旧播放器活着：PixelCopy 位图只是非 4K 路径的
   // 兜底，4K 上 PixelCopy 读不到 HLG 层（返回纯黑）所以 beforeRetune 为 null。
   // 以前 retained 只看位图，4K 换台时 keepOld=false，旧播放器被立即 release，
   // 旧 SurfaceView 解绑后刷成黑底——这就是「4K 切出必现黑」的直接原因。
-  // 现在只要「换台保留画面」开着且旧层真的出过画，就只 pause 不 release。
-  val retained=surfaceHasFrame&&(beforeRetune!=null||app.prefs.keepLastFrame)
+  // 现在只要「换台保留画面」开着且屏上真的还有画面（含上一次失败跳台前的
+  // 保留层），就只 pause 不 release。
+  val retained=onScreenPicture&&(beforeRetune!=null||app.prefs.keepLastFrame)
   // Software HEVC/AV1 needs far longer than a hardware decoder to paint 4K. The
   // short budget killed the exact attempt the viewer asked for and then hopped.
   // The emulator has no hardware decoder, so every tune there is slow by nature;
   // `uhd` cannot be used here because it is reset below per route change.
   val slowDecoder=softwareDecoder||manualDecoderMode=="software"||onEmulator
-  firstFrameBudgetMs=FirstFrameWatchdogPolicy.budgetMillis(retained,slowDecoder,stallTimeoutMillis)
+  // 4K targets get the wide budget from the very beginning of the tune. The old
+  // call read `uhd` (still false before the first frame) and with the retained
+  // flag it also inflated the zero-data wait to 10 s on SD tunes.
+  firstFrameBudgetMs=FirstFrameWatchdogPolicy.budgetMillis(false,slowDecoder||targetUhd,stallTimeoutMillis)
   // 软件解码 / 模拟器天然慢，必须沿用宽判死；硬件解码才允许按 1.2 s / 8 s 快速判。
   slowTune=slowDecoder
   current=channel;routeIndex=index;aspect=app.prefs.routeAspect(aspectKey(channel,index));uhdSettleJob?.cancel();uhdSettled=false
-  run{val r=channel.playbackRoutes.getOrNull(index);val k=r?.let{app.channels.resolutionClassOf(it)};val h=com.nexttv.core.data.ResolutionClass.hint(channel.name);targetUhd=(k?:h).let{it==com.nexttv.core.data.ResolutionClass.UHD4K||it==com.nexttv.core.data.ResolutionClass.UHD8K}}
   staleRendererRearms=0
   // 双槽意图必须在 tuneSerial++ 之前定下来：画面层在 tuneSerial 变化的第一帧
   // 就绑新播放器，晚一步就只能走单槽 bind（prepareLayer/resetVideoSize 把还
-  // 在屏上的旧帧清掉 → 「先闪黑、再出保留帧」）。targetUhd/previousUhd 在这
-  // 一行都已经确定，可以直接判。
+  // 在屏上的旧帧清掉 → 「先闪黑、再出保留帧」）。出画解码器是不是 4K 已由
+  // outgoingUhd 按保留层/最后解码尺寸算好，可以直接判。
   run{
-   // 与下面 retained 的判据保持一致：真的有一帧在屏 + 保留开关打开。
-   val retainIntent=surfaceHasFrame&&(beforeRetune!=null||app.prefs.keepLastFrame)
-   keepSurfaceHandoff=retainIntent&&!(targetUhd&&previousUhd)
+   // 与下面 retained 的判据保持一致：屏上真的有画面 + 保留开关打开。
+   val retainIntent=onScreenPicture&&(beforeRetune!=null||app.prefs.keepLastFrame)
+   // 只有「出画解码器真的是 4K」才禁止双槽：单 UHD 硬解块不能新旧同时占。
+   // 拿上一次路由切换时的 previousUhd 判会在 1080→4K 时误封双槽，拿 uhd 判
+   // 又会在「失败一跳把 4K 保留层留住」时误放行两个 4K 解码器。
+   keepSurfaceHandoff=retainIntent&&!(targetUhd&&outgoingUhd)
   }
-  if(routeChanged){pendingHdrTransfer=0;previousUhd=uhd;previousHdrTransfer=activeHdrTransfer;activeHdrTransfer=0;deferCancelled=false;ready=false;rendered=false;videoWidth=0;videoHeight=0;videoAspect=0f;uhd=false}
+  if(routeChanged){pendingHdrTransfer=0;previousUhd=outgoingUhd;previousHdrTransfer=activeHdrTransfer;activeHdrTransfer=0;deferCancelled=false;ready=false;rendered=false;videoWidth=0;videoHeight=0;targetVideoWidth=0;targetVideoHeight=0;videoAspect=0f;uhd=false}
   tuneSerial++
   if(beforeRetune!=null&&foreground){
    rendered=false
@@ -768,7 +854,9 @@ class PlaybackSession(private val context:Context,initial:Channel,private val sc
   // is on screen from it. Keep that player and hand it the new media source;
   // rebuilding it for every press cost a player + audio-track + surface re-init
   // and was most of the extra landing latency of a burst.
-  val reuse=reuseEligible&&retargetInFlight&&old!=null
+  // reuseRendered4k (debug) also lands here: same instance, new source, decoder
+  // flushed behind the 4K transition card.
+  val reuse=reuseEligible&&old!=null
   retargetInFlight=false
   var cached=if(replay==null&&decoderPreferences.defaultSelection)preloadPool.take(channel.id,index)else null
   // 预热的线路未必等于 preferredRoute（健康度会变）：只要同一频道有就绪的预热，
@@ -779,7 +867,7 @@ class PlaybackSession(private val context:Context,initial:Channel,private val sc
   }
   if(cached!=null&&cached.routeIndex!=index)routeIndex=cached.routeIndex
   val target=if(reuse){retargetReuses++;checkNotNull(old)} else makePlayer()
-  activePlayer=target;surfaceHasFrame=false;activePainted=false
+  activePlayer=target;playerSerial=tuneSerial;surfaceHasFrame=false;activePainted=false
   if(cached!=null){warmHits++;if(cached.ready)warmReadyHits++}else warmMisses++
   runCatching{android.util.Log.w("NextTVWarm","tune ch=${channel.name}#${channel.number} idx=$index replay=${replay!=null} cached=${cached!=null} pool=${preloadPool.existing(channel.id)?.let{"r${it.routeIndex}/ready=${it.ready}/failed=${it.failed}"}?:"none"} ready=${preloadPool.readyIds().size} entries=${preloadPool.size()} refRoute=${preloadPool.routeIndex(channel.id)}")}
   clearWarm()
@@ -812,19 +900,42 @@ class PlaybackSession(private val context:Context,initial:Channel,private val sc
     // 从不重绑 player，SurfaceView 的最后一个 buffer 仍留在合成里，画面不会被清。
     // （c405e14 把 keepSurfaceHandoff 一起置 false，等于把双槽关了、让新 player
     // 回到同一块 surface 上，旧画面才被顶掉变成石墨卡。）
-    android.util.Log.w("NextTVSwitch","release retained for →UHD tune (single codec, dual kept) prevUhd=$previousUhd ch=${channel.name}")
+    android.util.Log.w("NextTVSwitch","release retained for →UHD tune (single codec, dual kept) outUhd=$outgoingUhd ch=${channel.name}")
     runCatching{old.pause()}
     runCatching{old.release()}
-    retainedPlayer=null
+    retainedPlayer=null;retainedUhd=false
     keepSurfaceHandoff=true
    }else{
-    runCatching{old.pause()};retainedPlayer=old
+    runCatching{old.pause()};retainedPlayer=old;retainedUhd=activeUhdAtTune
     keepSurfaceHandoff=true
    }
   }
+  // 失败重试：old 是没出过画的那一跳（空壳），屏上的画面属于更早一台的保留层。
+  // 只放掉失败播放器，保留层和双槽交接不动；否则这次重试会先把唯一在屏的
+  // 画面冲掉，用户看到「失败一次之后，下一次换台先黑一下」。
+  else if(keepOld&&retainedPlayer!=null){
+   android.util.Log.w("NextTVSwitch","keep retained layer over failed tune ch=${channel.name}#${channel.number} route=$index")
+   runCatching{old?.release()}
+   // 4K 目标 + 保留层也是 4K：那块保留解码器必须现在放掉，否则单 UHD 硬解块
+   // 被它占着，新 4K 永远初始化不出画（保留层最后 buffer 仍在，画面不受影响）。
+   if(targetUhd&&retainedUhd&&uhdHandoffMode()!=2){
+    android.util.Log.w("NextTVSwitch","release retained 4K decoder over failed →UHD tune ch=${channel.name}")
+    runCatching{retainedPlayer?.pause()}
+    runCatching{retainedPlayer?.release()}
+    retainedPlayer=null;retainedUhd=false
+   }
+   keepSurfaceHandoff=true
+  }
   else{flushRetained();old?.release();keepSurfaceHandoff=false}
+  if(reuse){
+   // The same instance is about to be handed a new source: drop the listeners of
+   // the previous attempt, or every 4K retarget stacks another set on it.
+   statsListener?.let{runCatching{target.removeAnalyticsListener(it)}}
+   attemptAnalyticsListener?.let{runCatching{target.removeAnalyticsListener(it)}}
+   attemptPlayerListener?.let{runCatching{target.removeListener(it)}}
+  }
   val playbackStats=androidx.media3.exoplayer.analytics.PlaybackStatsListener(false){_,_->};statsListener=playbackStats;target.addAnalyticsListener(playbackStats)
-  target.addAnalyticsListener(object:androidx.media3.exoplayer.analytics.AnalyticsListener {
+  val attemptAnalytics=object:androidx.media3.exoplayer.analytics.AnalyticsListener {
    override fun onAudioDecoderInitialized(eventTime:androidx.media3.exoplayer.analytics.AnalyticsListener.EventTime,name:String,initializedTimestampMs:Long,initializationDurationMs:Long){
     if(target!==player||serial!=tuneSerial)return
     audioDecoderName=name
@@ -844,14 +955,16 @@ class PlaybackSession(private val context:Context,initial:Channel,private val sc
     if(target!==player||serial!=tuneSerial)return
     if(mediaLoadData.trackType==androidx.media3.common.C.TRACK_TYPE_VIDEO){
      if(videoSampleAt==0L&&!rendered)videoSampleAt=android.os.SystemClock.elapsedRealtime()
+     mediaLoadData.trackFormat?.let{f->if(f.width>0&&f.height>0){targetVideoWidth=f.width;targetVideoHeight=f.height}}
      mediaLoadData.trackFormat?.bitrate?.let{rate->if(rate>0)peakVideoBitrate=maxOf(peakVideoBitrate,rate)}
      // 首帧之前就告诉界面目标是不是 HDR：界面要靠它提前把窗口切到 HDR 显示模式，
      // 让面板的模式切换发生在遮罩下面，而不是等首帧之后才切（那时遮罩可能已撤）。
      mediaLoadData.trackFormat?.colorInfo?.colorTransfer?.takeIf{it==androidx.media3.common.C.COLOR_TRANSFER_HLG||it==androidx.media3.common.C.COLOR_TRANSFER_ST2084}?.let{pendingHdrTransfer=it;android.util.Log.w("NextTVSwitch","hdr hint transfer="+it+" ch=${current.name}#${current.number}")}
     }
    }
-  })
-  target.addListener(listen(target,serial));target.volume=1f;target.playWhenReady=foreground&&autoplay
+  }
+  attemptAnalyticsListener=attemptAnalytics;target.addAnalyticsListener(attemptAnalytics)
+  val playerListener=listen(target,serial);attemptPlayerListener=playerListener;target.addListener(playerListener);target.volume=1f;target.playWhenReady=foreground&&autoplay
   loadingJob=scope.launch{delay(500);if(serial==tuneSerial&&!ready)loading=true}
   watch(serial)
   if(cached!=null){preloadPool.adopt(cached);target.setMediaSource(cached.source);target.prepare();target.playWhenReady=foreground&&autoplay;return}

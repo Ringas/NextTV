@@ -71,10 +71,11 @@ internal class NextTvVideoRenderer(
     private var discardStartedAt = 0L
     private var discardedBeforeAccess = 0
     private var firstDiscardLogged = false
+    private var timeoutLogged = false
 
     override fun shouldDiscardDecoderInputBuffer(buffer: DecoderInputBuffer): Boolean {
         if (!awaitingRandomAccess) return super.shouldDiscardDecoderInputBuffer(buffer)
-        val randomAccess = isRandomAccessPoint(videoMime(), buffer.data, buffer.isKeyFrame)
+        val randomAccess = isRandomAccessPoint(videoMime(), buffer.data, buffer.isKeyFrame, containerMime())
         if (randomAccess) {
             awaitingRandomAccess = false
             val waited = if (discardStartedAt == 0L) 0L else SystemClock.elapsedRealtime() - discardStartedAt
@@ -88,18 +89,22 @@ internal class NextTvVideoRenderer(
         }
         val now = SystemClock.elapsedRealtime()
         if (discardStartedAt == 0L) discardStartedAt = now
-        // 1 s 是普通直播 GOP 的上限；再长就宁可先出画（并让解码器自己重同步）
-        // 也不能让用户对着上一台画面等 5 s。
-        if (now - discardStartedAt >= MAX_OPEN_GOP_WAIT_MS) {
-            awaitingRandomAccess = false
-            val waited = now - discardStartedAt
-            OpenGopState.markTimeout(waited)
-            Log.w(
-                TAG,
-                "open-GOP guard: no random-access point after " + waited +
-                    " ms, feeding samples anyway"
-            )
-            return super.shouldDiscardDecoderInputBuffer(buffer)
+        // 等到真正的起点为止。旧实现在 1 s 就放弃、把 mid-GOP 样本硬塞给解码器，
+        // 换台后的第一张画就是参考帧缺失的花屏。现在上一层保留帧一直挡着，多等
+        // 1~2 s 没有观感代价；真坏掉的线路由 8 s / 30 s 的首帧看门狗判死。
+        val waited = now - discardStartedAt
+        if (waited >= maxOpenGopWaitMillis()) {
+            if (!timeoutLogged) {
+                timeoutLogged = true
+                OpenGopState.markTimeout(waited)
+                Log.w(
+                    TAG,
+                    "open-GOP guard: still no random-access point after " + waited +
+                        " ms (limit ${maxOpenGopWaitMillis()} ms), dropping mid-GOP samples"
+                )
+            }
+            discardedBeforeAccess++
+            return true
         }
         discardedBeforeAccess++
         if (!firstDiscardLogged) {
@@ -114,15 +119,22 @@ internal class NextTvVideoRenderer(
         discardStartedAt = 0L
         discardedBeforeAccess = 0
         firstDiscardLogged = false
+        timeoutLogged = false
         super.onPositionReset(positionUs, joining, allowReadingAhead)
     }
 
     private fun videoMime(): String? =
         runCatching { getCodecInputFormat()?.sampleMimeType }.getOrNull()
 
+    /** Only MPEG-TS samples are Annex-B; other containers need the extractor flag. */
+    private fun containerMime(): String? =
+        runCatching { getCodecInputFormat()?.containerMimeType }.getOrNull()
+
+    /** 只决定「等待超时」何时记诊断；HEVC 开 GOP 的 CRA 间隔可以超过 2 s。 */
+    private fun maxOpenGopWaitMillis(): Long =
+        if (videoMime() == androidx.media3.common.MimeTypes.VIDEO_H265) 3_000L else 2_000L
+
     private companion object {
         const val TAG = "NextTVGop"
-        /** 上限只用来兜底；真正的出发点由 NAL / SEI / 提取器判定。 */
-        const val MAX_OPEN_GOP_WAIT_MS = 1000L
     }
 }

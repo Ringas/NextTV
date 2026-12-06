@@ -47,6 +47,13 @@ internal class DataPreloadPool(private val context:Context) {
   const val PLAYBACK_AFTER_REBUFFER_MS=2_500L
   /** 4K 20 s 缓冲按 40 Mbps 算要 100 MB，电视端进程扛不住，用字节预算封顶。 */
   const val PLAYBACK_TARGET_BYTES=48*1024*1024
+  /**
+   * UHD 起播多等一点缓冲再出画：40 Mbps 的 4K 首帧本来就 2~6 s，500 ms 就开播
+   * 会让渲染器一起播就撞上下一次缓冲不足。续播门槛也抬高，避免掉一次再断一次。
+   */
+  const val PLAYBACK_UHD_MIN_BUFFER_MS=5_000L
+  const val PLAYBACK_UHD_FOR_PLAYBACK_MS=1_000L
+  const val PLAYBACK_UHD_AFTER_REBUFFER_MS=3_000L
  }
 
  private val thread=HandlerThread("NextTV-media").apply{start()}
@@ -67,6 +74,19 @@ internal class DataPreloadPool(private val context:Context) {
    DataPreloadPool.PLAYBACK_AFTER_REBUFFER_MS.toInt(),
   )
   .setTargetBufferBytes(DataPreloadPool.PLAYBACK_TARGET_BYTES)
+  .build()
+ /**
+  * 4K 专用：更厚的启动/续播缓冲。字节预算在 32 位低内存电视上仍压到 48 MB，
+  * 其余给 64 MB；播放器实例按目标分辨率在两者间选择（见 PlaybackSession.makePlayer）。
+  */
+ val playbackUhdLoadControl=DefaultLoadControl.Builder()
+  .setBufferDurationsMs(
+   DataPreloadPool.PLAYBACK_UHD_MIN_BUFFER_MS.toInt(),
+   DataPreloadPool.PLAYBACK_MAX_BUFFER_MS.toInt(),
+   DataPreloadPool.PLAYBACK_UHD_FOR_PLAYBACK_MS.toInt(),
+   DataPreloadPool.PLAYBACK_UHD_AFTER_REBUFFER_MS.toInt(),
+  )
+  .setTargetBufferBytes(if(lowRam||memoryClass<192) 48*1024*1024 else 64*1024*1024)
   .build()
  // 180 ms is enough for live TS/HLS to start; a 5 s preload ceiling keeps
  // neighbor channels from holding a 4K-sized byte budget.
