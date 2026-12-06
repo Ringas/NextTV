@@ -45,9 +45,6 @@ import kotlinx.coroutines.flow.first
 import kotlin.math.roundToInt
 
 private const val EXIT_NOTICE="再按一次退出播放"
-// PixelCopy is asynchronous and a 4K surface can take longer than two frames.
-// Keep the old live surface visible until the copy really finishes.
-private const val RETAINED_FRAME_WAIT_MS=400L
 /**
  * Double-tap window for OK in replay. The first press arms a deferred pause;
  * a second press inside this window cancels it and opens the side panel, so the
@@ -94,15 +91,17 @@ private fun aspectSummary(mode:Int)=aspectName(mode)
  var priorPictureAtTune by remember{mutableStateOf(false)}
  val frameOpacity=remember{androidx.compose.animation.core.Animatable(1f)}
  val revealOpacity=remember{androidx.compose.animation.core.Animatable(1f)}
- DisposableEffect(engine,context){val activity=context as TvActivity;activity.videoFrameDiagnostics={retained.diagnostics().put("visible",retained.bitmap!=null&&keepFrame).put("opacity",frameOpacity.value).put("captureVersion",retained.captureVersion).put("surfaceHasFrame",engine.surfaceHasFrame).put("previousSurface",previousSurface).put("previousUhd",engine.previousUhd).put("priorPicture",priorPictureAtTune).put("coverCard",videoTransitionNeedsCard(keepFrame,retained.bitmap!=null||(previousSurface&&priorPictureAtTune),engine.surfaceHasFrame)&&revealOpacity.value>.01f)};onDispose{activity.videoFrameDiagnostics=null}}
+ DisposableEffect(engine,context){val activity=context as TvActivity;activity.videoFrameDiagnostics={retained.diagnostics().put("visible",retained.bitmap!=null&&keepFrame).put("opacity",frameOpacity.value).put("captureVersion",retained.captureVersion).put("surfaceHasFrame",engine.surfaceHasFrame).put("previousSurface",previousSurface).put("previousUhd",engine.previousUhd).put("outgoingUhd",engine.outgoingUhd).put("priorPicture",priorPictureAtTune).put("coverCard",videoTransitionNeedsCard(keepFrame,retained.bitmap!=null||(previousSurface&&priorPictureAtTune),engine.surfaceHasFrame)&&revealOpacity.value>.01f)};onDispose{activity.videoFrameDiagnostics=null}}
  // Only install the retain gate when keep-frame is active. A non-null
  // beforeRetune forces every zap through an async retune job; with keepFrame
  // off (emulator) that raced continuous channel changes into a black surface.
  DisposableEffect(engine,keepFrame){
   if(keepFrame){
    engine.beforeRetune={
-    priorPictureAtTune=engine.surfaceHasFrame
-    if(engine.surfaceHasFrame){
+    // 「屏上有没有画面」要按保留层算，不能只看 surfaceHasFrame：上一次换台
+    // 失败后这个记账位已被清零，但旧画面其实还在保留层上。
+    priorPictureAtTune=engine.onScreenPicture
+    if(engine.onScreenPicture){
      // 4K 8bit：dataspace 不变（全程 BT.709），合成器不会清层，旧 SurfaceView
      // 上的最后一帧能一直顶到新首帧，不需要位图。
      // 4K 10bit（HLG / HDR10）：换台时显示管线要从 BT.709 切到 BT.2020+HLG，
@@ -116,13 +115,12 @@ private fun aspectSummary(mode:Int)=aspectName(mode)
      // 这一路完全没有遮罩：面板从 BT.709 切到 BT.2020/HLG 时合成器清层，新首帧
      // 又还没到，用户看到的就是「有上一台画面 → 闪一下黑 → 出新台」。
      // SDR 拷贝只要 10~14 ms，直接每次都抓，换来 4K 方向也有遮罩。
-     run{
-      val captureVersion=retained.captureVersion
-      retained.capture(replace=true,hdrTransfer=hdrTransfer,hdrFallback=hdrFallback){!engine.rendered&&keepFrame}
-      withTimeoutOrNull(RETAINED_FRAME_WAIT_MS){snapshotFlow{retained.captureVersion>captureVersion}.first{it}}
-      if(retained.captureVersion>captureVersion)frameOpacity.snapTo(1f)
-      else retained.clear()
-     }
+     //
+     // 这里绝不等待 PixelCopy 完成（原来等 400 ms）：换台会因此晚 0~400 ms 才
+     // 开始建播放器，而且等待期间 UI 会把旧播放器绑到新层上。双槽保留层本身
+     // 就是主画面源，位图只是非 4K 路径的兜底，异步完成即可。
+     retained.capture(replace=true,hdrTransfer=hdrTransfer,hdrFallback=hdrFallback){!engine.rendered&&keepFrame}
+     frameOpacity.snapTo(1f)
     }
    }
   }else{
@@ -398,7 +396,9 @@ private fun aspectSummary(mode:Int)=aspectName(mode)
  // （双槽放旧解码器 / 就地复用 / 让 GRM 抢占）都无法在出画前保住上一帧。
  // 按用户口径退而求其次：这一路不做保帧，切台瞬间直接盖过渡卡，出画后淡出。
  // 720/1080 ↔ 4K 两个方向仍然走双槽保帧。
- val cardTune=engine.targetUhd&&engine.previousUhd
+ // 用 outgoingUhd（保留层/出画解码器的真实分辨率类）而不是 previousUhd：后者
+ // 在 1080→4K 时会拿两次切换前的值误判，把普通双槽也能保住的台盖成过渡卡。
+ val cardTune=engine.targetUhd&&engine.outgoingUhd
  val inPlaceUhd=uhdHandoffMode==1&&cardTune
   // MT5879 只有一个 UHD 视频面：UHD→UHD 时开双槽，新 4K 解码器能 start、能
   // configure、能拿到输出格式，却 30 s 一帧都不出（2026-12-05 10:23 实测）。
@@ -416,21 +416,28 @@ private fun aspectSummary(mode:Int)=aspectName(mode)
    val wantSoftware=engine.selectedDecoderId=="software"||engine.softwareVideoDecoder
    PlaybackVideoSurface(
     engine.player,engine.aspect,engine.videoAspect,retained,
-    generation=engine.tuneSerial,keepFrame=keepFrame,rendered=engine.rendered,
-    videoWidth=engine.videoWidth,videoHeight=engine.videoHeight,
-    forceSurface=engine.uhd&&!emulator&&!wantSoftware,
+    generation=engine.tuneSerial,
+    playerGeneration=engine.playerSerial,
+    keepFrame=keepFrame,rendered=engine.rendered,
+    // 首帧之前也要按 targetUhd 选 SurfaceView：等 uhd 变 true 再换 host 是在
+    // 起播瞬间把 TextureView 换成 SurfaceView，几何/缓冲都要重建，观感就是
+    // 第一下花屏或频闪。targetUhd 来自线路记录/频道名，换台时就有值。
+    videoWidth=engine.videoWidth.takeIf{it>0}?:engine.targetVideoWidth,
+    videoHeight=engine.videoHeight.takeIf{it>0}?:engine.targetVideoHeight,
+    forceSurface=(engine.uhd||engine.targetUhd)&&!emulator&&!wantSoftware,
     preferTexture=emulator,
     dualHandoff=dualHandoff,
-    // 4K 首帧实测 6.2 s（18 MB 分片），1.6 s 的看门狗会把上一台 4K 画面提前撤掉。
+    // 4K 首帧实测 6.2 s（18 MB 分片）；看门狗两段各 7 s，且第二段不再撤旧层。
     watchdogMs=sysPropInt("debug.nexttv.watchdog",when{
-     engine.uhd||engine.targetHdrHint>0 -> 5_000
+     engine.uhd||engine.targetUhd||engine.targetHdrHint>0 -> 7_000
      // 4K 之后进 1080/720：实测首帧 2.1–2.6 s。
-     engine.previousHdrTransfer==androidx.media3.common.C.COLOR_TRANSFER_HLG||engine.previousHdrTransfer==androidx.media3.common.C.COLOR_TRANSFER_ST2084 -> 3_000
+     engine.previousHdrTransfer==androidx.media3.common.C.COLOR_TRANSFER_HLG||engine.previousHdrTransfer==androidx.media3.common.C.COLOR_TRANSFER_ST2084 -> 3_500
      // 普清换台现在也走双槽：实测首帧 1.0–2.0 s，冷缓存或网关排队时会到 2.5 s。
-     else -> 2_400
+     else -> 2_800
     }).toLong(),
     inPlaceReuse=cardTune,
     onPreviousFrame={previousSurface=it},
+    onHandoffTimeout={gen->engine.handoffTimedOut(gen)},
    )
    // 双槽交接时，上一台的画面是「真的还在一层 SurfaceView 上」，不需要也不该再叠位图：
    // 位图是 PixelCopy 抓的，在部分机型上带 alpha（手机实测只有 ~8% 不透明度），

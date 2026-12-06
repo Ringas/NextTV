@@ -156,6 +156,9 @@ private const val DUAL_HANDOFF_WATCHDOG_MS = 1_600L
  sourceAspect: Float,
  retained: RetainedVideoFrame,
  generation: Int,
+ /** [tuneSerial] of [player]; older means the session is still capturing the
+  *  outgoing frame and the player does not belong to this generation yet. */
+ playerGeneration: Int = -1,
  keepFrame: Boolean,
  rendered: Boolean,
  videoWidth: Int = 0,
@@ -171,6 +174,9 @@ private const val DUAL_HANDOFF_WATCHDOG_MS = 1_600L
  /** Reuse the current slot in place without resetting it (UHD->UHD lab mode 1). */
  inPlaceReuse: Boolean = false,
  onPreviousFrame: (Boolean) -> Unit = {},
+ /** Retained picture still has no successor after both watchdog stages; ask the
+  *  session for a route/hop instead of revealing an empty layer. */
+ onHandoffTimeout: (Int) -> Unit = {},
 ) {
  val context = LocalContext.current
  val root = LocalView.current
@@ -205,7 +211,11 @@ private const val DUAL_HANDOFF_WATCHDOG_MS = 1_600L
  val resize = playerResizeMode(aspect, forceSurface)
 
  // Bind / dual handoff when the tune generation or player changes.
- LaunchedEffect(generation, player, dualHandoff, keepFrame, forceSurface, preferTexture, aspect, sourceAspect, inPlaceReuse) {
+ LaunchedEffect(generation, playerGeneration, player, dualHandoff, keepFrame, forceSurface, preferTexture, aspect, sourceAspect, inPlaceReuse) {
+  // 会话在换台时先抓旧帧、再建新播放器；这段窗口里 `player` 还是上一台那个
+  // 已暂停的实例。把它绑到新层上会把旧画面从保留层偷走（单槽开始前闪黑）。
+  // 等 playerGeneration 追上 generation 再绑。
+  if (playerGeneration >= 0 && playerGeneration != generation) return@LaunchedEffect
   val useDual = dualHandoff && keepFrame && !preferTexture
   // keepSurfaceHandoff 由 PlaybackSession 在真正 retune 之后才置位，往往晚于这一次
   // composition：generation 没变，但双槽该开了。early-return 会把这一路永久卡在单槽，
@@ -238,6 +248,10 @@ private const val DUAL_HANDOFF_WATCHDOG_MS = 1_600L
    incoming.prepareLayer(hideUntilFrame = false)
    incoming.configure(forceSurface, preferTexture, resize, sourceAspect)
    incoming.attachPlayer(player)
+   // Pin the buffer as soon as the extractor reports the format, not only after
+   // the first frame: resizing the holder during decode made the first frames
+   // use a layout-sized buffer and glitch afterwards.
+   if (videoWidth > 0 && videoHeight > 0) incoming.setVideoSize(videoWidth, videoHeight)
    // Outgoing: do not rebind the player — only keep the last buffer composed on top.
    outgoing.showRetained()
    outgoing.setMediaOverlay(true)
@@ -307,38 +321,32 @@ private const val DUAL_HANDOFF_WATCHDOG_MS = 1_600L
  // 也就是用户描述的第 1 类闪黑「先闪黑、再出保留帧」。
  //
  // 现在改成两段：
- //  - 第一段（1×watchdogMs）：只把新层重新挂载一次（release/prepare/attach），
- //    旧层及其 media-overlay 原样不动 —— 观众继续看上一台，画面不断。
- //  - 第二段（再 1×watchdogMs）：仍不出画才真的让位，保证「绝不永久卡在旧台」。
+ //  - 第一段（1×watchdogMs）：只把新层重新 sync 一次（configure/attachPlayer 都
+ //    是幂等的，不动 layer/缓冲），旧层及其 media-overlay 原样不动 —— 观众继续
+ //    看上一台，画面不断。
+ //  - 第二段（再 1×watchdogMs）：仍不出画也不撤旧层，交给会话层换线路/跳台。
  LaunchedEffect(generation, dualHandoff, rendered, retaining, watchdogMs) {
   if (!dualHandoff || !retaining || rendered) return@LaunchedEffect
   repeat(2) { stage ->
    delay(watchdogMs)
    if (rendered || generation != lastGeneration || !retaining) return@LaunchedEffect
    if (stage == 0) {
-    // 第一段：只重挂新层，旧画面（含 media-overlay）保持不动，绝不出现黑场。
+    // 第一段：只重同步新层，旧画面（含 media-overlay）保持不动，绝不出现黑场。
+    // 不能 releaseLayer()/prepareLayer()：那会把正在起播的 4K 解码器从输出面上
+    // 解绑并清空缓冲，一个马上要出首帧的播放器被重新挂载后往往再也不出帧。
+    // configure 与 attachPlayer 都是幂等的：host 已绑好时它们只做检查。
     runCatching {
      val incoming = layers[activeSlot]
-     incoming.releaseLayer()
-     incoming.prepareLayer(hideUntilFrame = false)
      incoming.configure(forceSurface, preferTexture, resize, sourceAspect)
      incoming.attachPlayer(player)
     }
     watchdogFiredGen = generation
-    android.util.Log.w("NextTVSwitch", "dual watchdog gen=$generation slot=$activeSlot -> stage1 rearm (keep retained)")
+    android.util.Log.w("NextTVSwitch", "dual watchdog gen=$generation slot=$activeSlot -> stage1 resync (keep retained)")
    } else {
-    // 第二段：旧层让位，保证不会永久停在上一台（此时多半要换线路/跳台了）。
-    val incoming = layers[activeSlot]
-    val outgoing = layers[1 - activeSlot]
-    runCatching { outgoing.releaseLayer() }
-    incoming.prepareLayer(hideUntilFrame = false)
-    incoming.configure(forceSurface, preferTexture, resize, sourceAspect)
-    incoming.attachPlayer(player)
-    incoming.setMediaOverlay(true)
-    incoming.revealLayer()
-    retaining = false
-    onPreviousFrame(false)
-    android.util.Log.w("NextTVSwitch", "dual watchdog gen=$generation slot=$activeSlot -> stage2 force visible")
+    // 第二段：仍不出画。旧层绝不撤——撤掉保留帧只会换来一张纯黑。把「这一跳
+    // 不行了」交给会话层去换线路/跳台；新 generation 到来时 bind 会自然接替。
+    onHandoffTimeout(generation)
+    android.util.Log.w("NextTVSwitch", "dual watchdog gen=$generation slot=$activeSlot -> stage2 timeout (keep retained)")
     return@LaunchedEffect
    }
   }
@@ -356,11 +364,12 @@ private const val DUAL_HANDOFF_WATCHDOG_MS = 1_600L
    update = {
     val active = layers[activeSlot]
     active.configure(forceSurface, preferTexture, resize, sourceAspect)
-    // Never re-bind the outgoing retained slot from update().
-    if (!retaining || rendered) {
+    // Never re-bind the outgoing retained slot from update(), and never bind a
+    // player from an older tune generation.
+    if ((!retaining || rendered) && (playerGeneration < 0 || playerGeneration == generation)) {
      active.attachPlayer(player)
     }
-    if (rendered && videoWidth > 0 && videoHeight > 0) {
+    if (videoWidth > 0 && videoHeight > 0) {
      active.setVideoSize(videoWidth, videoHeight)
     }
    },
