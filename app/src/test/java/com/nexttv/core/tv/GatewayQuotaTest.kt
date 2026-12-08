@@ -5,16 +5,17 @@ import org.junit.Test
 
 /**
  * 全局网关闸门的口径（全部来自 Mac 直连 192.168.9.115:1905 的实测）：
- *  - 任意 ~9 s 滑窗只放行 5 个「不同频道」，第 6 个返回 147 B 限流文案；
+ *  - 任意 ~10.5 s 滑窗只放行 5 个「不同频道」，第 6 个返回 147 B 限流文案；
  *  - 触发后必须完全静默 ≈5 s，期间每发一次都在续命；
- *  - 预热、快检、预览、自动跳台都走同一个窗口，不能各记各的账。
+ *  - 预热、快检、预览、自动跳台都走同一个窗口，不能各记各的账；
+ *  - 预热档位（configure）决定背景额度：mode 1/2 → 1 条，mode 3 → 2 条。
  */
 class GatewayQuotaTest {
  @Before fun reset(){GatewayQuota.reset()}
 
  /** 窗口与上限必须等于实测值，不能凭感觉放大。 */
  @Test fun measuredWindowAndLimit(){
-  assertEquals(9_000L,GatewayQuota.WINDOW_MILLIS)
+  assertEquals(10_500L,GatewayQuota.WINDOW_MILLIS)
   assertEquals(5,GatewayQuota.LIMIT)
  }
 
@@ -46,6 +47,7 @@ class GatewayQuotaTest {
 
  /** 跳台期间预热与快检硬关：否则等额度时又被插一条，等待会从 4 s 拖到 9 s。 */
  @Test fun failoverBlocksWarmAndBackgroundCompletely(){
+  GatewayQuota.configure(3)
   assertEquals(0L,GatewayQuota.reserveForeground("ch0",0L))
   GatewayQuota.setFailoverActive(true)
   assertFalse(GatewayQuota.reserveWarm("n1",3_000L))
@@ -64,18 +66,22 @@ class GatewayQuotaTest {
   assertTrue(GatewayQuota.windowQuiet(GatewayQuota.WINDOW_MILLIS+1))
  }
 
- /** 预热与快检共享 2 条预算，永远给前台留 3 条。 */
+ /**
+  * 双预热档（mode 3）：预热与快检共享 2 条背景预算，仍然给前台留 3 条。
+  * 窗口里 1 个在播 + 2 个预热 = 3 条，还能再落 2 台；第 3 台必须等最老一条过期。
+  */
  @Test fun warmAndBackgroundShareATwoSlotBudget(){
+  GatewayQuota.configure(3)
   assertEquals(0L,GatewayQuota.reserveForeground("ch0",0L))
-  assertTrue(GatewayQuota.reserveWarm("n1",2_500L))
-  assertTrue(GatewayQuota.reserveWarm("n2",2_600L))
-  assertFalse(GatewayQuota.reserveWarm("n3",2_700L))
-  assertFalse(GatewayQuota.reserveBackground("p1",2_800L))
-  // 窗口里 1 个在播 + 2 个预热 = 3 条，还能再落 2 台；第 3 台必须等最老一条过期。
-  assertEquals(0L,GatewayQuota.reserveForeground("ch1",3_000L))
-  assertEquals(0L,GatewayQuota.reserveForeground("ch2",5_200L))
-  assertTrue(GatewayQuota.reserveForeground("ch3",7_400L)>0L)
-  assertEquals(0L,GatewayQuota.reserveForeground("ch3",9_500L))
+  assertTrue(GatewayQuota.reserveWarm("n1",GatewayQuota.WARM_QUIET_AFTER_TUNE_MILLIS+10L))
+  assertTrue(GatewayQuota.reserveWarm("n2",GatewayQuota.WARM_QUIET_AFTER_TUNE_MILLIS+20L))
+  assertFalse(GatewayQuota.reserveWarm("n3",GatewayQuota.WARM_QUIET_AFTER_TUNE_MILLIS+30L))
+  assertFalse(GatewayQuota.reserveBackground("p1",GatewayQuota.WARM_QUIET_AFTER_TUNE_MILLIS+40L))
+  // 窗口里 1 在播 + 2 预热 = 3 条，还能再落 2 台；第 3 台要等窗口滑动。
+  assertEquals(0L,GatewayQuota.reserveForeground("ch1",GatewayQuota.WARM_QUIET_AFTER_TUNE_MILLIS+50L))
+  assertEquals(0L,GatewayQuota.reserveForeground("ch2",GatewayQuota.WARM_QUIET_AFTER_TUNE_MILLIS+60L))
+  assertTrue(GatewayQuota.reserveForeground("ch3",GatewayQuota.WARM_QUIET_AFTER_TUNE_MILLIS+70L)>0L)
+  assertEquals(0L,GatewayQuota.reserveForeground("ch3",GatewayQuota.WINDOW_MILLIS+600L))
  }
 
  /** 快检/预览在落台后 6 s 内不发。 */
@@ -120,29 +126,60 @@ class GatewayQuotaTest {
   assertTrue(GatewayQuota.hopWait("c9",at,reserveUserSlot=false)>0L)
  }
 
- /** 慢按 2.2 s/台：9 s 内 3 台一定过，第 4 台按物理上限排队（不是我们多发了）。 */
+ /** 慢按 2.2 s/台：10.5 s 内最多 5 台，2.2 s 的节奏永远不会到第 6 个。 */
  @Test fun aTwoPointTwoSecondCadenceNeverExceedsTheGateway(){
-  // 实测 2.2 s × 30 台全过：2.2 s 的节奏在任意 9 s 窗口里最多 5 条，永远不会到第 6 个。
   var at=0L
   repeat(12){i->assertEquals(0L,GatewayQuota.reserveForeground("ch$i",at));at+=2_200L}
  }
 
- /** 只有「窗口里仅剩在播那一条」时，才允许第二个预热（上下台同时预热）。 */
+ /** 只有「窗口里仅剩在播那一条」时，才允许第二个预热（双预热档）。 */
  @Test fun secondWarmOnlyWhenTheWindowOnlyHoldsThePlayingChannel(){
+  GatewayQuota.configure(3)
   assertEquals(0L,GatewayQuota.reserveForeground("ch0",0L))
-  assertTrue(GatewayQuota.reserveWarm("n1",2_500L))
-  assertTrue(GatewayQuota.reserveWarm("up1",2_600L))
+  assertTrue(GatewayQuota.reserveWarm("n1",GatewayQuota.WARM_QUIET_AFTER_TUNE_MILLIS+10L))
+  assertTrue(GatewayQuota.reserveWarm("up1",GatewayQuota.WARM_QUIET_AFTER_TUNE_MILLIS+20L))
   // 已经落过第二台之后，第三个预热必须让路。
-  assertEquals(0L,GatewayQuota.reserveForeground("ch1",3_000L))
-  assertFalse(GatewayQuota.reserveWarm("n2",3_100L))
+  assertEquals(0L,GatewayQuota.reserveForeground("ch1",GatewayQuota.WARM_QUIET_AFTER_TUNE_MILLIS+30L))
+  assertFalse(GatewayQuota.reserveWarm("n2",GatewayQuota.WARM_QUIET_AFTER_TUNE_MILLIS+40L))
  }
 
- /** 诊断串要能直接看出窗口占用与静默状态。 */
+ /** 诊断串要能直接看出窗口占用、档位与静默状态。 */
  @Test fun diagnosticsExposeTheWindow(){
   GatewayQuota.reserveForeground("ch0",0L)
   GatewayQuota.markThrottled(0L)
   val text=GatewayQuota.diagnostics(0L)
   assertTrue(text.contains("gate=1/5"))
   assertTrue(text.contains("silentMs="))
+  assertTrue(text.contains("mode="))
+ }
+
+ // ---------------- 三档动态额度 ----------------
+
+ /** mode 0（预热关）：背景额度为 0，预热与快检一律不发。 */
+ @Test fun modeZeroDisablesAllBackgroundRequests(){
+  GatewayQuota.configure(0)
+  assertEquals(0L,GatewayQuota.reserveForeground("ch0",0L))
+  assertFalse(GatewayQuota.reserveWarm("n1",3_000L))
+  assertFalse(GatewayQuota.reserveBackground("p1",7_000L))
+  assertEquals(0,GatewayQuota.configuredPreloadMode())
+ }
+
+ /** mode 1/2（单频道）：只有 1 条背景额度，第二个预热被挡。 */
+ @Test fun singleChannelModeAllowsOnlyOneWarm(){
+  GatewayQuota.configure(1)
+  assertEquals(0L,GatewayQuota.reserveForeground("ch0",0L))
+  assertTrue(GatewayQuota.reserveWarm("n1",1_000L))
+  assertFalse(GatewayQuota.reserveWarm("n2",1_100L))
+  assertEquals(1,GatewayQuota.configuredPreloadMode())
+ }
+
+ /** mode 3（双频道）：2 条背景额度，上下台两个预热都能拿到。 */
+ @Test fun dualChannelModeAllowsTwoWarms(){
+  GatewayQuota.configure(3)
+  assertEquals(0L,GatewayQuota.reserveForeground("ch0",0L))
+  assertTrue(GatewayQuota.reserveWarm("n1",1_000L))
+  assertTrue(GatewayQuota.reserveWarm("n2",1_100L))
+  assertFalse(GatewayQuota.reserveWarm("n3",1_200L))
+  assertEquals(3,GatewayQuota.configuredPreloadMode())
  }
 }

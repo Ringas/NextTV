@@ -46,11 +46,17 @@ internal class RetainedVideoFrame {
  var lastDestHeight=0;private set
  /** True when [bitmap] came from an HDR capture and therefore needs a longer cover. */
  var hdrFrame by mutableStateOf(false);private set
+ /** 这张位图是为哪一次换台（tuneSerial）抓的。-1 = 没有多可用的位图。
+  *  必须按它校验：位图抓成功一次后会一直留到 clear()，中间某跳没抓
+  *  （onScreenPicture=false 时不抓）就会把好几台之前的画面盖到屏上。 */
+ var captureGen=-1;private set
+ /** 只有抓自**本次换台**的位图才允许当兜底。 */
+ fun usableFor(gen:Int):Boolean=bitmap!=null&&captureGen==gen
  private var generation=0
  private var ticket=0
  private var inFlight=0
  private var latestNeed:(()->Boolean)?=null
- fun clear(){generation++;bitmap=null;latestNeed=null;hdrFrame=false}
+ fun clear(){generation++;bitmap=null;latestNeed=null;hdrFrame=false;captureGen=-1}
 
  /**
   * Copying an HDR (HLG / HDR10) surface into a sRGB ARGB_8888 target makes the
@@ -88,7 +94,7 @@ internal class RetainedVideoFrame {
   return output
  }
 
- fun capture(replace:Boolean=false,hdrTransfer:Int=0,hdrFallback:Int=0,stillNeeded:()->Boolean){
+ fun capture(replace:Boolean=false,hdrTransfer:Int=0,hdrFallback:Int=0,gen:Int=-1,stillNeeded:()->Boolean){
   latestNeed=stillNeeded
   if(inFlight!=0){if(replace)generation++;return}
   if(bitmap!=null&&!replace)return
@@ -115,11 +121,11 @@ internal class RetainedVideoFrame {
    lastResult=when{!success->"fail";display==null->"toneMapFail";!usable->"black";else->"success"}
    android.util.Log.w("NextTVFrame","copy hdr=$hdrTarget transfer=$hdrTransfer ${lastCaptureMs}ms result=$lastResult ${width}x$height")
    val need=latestNeed
-   if(usable&&requestedGeneration==generation&&need?.invoke()==true){bitmap=display;hdrFrame=hdrTarget;captureVersion++}
-   else if(requestedGeneration!=generation&&need?.invoke()==true)capture(replace=true,hdrTransfer=hdrTransfer,hdrFallback=hdrFallback,stillNeeded=need)
+   if(usable&&requestedGeneration==generation&&need?.invoke()==true){bitmap=display;hdrFrame=hdrTarget;captureGen=gen;captureVersion++}
+   else if(requestedGeneration!=generation&&need?.invoke()==true)capture(replace=true,hdrTransfer=hdrTransfer,hdrFallback=hdrFallback,gen=gen,stillNeeded=need)
    // 8bit 拷出来是黑的，而上一台确实是 4K：多半是 10bit 表面，改按 HLG 再拷一次。
    else if(!usable&&hdrTransfer==0&&hdrFallback>0&&requestedGeneration==generation&&need?.invoke()==true)
-    capture(replace=true,hdrTransfer=hdrFallback,hdrFallback=0,stillNeeded=need)
+    capture(replace=true,hdrTransfer=hdrFallback,hdrFallback=0,gen=gen,stillNeeded=need)
   }
   if(surface is SurfaceView&&Build.VERSION.SDK_INT>=24){
    runCatching{PixelCopy.request(surface,output,{result->finish(result==PixelCopy.SUCCESS)},Handler(Looper.getMainLooper()))}.onFailure{finish(false)}

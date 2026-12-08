@@ -12,24 +12,25 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
-import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.unit.sp
 import com.nexttv.core.data.Channel
 
 /**
- * 4K 切出过渡卡。
+ * 换台台标卡：开启「换台保留画面」后，所有档位统一的兜底。
  *
- * TCL 上 4K 走硬件视频层，PixelCopy 读不到（返回纯黑），位图保留这条路对 4K 完全
- * 无效；旧层一交出去，新层又还要 1.0–1.8 s 才出首帧，中间就是纯黑——用户看到的
- * 「4K 切出必现闪黑」。既然没有可用的旧画面，就不要假装有：改画一张暗色频道卡，
- * 让这 1–2 秒变成「我知道你在换台」，而不是「机器坏了」。
+ * 保帧优先：旧画面还留在屏上时绝不画这张卡，用户继续看上一台直到新台首帧顶上。
+ * 只有这一刻**真的没有画面**才用它顶住：
+ *  - 旧层在换台那一刻就没有帧（失败的落台、冷启动）；
+ *  - 或者旧解码器必须提前放掉（4K↔4K 单 UHD 解码块），那一帧在 0.2–0.3 s 内
+ *    就被 SurfaceFlinger 丢掉，而新台首帧还要 1–2 s。
  *
- * 只在前一路是 4K 时使用（引擎的 previousUhd），1080/720 仍然走原来的保留画面，
- * 不引入多余的黑屏闪烁。
+ * 卡上只保留频道名与状态文案。频道编号对「我在切哪一台」没有帮助，反而和
+ * 频道名抢视线，已经去掉（隐藏组的台本来也没有编号）。
+ *
+ * 背景是石墨渐变而不是纯黑：一眼能看出这是界面在换台，不是没有信号。
  */
 @Composable
-internal fun UhdTuneCard(
+internal fun TuneCard(
     channel: Channel,
     alpha: Float,
     modifier: Modifier = Modifier,
@@ -40,8 +41,6 @@ internal fun UhdTuneCard(
         modifier
             .fillMaxSize()
             .graphicsLayer { this.alpha = alpha }
-            // 石墨渐变而不是纯黑：一眼能看出这是界面，不是没有信号。
-            // 石墨渐变而不是纯黑：一眼能看出这是界面，不是没有信号。
             .background(
                 Brush.verticalGradient(
                     listOf(Color(0xFF1A1F27), Color(0xFF0D1015), Color(0xFF161A21)),
@@ -50,17 +49,8 @@ internal fun UhdTuneCard(
         contentAlignment = Alignment.Center,
     ) {
         Column(horizontalAlignment = Alignment.CenterHorizontally) {
-            // 隐藏组的台没有号码（0）：这张卡上宁可不显示，也不要摆一个「000」。
-            if (channel.number > 0) AppText(
-                channel.number.toString().padStart(3, '0'),
-                color = NextTvStyle.Muted,
-                fontSize = InteractionStyle.displayLarge,
-                fontWeight = FontWeight.Medium,
-                letterSpacing = 3.sp,
-            )
             AppText(
                 channel.name,
-                modifier = Modifier.padding(top = 10.dp),
                 color = NextTvStyle.Text,
                 fontSize = InteractionStyle.title,
             )

@@ -89,6 +89,12 @@ private fun aspectSummary(mode:Int)=aspectName(mode)
  // 换台那一刻旧 video layer 到底有没有帧。卡是否需要盖上去只看这个 + 位图，
  // 不使用 previousSurface 单独判断：一次失败的落台也会留下一个空层。
  var priorPictureAtTune by remember{mutableStateOf(false)}
+ // 台标卡兜底（所有档位通用）。开启「换台保留画面」后，只要这一跳确实没画面了
+ // 就盖台标卡：旧层本来就没帧 → 立刻盖；旧解码器被提前放掉（4K↔4K）→ 等
+ // 320 ms 让冻结帧先撑一会儿再盖；旧播放器只是 pause 的换台帧会一直在，
+ // 只在 2 s 后仍不出画时才盖（极端卡顿的最后一道保险）。
+ // 判据与时长见 VideoTransition.tuneCardTrustMs。
+ var cardFallback by remember{mutableStateOf(false)}
  val frameOpacity=remember{androidx.compose.animation.core.Animatable(1f)}
  val revealOpacity=remember{androidx.compose.animation.core.Animatable(1f)}
  DisposableEffect(engine,context){val activity=context as TvActivity;activity.videoFrameDiagnostics={retained.diagnostics().put("visible",retained.bitmap!=null&&keepFrame).put("opacity",frameOpacity.value).put("captureVersion",retained.captureVersion).put("surfaceHasFrame",engine.surfaceHasFrame).put("previousSurface",previousSurface).put("previousUhd",engine.previousUhd).put("outgoingUhd",engine.outgoingUhd).put("priorPicture",priorPictureAtTune).put("coverCard",videoTransitionNeedsCard(keepFrame,retained.bitmap!=null||(previousSurface&&priorPictureAtTune),engine.surfaceHasFrame)&&revealOpacity.value>.01f)};onDispose{activity.videoFrameDiagnostics=null}}
@@ -119,7 +125,7 @@ private fun aspectSummary(mode:Int)=aspectName(mode)
      // 这里绝不等待 PixelCopy 完成（原来等 400 ms）：换台会因此晚 0~400 ms 才
      // 开始建播放器，而且等待期间 UI 会把旧播放器绑到新层上。双槽保留层本身
      // 就是主画面源，位图只是非 4K 路径的兜底，异步完成即可。
-     retained.capture(replace=true,hdrTransfer=hdrTransfer,hdrFallback=hdrFallback){!engine.rendered&&keepFrame}
+     retained.capture(replace=true,hdrTransfer=hdrTransfer,hdrFallback=hdrFallback,gen=engine.tuneSerial){!engine.rendered&&keepFrame}
      frameOpacity.snapTo(1f)
     }
    }
@@ -181,6 +187,18 @@ private fun aspectSummary(mode:Int)=aspectName(mode)
    if(engine.rendered&&engine.tuneSerial==fadeSerial)retained.clear()
   }
  }
+ // 台标卡兜底的计时：换台后先给旧画面一段可信时间，过了这段还没出画就盖卡。
+ // 不把 rendered 放进 key —— 出画时让卡跟着 revealOpacity 一起淡出，而不是
+ // 在 rendered 的那一帧硬切消失（硬切会看到「卡 → 新画面」跳一下）。
+ LaunchedEffect(engine.tuneSerial,keepFrame,priorPictureAtTune){
+  val serial=engine.tuneSerial
+  cardFallback=false
+  if(!keepFrame||engine.rendered)return@LaunchedEffect
+  val trustMs=tuneCardTrustMs(priorPictureAtTune,engine.retainedDecoderReleased)
+  if(trustMs>0)delay(trustMs)
+  // 计时期间出画（或已经切到下一跳）就不要盖了。
+  if(!engine.rendered&&engine.tuneSerial==serial)cardFallback=true
+ }
  val digitCapacity=remember(app.channels.revision,app.channels.displayRevision,app.prefs.hideUnavailableRoutes){channelDigitCapacity(app.channels.displayChannels.maxOfOrNull{it.number}?:0)}
  val browserController=remember{BrowserController()}
  val root=remember{FocusRequester()};val actionFocus=remember{FocusRequester()}
@@ -188,7 +206,7 @@ private fun aspectSummary(mode:Int)=aspectName(mode)
  var actionFocused by remember{mutableStateOf(false)};var group by remember(engine.current.id,engine.current.group){mutableStateOf<String?>(engine.current.group.takeIf{it.isNotBlank()})}
  var actionFocusPending by remember{mutableStateOf(false)}
  var dialog by remember{mutableStateOf("")};var notice by remember{mutableStateOf("")};var digits by remember{mutableStateOf("")}
- var tick by remember{mutableLongStateOf(System.currentTimeMillis())};var hudTick by remember{mutableLongStateOf(System.currentTimeMillis())};var deadline by remember{mutableLongStateOf(System.currentTimeMillis()+InteractionStyle.infoMillis)}
+ var hudTick by remember{mutableLongStateOf(System.currentTimeMillis())};var deadline by remember{mutableLongStateOf(System.currentTimeMillis()+InteractionStyle.infoMillis)}
  var requestActions by remember{mutableIntStateOf(0)};var sideGeneration by remember{mutableIntStateOf(0)};var digitGeneration by remember{mutableIntStateOf(0)}
  var exitNoticeEpoch by remember{mutableIntStateOf(0)}
  var seekFeedback by remember{mutableStateOf<ReplaySeekFeedback?>(null)}
@@ -286,15 +304,18 @@ private fun aspectSummary(mode:Int)=aspectName(mode)
  LaunchedEffect(Unit){root.requestFocus();var lastMinute=System.currentTimeMillis()/60000;var lastClockMode=app.prefs.playerClockMode
   while(true){
    if(!foregroundUi){delay(500);continue}
-   val now=System.currentTimeMillis();tick=now
+   val now=System.currentTimeMillis()
    val mode=app.prefs.playerClockMode
    val minute=now/60000
    if(mode!=lastClockMode){lastClockMode=mode;hudTick=now}
    if(mode==PLAYER_CLOCK_ALWAYS){if(minute!=lastMinute)hudTick=now}
    else if(mode==PLAYER_CLOCK_HOURLY||mode==PLAYER_CLOCK_HALF_HOURLY)hudTick=now
    lastMinute=minute
-   if(bars&&tick>=deadline&&dialog.isBlank())hideBars()
-   // Progress needs 4 Hz only while controls are visible; idle HUD is minute/1 Hz.
+   if(bars&&now>=deadline&&dialog.isBlank())hideBars()
+   // 这个协程只负责「OSD 自动收起」和「常显时钟的刷新时机」，不再写任何被
+   // composition 读取的状态。以前它每 250 ms 写一次 tick、tick 又作为参数传给
+   // PlayerBottomBar，等于把整个播放页（台标卡、提示层、侧栏判断…）按 4 Hz 重组。
+   // 现在时钟由 PlayerBottomBar 自持，重组范围收敛到那条底栏。
    delay(if(bars||actionsVisible)250 else 1000)
   }
  }
@@ -385,30 +406,49 @@ private fun aspectSummary(mode:Int)=aspectName(mode)
   // 模拟器 / 软解走单槽 TextureView，不启用 dual。
   // keepSurfaceHandoff is false for UHD→UHD (outgoing decoder released for the
   // single hardware codec); dual overlay would only cover the incoming paint with black.
-  val uhdHandoffMode=uhdHandoffMode()
   // 4K→4K 就地复用：旧画面还留在同一块 surface/合成层里，绝对不能盖石墨卡，
   // 否则用户看到的是「正在连接」，而不是上一台 4K。
   // 只有「上一台是 4K 且这一台也是 4K」才就地复用同一块 surface。
  // 必须用 targetUhd 而不是 engine.uhd：后者是上一次解码尺寸，换出 4K 之后仍是 true，
  // 会让 4K→1080/720 也跳过 prepareLayer（resetVideoSize），把 4K 的 holder 尺寸
  // 带进下一台，起播 1–3 帧几何/缓冲错位（观感就是频闪/花屏）。
- // 4K HDR ↔ 4K HDR：MT5879 只有一个 UHD 解码块 + 一块 UHD 视频面，实测三条路
- // （双槽放旧解码器 / 就地复用 / 让 GRM 抢占）都无法在出画前保住上一帧。
- // 按用户口径退而求其次：这一路不做保帧，切台瞬间直接盖过渡卡，出画后淡出。
- // 720/1080 ↔ 4K 两个方向仍然走双槽保帧。
- // 用 outgoingUhd（保留层/出画解码器的真实分辨率类）而不是 previousUhd：后者
- // 在 1080→4K 时会拿两次切换前的值误判，把普通双槽也能保住的台盖成过渡卡。
- val cardTune=engine.targetUhd&&engine.outgoingUhd
- val inPlaceUhd=uhdHandoffMode==1&&cardTune
+ // 4K HDR ↔ 4K HDR 曾经是「盖过渡卡、不保帧」的唯一一档。电视实测（相邻
+ // CCTV4K ↔ CCTV8K，上下键）12/12 全部保帧成功：先 pause+release 旧解码器、
+ // 旧层只 showRetained() 冻结最后一帧、新解码器绑另一层，单解码器 + 双图层
+ // 就够了。所以过渡卡全面停用，这一档也走双槽保帧。
+ // 保留 cardTune 这个变量名（恒 false）是为了让下游几处判据（位图兜底、
+ // inPlaceReuse、coverNeedsCard）保持原结构，将来要回退只改 needsTuneCard 即可。
+ val cardTune=false
   // MT5879 只有一个 UHD 视频面：UHD→UHD 时开双槽，新 4K 解码器能 start、能
   // configure、能拿到输出格式，却 30 s 一帧都不出（2026-12-05 10:23 实测）。
-  // 单槽就地复用同一块 surface 才能出画，所以 4K 进台时强制单槽。
-  // 双槽交接不再只给 HDR：SDR→SDR 走单槽时必须 prepareLayer()（resetVideoSize +
-  // 重新 attach），这几步会让承载着上一台最后一帧的 Surface 掉一次 buffer，
-  // 观感就是每次换台「闪一下 / 频闪」。双槽路径（旧层 showRetained 保帧 + 新层
-  // 出首帧后再 reveal）在 4K→1080 上早已实测零黑场，因此对所有热换台统一启用。
-  // 唯一例外是 4K→4K：MT5879 只有一个 UHD 解码块，必须就地复用单槽。
-  val dualHandoff=keepFrame&&!emulator&&engine.keepSurfaceHandoff&&!cardTune
+  // 双槽只给「跨分辨率类 / 跨 HDR 格式」的换台：这两类会破坏旧帧 buffer
+  // （holder 尺寸重置 / 面板 dataspace 切换清层），需要两块 layer 隔开解码与保帧。
+  // 同为 SDR 的 720p↔1080p 走单槽 + pause 即可保帧：省一层解码器、少一次 Z 序
+  // 交接，起播更快。这是 IPTV 播放器的行业惯用法，也是用户实测口径。
+  // 双槽交接现在对所有换台默认开启（`debug.nexttv.dualsdr=0` 可退回旧规则做 A/B）。
+  //
+  // 原因是实测：单槽路径靠「旧 player pause 后最后一帧留在 Surface buffer 上」，
+  // 但 attach 新 player 时必须先 clearVideoSurfaceView 把旧生产者断开，SurfaceFlinger
+  // 随即丢弃最后一帧；下一轮换台开头 flushRetained() 又会 release 掉屏上那台的
+  // player，同样丢帧。两条路都让「保帧」只值 0.2–0.3 s，而新台首帧要 1–2 s，
+  // 中间就是用户说的「所有层级换台都黑 1 秒」。
+  //
+  // 双槽则不同：旧台留在自己那块 layer 上、player 只 pause 不 release，生产者
+  // 一直连着，最后一帧就一直被合成。代价是多一块 SurfaceView 和一次 Z 序交接，
+  // 但这是唯一能真正保住画面的做法。
+  // 双槽默认**全面停用**，所有换台统一走单槽。
+  //
+  // 双槽的理论优势（旧台留在自己那块 layer 上继续合成）在 TCL MT5879 上做不到可靠：
+  //  - GONE 的空闲层复用时拿不到输出面，新解码器一帧都不吐，屏上锁死在上一台；
+  //  - 常热 VISIBLE 的空闲层是 OPAQUE 黑块，直接把另一块盖成纯黑（visibleRegion 整屏）；
+  //  - alpha=0 被 HWC 忽略，translation 移出屏又等价 GONE；
+  //  - 层序调整（removeView/addView）会重建 Surface，新 Surface 层反而跑到最上面。
+  // 而单槽 + keepBuffer 本来就够用：同一块 Surface 不清生产者，旧帧留在 buffer 里等
+  // 新台首帧，没有层序、没有重建 —— 720/1080 档实测能一直保住上一台画面。
+  // 需要时 `debug.nexttv.dualsdr=1` 可重新打开双槽做实验。
+  // 注：needsDualHandoff() 保留下来只供单测锁行为，不再参与实际决策。
+  val needsDual=sysPropInt("debug.nexttv.dualsdr",0)!=0
+  val dualHandoff=keepFrame&&!emulator&&engine.keepSurfaceHandoff&&!cardTune&&needsDual
   androidx.compose.runtime.SideEffect{android.util.Log.w("NextTVSwitch","card-state keep=$keepFrame emu=$emulator dual=$dualHandoff prevHdr=${engine.previousHdrTransfer} rendered=${engine.rendered} cancel=${engine.deferCancelled} bmp=${retained.bitmap!=null} prevSurf=$previousSurface prior=$priorPictureAtTune surfFrame=${engine.surfaceHasFrame}")}
   PlaybackVideoFrame(engine.aspect,engine.videoAspect){
    // True hardware UHD only: never pin Surface on emulator or when software is
@@ -435,7 +475,10 @@ private fun aspectSummary(mode:Int)=aspectName(mode)
      // 普清换台现在也走双槽：实测首帧 1.0–2.0 s，冷缓存或网关排队时会到 2.5 s。
      else -> 2_800
     }).toLong(),
-    inPlaceReuse=cardTune,
+    // 就地复用是 4K HDR↔HDR 过渡卡时代的产物（卡盖着时复用同一块 surface 起播）。
+    // 卡停用后这一档改走双槽，必须显式关掉，否则会跳过 prepareLayer 让 4K 的
+    // holder 尺寸带进下一台。cardTune 恒 false，这里写死 false 与之保持一致。
+    inPlaceReuse=false,
     onPreviousFrame={previousSurface=it},
     onHandoffTimeout={gen->engine.handoffTimedOut(gen)},
    )
@@ -446,25 +489,48 @@ private fun aspectSummary(mode:Int)=aspectName(mode)
    // 换台那一刻旧层是否有帧，以 beforeRetune 抓的 priorPictureAtTune 为准：
    // previousSurface 是异步回调，bind 之后才置 true，中间那一帧会误判成
    // 「没有保留画面」而叠上带 alpha 的位图 —— 用户看到的就是「先闪黑、再出保留帧」。
-   retained.bitmap?.takeIf{keepFrame&&!priorPictureAtTune&&!cardTune}?.let{frame->androidx.compose.foundation.Image(frame.asImageBitmap(),null,Modifier.fillMaxSize().graphicsLayer{alpha=frameOpacity.value}.background(Color.Black),contentScale=playbackContentScale(engine.aspect))}
+   // 单槽路径：新 player attach 到同一层时 clearVideoSurfaceView 会把旧帧 buffer
+   // 清掉，位图是唯一兜底。所以单槽（!dualHandoff）时即使 priorPictureAtTune=true
+   // （换台那刻旧层有帧）也必须叠位图 —— 旧层马上就没了。
+   // 双槽路径保留原判据：旧层 showRetained 真的还在屏，叠带 alpha 的位图反而压黑。
+   // 位图必须属于**这一次换台**：以前只看 bitmap!=null，一次抓拍成功后就一直留着，
+   // 后续某跳没抓到（onScreenPicture=false 时根本不抓）就会把好几台之前的画面
+   // 当作兜底图盖上去 —— 用户看到的「保留画面其实是别的频道」有一部分就是它。
+   retained.bitmap?.takeIf{keepFrame&&!cardTune&&retained.usableFor(engine.tuneSerial)&&(!dualHandoff||!priorPictureAtTune)}?.let{frame->androidx.compose.foundation.Image(frame.asImageBitmap(),null,Modifier.fillMaxSize().graphicsLayer{alpha=frameOpacity.value}.background(Color.Black),contentScale=playbackContentScale(engine.aspect))}
   }
   // 4K 切出：旧层是硬件视频层，交出去就是黑的，位图也拷不出来（PixelCopy 返回纯黑）。
   // 1080/720 偶现闪黑是另一条：保留帧抓拍超时被信掉后，兜底画的是纯黑 Box。
   //
-  // 卡只在「真的一张画面都没有」时出现。早期这里带了一个 `engine.previousUhd`
-  // 的无条件触发，结果是：双层交接已经把 4K 旧画面留在屏上、位图也抓到了可用帧
-  // （实测 previousSurface=true、captureResult=success、variation=184），深色卡
-  // 却照样盖上去 0.45–0.9 s —— 用户看到的「4K 切出必现闪黑」就是这张卡。
-  // 所以判据只看这一刻有没有可显示的画面：位图、或者「换台那一刻旧层确实有帧」
-  // 且在屏的保留层。previousUhd 只影响切台时走哪条保留路径，不再决定是否盖卡。
-  val hasRetainedPicture=retained.bitmap!=null||(previousSurface&&priorPictureAtTune)||dualHandoff
-  val coverNeedsCard=cardTune||videoTransitionNeedsCard(keepFrame,hasRetainedPicture,engine.surfaceHasFrame)
+  // 台标卡只在「这一刻真的一张画面都没有」时出现，且对所有档位一视同仁
+  // （720 / 1080 / 4K 都用同一张卡兜底，不再只给 4K）。
+  //
+  // 判据不能只看 `dualHandoff`：双槽只说明「打算把旧帧留在保留层上」，不代表
+  // 那一帧还在。换台那一刻旧层本来就没帧（失败的落台、冷启动）时，双槽照样
+  // 成立，但屏上什么都没有 —— 以前 `|| dualHandoff` 把这种情形也当成「有画面」，
+  // 卡被抑制，用户看到的就是纯黑。
+  // 现在按「换台那一刻到底有没有帧」算：priorPictureAtTune + 保留层仍在
+  // （双槽刚 bind、previousSurface 还没回调的那一两帧也算在屏）。单槽保帧
+  // （debug.nexttv.dualsdr=0 的 A/B 档）由 keepSurfaceHandoff 覆盖。
+  // 「有没有上一台画面」只认两件有身份的事实：
+  //  1. 位图确实抓自**这一次**换台（usableFor(tuneSerial)）；
+  //  2. 画面层按 frameGen 校验过「这一层屏上的帧就是观众刚才在看的那一代」
+  //     之后回报的 previousSurface。
+  // 以前这里还 OR 了 dualHandoff / keepSurfaceHandoff —— 那是「打算保留」的意图，
+  // 不是事实。旧帧早就不在（换台失败、被跳台打断、层被回收）时它们仍是 true，
+  // 于是卡被抑制、屏上只剩一块陈旧层里别的频道的画面。
+  // 但「那一层有帧」不等于「那一帧还在屏上」：4K↔4K 必须先 pause+release 旧解码器
+  // （MT5879 只有一个 UHD 硬解块），生产者一断，SurfaceFlinger 在 0.2–0.3 s 内就把
+  // 最后那个 buffer 丢掉。此时 previousSurface 仍是 true，卡被抑制 —— 用户看到的是
+  // 「CCTV17→CCTV16(4K)→CCTV15(4K)」中间那段纯黑（实测 screencap mean=0.0、无卡）。
+  // 所以解码器已释放的换台一律认为「没有可显示的上台画面」，立刻交给台标卡。
+  val hasRetainedPicture=retained.usableFor(engine.tuneSerial)||(previousSurface&&!engine.retainedDecoderReleased)
+  val coverNeedsCard=cardTune||cardFallback||videoTransitionNeedsCard(keepFrame,hasRetainedPicture,engine.surfaceHasFrame)
   if(coverNeedsCard){
    val cardAlpha=if(cardTune&&!engine.rendered)1f else if(app.prefs.reduceMotion)(if(engine.rendered)0f else 1f) else revealOpacity.value
-   if(cardAlpha>0.01f)UhdTuneCard(engine.current,cardAlpha,subtitle=engine.failoverHint.ifBlank{"正在切换"})
+   if(cardAlpha>0.01f)TuneCard(engine.current,cardAlpha,subtitle=engine.cardSubtitle())
   }
   Box(Modifier.fillMaxSize().pointerInput(Unit){awaitPointerEventScope{var secondaryHeld=false;while(true){val event=awaitPointerEvent(PointerEventPass.Initial);if(event.type==PointerEventType.Press&&event.buttons.isSecondaryPressed){secondaryHeld=true;showBars(true)};if(secondaryHeld){event.changes.forEach{it.consume()};if(event.type==PointerEventType.Release)secondaryHeld=false};if(actionsVisible&&(event.type==PointerEventType.Press||event.type==PointerEventType.Scroll))deadline=System.currentTimeMillis()+InteractionStyle.actionsMillis}}}.pointerInput(side,bars){detectTapGestures(onLongPress={showBars(true)},onTap={if(side||actionsVisible)dismissOverlays()else openSide()})})
-  if(engine.loading&&!engine.waitingForNetwork&&!dualHandoff&&!cardTune&&!(engine.quietRecovery&&(engine.surfaceHasFrame||retained.bitmap!=null||previousSurface))&&engine.error.isBlank())Column(Modifier.align(Alignment.Center).padding(horizontal=36.dp,vertical=24.dp),horizontalAlignment=Alignment.CenterHorizontally){if(app.prefs.reduceMotion)AppText("◌",fontSize=InteractionStyle.title,color=androidx.compose.ui.graphics.Color.White)else TvLoadingRing(Modifier.size(42.dp));AppText("正在连接…",shadow=androidx.compose.ui.graphics.Shadow(Color.Black,androidx.compose.ui.geometry.Offset(0f,1f),4f),fontSize=InteractionStyle.body,color=androidx.compose.ui.graphics.Color.White,modifier=Modifier.padding(top=12.dp))}
+  if(engine.loading&&!engine.waitingForNetwork&&!dualHandoff&&!cardTune&&!coverNeedsCard&&!(engine.quietRecovery&&(engine.surfaceHasFrame||retained.bitmap!=null||previousSurface))&&engine.error.isBlank())Column(Modifier.align(Alignment.Center).padding(horizontal=36.dp,vertical=24.dp),horizontalAlignment=Alignment.CenterHorizontally){if(app.prefs.reduceMotion)AppText("◌",fontSize=InteractionStyle.title,color=androidx.compose.ui.graphics.Color.White)else TvLoadingRing(Modifier.size(42.dp));AppText("正在连接…",shadow=androidx.compose.ui.graphics.Shadow(Color.Black,androidx.compose.ui.geometry.Offset(0f,1f),4f),fontSize=InteractionStyle.body,color=androidx.compose.ui.graphics.Color.White,modifier=Modifier.padding(top=12.dp))}
   // Never leave a bare black screen: a network outage or a placeholder error
   // must always explain itself and say what happens next.
   val panelText=engine.error.ifBlank{ if(engine.waitingForNetwork)"网络已断开，正在等待网络恢复…" else "" }
@@ -480,7 +546,7 @@ private fun aspectSummary(mode:Int)=aspectName(mode)
   }
   if(bars&&dialog!="播放详情"){
   Box(Modifier.align(Alignment.BottomCenter).fillMaxWidth().height((LocalConfiguration.current.screenHeightDp*.42f).dp).playerScrim())
-  PlayerBottomBar(engine,tick,actionsVisible,actionFocus,onActionFocus={actionFocused=it;if(it){consumeOkUp=false;longOk=false;actionFocusPending=false}},onAction={perform(it)},modifier=Modifier.align(Alignment.BottomCenter).onSizeChanged{bottomPanelHeight=it.height})
+  PlayerBottomBar(engine,actionsVisible,actionFocus,onActionFocus={actionFocused=it;if(it){consumeOkUp=false;longOk=false;actionFocusPending=false}},onAction={perform(it)},modifier=Modifier.align(Alignment.BottomCenter).onSizeChanged{bottomPanelHeight=it.height})
  }
   val clockMode=app.prefs.playerClockMode
   // A clock the viewer explicitly turned on is not an action overlay: information
@@ -528,8 +594,15 @@ private fun aspectSummary(mode:Int)=aspectName(mode)
  }
 }
 
-@Composable private fun PlayerBottomBar(engine:PlaybackSession,now:Long,actionsVisible:Boolean,action:FocusRequester,onActionFocus:(Boolean)->Unit,onAction:(String)->Unit,modifier:Modifier=Modifier){
+@Composable private fun PlayerBottomBar(engine:PlaybackSession,actionsVisible:Boolean,action:FocusRequester,onActionFocus:(Boolean)->Unit,onAction:(String)->Unit,modifier:Modifier=Modifier){
  val app=App.get()
+ // 底栏自持时钟：hh:mm 说明文字与直播进度条只需要秒级刷新，之前由播放页按 250 ms
+ // 传进来，代价是整个播放页跟着重组。拖动/操作行可见时（actionsVisible）才回到
+ // 250 ms —— 回放的进度条此时可能正在被连续拖动。
+ var clockNow by remember{mutableLongStateOf(System.currentTimeMillis())}
+ LaunchedEffect(actionsVisible){
+  while(true){delay(if(actionsVisible)250L else 1_000L);clockNow=System.currentTimeMillis()}
+ }
  // A held key outruns the decoder: show the channel the viewer has stepped onto
  // (zapTarget) instead of the one still on screen, so the OSD tracks the key.
  val zapPreview=engine.zapTarget
@@ -581,14 +654,14 @@ private fun aspectSummary(mode:Int)=aspectName(mode)
        if(current!=null){val liveNow=engine.replay==null&&!(engine.ready&&!engine.player.playWhenReady)
        InfoBadge(if(engine.ready&&!engine.player.playWhenReady)"已暂停"else if(engine.replay!=null)"回放中"else"直播中",tone=if(liveNow)BadgeTone.Live else BadgeTone.Neutral,onMedia=true);AppText("${Ui.hhmm(current.start)}–${Ui.hhmm(current.stop)}"+(next?.let{" · 接下来 ${Ui.hhmm(it.start)} ${it.title}"}?:""),Modifier.weight(1f).padding(start=7.dp),fontSize=InteractionStyle.captionSmall,color=NextTvStyle.MediaMuted,maxLines=1,overflow=TextOverflow.Ellipsis)}
       }
-      val progress=if(engine.replay!=null)playbackFraction(engine.player.currentPosition,timelineDuration)else programmeProgress(current,now)
+      val progress=if(engine.replay!=null)playbackFraction(engine.player.currentPosition,timelineDuration)else programmeProgress(current,clockNow)
       if(engine.replay!=null)ReplayTimeline(engine.player.currentPosition,timelineDuration,actionsVisible,replaySeek,replayInput,returnToAction={runCatching{replayActionReturn[0].requestFocus()}},onSeek={engine.seekReplay(it)},modifier=Modifier.fillMaxWidth().padding(top=5.dp).height(3.dp))
       else Box(Modifier.fillMaxWidth().padding(top=5.dp).height(3.dp).background(if(current==null)Color.Transparent else NextTvStyle.MediaTrack,androidx.compose.foundation.shape.CircleShape)){if(current!=null)Box(Modifier.fillMaxWidth(progress).fillMaxHeight().background(NextTvStyle.MediaFill,androidx.compose.foundation.shape.CircleShape))}
      }
     }
     val clock:@Composable (Modifier)->Unit={m->Column(m.height(identityHeight),horizontalAlignment=Alignment.End,verticalArrangement=Arrangement.Center){
-      AppText(Ui.hhmm(now),Modifier.fillMaxWidth(),fontSize=InteractionStyle.clock,fontWeight=FontWeight.SemiBold,color=NextTvStyle.MediaText,maxLines=1,textAlign=androidx.compose.ui.text.style.TextAlign.End,lineHeight=InteractionStyle.clock)
-      AppText("${Ui.weekday(now)} ${Ui.monthDay(now)}",Modifier.fillMaxWidth().padding(top=2.dp*scale),fontSize=InteractionStyle.captionSmall,fontWeight=FontWeight.Medium,color=NextTvStyle.MediaMuted,maxLines=1,textAlign=androidx.compose.ui.text.style.TextAlign.End)
+      AppText(Ui.hhmm(clockNow),Modifier.fillMaxWidth(),fontSize=InteractionStyle.clock,fontWeight=FontWeight.SemiBold,color=NextTvStyle.MediaText,maxLines=1,textAlign=androidx.compose.ui.text.style.TextAlign.End,lineHeight=InteractionStyle.clock)
+      AppText("${Ui.weekday(clockNow)} ${Ui.monthDay(clockNow)}",Modifier.fillMaxWidth().padding(top=2.dp*scale),fontSize=InteractionStyle.captionSmall,fontWeight=FontWeight.Medium,color=NextTvStyle.MediaMuted,maxLines=1,textAlign=androidx.compose.ui.text.style.TextAlign.End)
     }}
     if(programmeWidth<200.dp*scale)Column(Modifier.fillMaxWidth(),verticalArrangement=Arrangement.spacedBy(9.dp)){
      Row(Modifier.fillMaxWidth(),verticalAlignment=Alignment.CenterVertically){identity(Modifier.weight(1f));clock(Modifier.width(clockWidth).padding(start=8.dp))}

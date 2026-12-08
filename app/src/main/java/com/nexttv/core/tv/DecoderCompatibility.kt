@@ -95,6 +95,25 @@ internal fun emulatorSoftwareEligible(mime:String?,codecs:String?,width:Int,heig
  return true
 }
 
+/**
+ * 4K H.264 must never reach the vendor AVC decoder on MT5879.
+ *
+ * `OMX.MS.AVC.Decoder` declares `size max="4096x2304"` in media_codecs.xml, so
+ * media3 accepts the format and configures it; `MediaCodec.configure()` then
+ * throws `IllegalArgumentException` (native_configure). The real damage comes
+ * after: the OMX component is left wedged and **every later H.264 tune in the
+ * same process dies with DECODER_INIT_FAILED** — measured on the TCL box, one
+ * 4K AVC 江苏卫视 tune killed six consecutive 720p/1080p channels until the app
+ * was force-stopped. The stream is unplayable either way, so refusing it up
+ * front costs nothing and keeps the AVC component healthy for the next tune.
+ *
+ * HEVC 4K stays allowed: `OMX.MS.HEVC.Decoder` really does decode it (measured
+ * 3840x2160 HLG first frame in 2.1s). `debug.nexttv.avc4k=1` re-enables the
+ * legacy behaviour for A/B on a box whose AVC decoder genuinely handles UHD.
+ */
+internal fun uhdAvcRefused(mime:String?,width:Int,height:Int):Boolean =
+ mime=="video/avc"&&(height>=2160||width>=3840)
+
 internal object DecoderCompatibility {
  fun renderers(context:Context,preferences:DecoderPreferences=DecoderPreferences(),videoPrewarm:Boolean=false,onEmulator:Boolean=LaunchPolicy.isEmulator(),preferredName:(String)->String?={null}):DefaultRenderersFactory =
   // allowUhdSoftware only when the user explicitly forced software for this mime,

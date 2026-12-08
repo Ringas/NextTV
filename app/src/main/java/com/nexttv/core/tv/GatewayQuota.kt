@@ -33,11 +33,21 @@ import kotlinx.coroutines.ensureActive
  * 请求不会再开一条新额度，和网关的计数方式一致。
  */
 internal object GatewayQuota {
-    /** 实测的滑窗长度（5 条通过 / 第 6 条拒绝 / 静默 5 s 恢复）。 */
-    const val WINDOW_MILLIS = 9_000L
+    /**
+     * 实测窗口：Mac 直连 1905 逐条记录，5 个不同频道填满后第 6 个被拒；
+     * 9.5 s 时第 6 个仍被拒、10 s 时放行。原来写 9_000 会在 9–10 s 的临界区
+     * 提前放行第 6 个、正好撞上限流，故放到 10_500（留 0.5 s 抖动余量）。
+     */
+    const val WINDOW_MILLIS = 10_500L
     /** 实测允许的不同频道数：第 6 个就被拒，所以应用侧最多占 5。 */
     const val LIMIT = 5
-    /** 预热 + 快检 + 预览共享的窗口预算；5 - 2 = 3 条永远留给前台。 */
+    /**
+     * 以下三个是 mode 1/2（单频道预热）的默认值，保留 public 供测试与回退对照。
+     * 实际运行值由 [configure] 按档位改写，见 [warmLimit]/[backgroundBudget]/
+     * [warmStartMaxOccupancy]。网关窗口是 5 条：in 播放 1 + 前台预留 3 = 4，
+     * 背景（预热+快检）只有 1 条余量；mode 3 双预热占用 2 条，前台留给 2 条，
+     * 靠 [AutoRecoveryPolicy.fastLimit] 把快跳压到 1 台来腾挪。
+     */
     const val BACKGROUND_BUDGET = 1
     /**
      * 落台之后这么久之内不做任何预热。
@@ -84,6 +94,33 @@ internal object GatewayQuota {
     const val MAX_WAIT_MILLIS = WINDOW_MILLIS + 200L
 
     enum class Kind { FOREGROUND, WARM, BACKGROUND }
+
+    // ---- 按预热档位动态的三档额度 ----
+    // 默认等于 mode 1/2（单频道）的常量值，未调用 configure 时行为与旧版一致。
+    private var warmLimit = WARM_LIMIT
+    private var backgroundBudget = BACKGROUND_BUDGET
+    private var warmStartMaxOccupancy = WARM_START_MAX_OCCUPANCY
+    private var configuredMode = 1
+
+    /**
+     * 按「换台预加载」档位重设背景额度。必须在设置变化时调用（见
+     * [PlaybackSession.applyPreloadSetting]），否则 mode 3 的双预热会被单频道
+     * 的固定额度挡死、名不副实。
+     *
+     * - mode 0（关闭）：背景额度 0，预热与快检全部不发；
+     * - mode 1/2（下一台/上一台）：1 条背景额度，预热 1 台；
+     * - mode 3（上下台）：2 条背景额度，预热 2 台。
+     */
+    internal fun configure(preloadMode: Int) = synchronized(lock) {
+        configuredMode = preloadMode.coerceIn(0, 3)
+        when (configuredMode) {
+            0 -> { warmLimit = 0; backgroundBudget = 0; warmStartMaxOccupancy = 0 }
+            3 -> { warmLimit = 2; backgroundBudget = 2; warmStartMaxOccupancy = 2 }
+            else -> { warmLimit = WARM_LIMIT; backgroundBudget = BACKGROUND_BUDGET; warmStartMaxOccupancy = WARM_START_MAX_OCCUPANCY }
+        }
+    }
+
+    internal fun configuredPreloadMode(): Int = synchronized(lock) { configuredMode }
 
     private class Entry(val key: String, val at: Long, val kind: Kind)
 
@@ -169,10 +206,10 @@ internal object GatewayQuota {
         if (tuneInFlight) return false
         if (now < silencedUntil) return false
         if (entries.any { it.key == key }) { lastWarmAt = now; return true }
-        if (now - lastForegroundAt < WARM_QUIET_AFTER_TUNE_MILLIS) return false
-        if (backgroundCount() >= BACKGROUND_BUDGET) return false
-        if (entries.count { it.kind == Kind.WARM } >= WARM_LIMIT) return false
-        if (entries.size > WARM_START_MAX_OCCUPANCY) return false
+     if (now - lastForegroundAt < WARM_QUIET_AFTER_TUNE_MILLIS) return false
+     if (backgroundCount() >= backgroundBudget) return false
+     if (entries.count { it.kind == Kind.WARM } >= warmLimit) return false
+     if (entries.size > warmStartMaxOccupancy) return false
         if (entries.size >= LIMIT) return false
         entries.add(Entry(key, now, Kind.WARM))
         lastWarmAt = now
@@ -185,9 +222,9 @@ internal object GatewayQuota {
         if (failoverActive) return false
         if (now < silencedUntil) return false
         if (entries.any { it.key == key }) { lastBackgroundAt = now; return true }
-        if (now - lastForegroundAt < BACKGROUND_QUIET_AFTER_TUNE_MILLIS) return false
-        if (backgroundCount() >= BACKGROUND_BUDGET) return false
-        if (entries.count { it.kind == Kind.BACKGROUND } >= BACKGROUND_LIMIT) return false
+     if (now - lastForegroundAt < BACKGROUND_QUIET_AFTER_TUNE_MILLIS) return false
+     if (backgroundCount() >= backgroundBudget) return false
+     if (entries.count { it.kind == Kind.BACKGROUND } >= BACKGROUND_LIMIT) return false
         if (entries.size >= LIMIT) return false
         entries.add(Entry(key, now, Kind.BACKGROUND))
         lastBackgroundAt = now
@@ -278,7 +315,8 @@ internal object GatewayQuota {
         val silenced = silenceRemaining(now)
         "gate=${entries.size}/${LIMIT} fg=${entries.count { it.kind == Kind.FOREGROUND }}" +
             " warm=${entries.count { it.kind == Kind.WARM }} bg=${entries.count { it.kind == Kind.BACKGROUND }}" +
-            " hops=${hopTimes.size} silentMs=$silenced" + (if (failoverActive) " fo=1" else " fo=0")
+            " hops=${hopTimes.size} silentMs=$silenced mode=$configuredMode wl=$warmLimit bb=$backgroundBudget" +
+            (if (failoverActive) " fo=1" else " fo=0")
     }
 
     internal fun reset() {
@@ -290,6 +328,11 @@ internal object GatewayQuota {
             lastBackgroundAt = Long.MIN_VALUE / 2
             silencedUntil = Long.MIN_VALUE / 2
             failoverActive = false
+            // 档位回到默认（单频道），保证单测之间隔离；生产路径由 configure 重设。
+            configuredMode = 1
+            warmLimit = WARM_LIMIT
+            backgroundBudget = BACKGROUND_BUDGET
+            warmStartMaxOccupancy = WARM_START_MAX_OCCUPANCY
         }
     }
 
