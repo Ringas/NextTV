@@ -89,8 +89,17 @@ class PlaybackSession(private val context:Context,initial:Channel,private val sc
  private val failoverTried=java.util.HashSet<String>()
  private var failoverJob:Job?=null
  private var failoverQuotaWaits=0
- /** 过渡卡副标题：巡航段显示「正在寻找可用频道 N/5」，其余时候为空。 */
+ /** 过渡卡副标题：区分限流、重试、跳台三态，避免限流时显示假的跳台进度。 */
  var failoverHint by mutableStateOf("");private set
+ /** 等待态：限流静默 / 原位重试 / 跳台巡航。卡副标题据此生成，互斥且不会串台。 */
+ private enum class WaitReason { NONE, THROTTLED, RETRYING, HOPPING }
+ private var waitReason by mutableStateOf(WaitReason.NONE)
+ internal fun cardSubtitle():String = when(waitReason){
+  WaitReason.THROTTLED -> "线路繁忙，稍后自动恢复"
+  WaitReason.RETRYING -> "正在重试，请稍候"
+  WaitReason.HOPPING -> failoverHint
+  WaitReason.NONE -> "正在切换"
+ }
  /** 本次起播走的是软件解码/模拟器：看门狗必须沿用宽判死，不能按 1.2 s 判。 */
  private var slowTune=false
  // A gateway refuses sessions that arrive in a burst (it answers a text error
@@ -159,6 +168,14 @@ class PlaybackSession(private val context:Context,initial:Channel,private val sc
  var previousHdrTransfer by mutableIntStateOf(0);private set
  /** True when the outgoing player was paused for dual-slot keep-frame (not released). */
  var keepSurfaceHandoff by mutableStateOf(false);private set
+ /**
+  * 本次换台是否已经把出画解码器放掉了（只有 4K↔4K 会）。
+  *
+  * 放掉之后旧图层上那一帧只值 0.2–0.3 s：SurfaceFlinger 丢掉最后一个 buffer，
+  * 而新 4K 首帧要 1–2 s。界面据此在 [tuneCardTrustMs] 之后改用台标卡兜底，
+  * 而不是让用户盯着纯黑。没有放掉的换台（旧播放器只 pause）帧会一直留在保留层上。
+  */
+ var retainedDecoderReleased by mutableStateOf(false);private set
  /** True when the route we are tuning into is expected to be 4K/8K (route class or name hint).
   *  Distinct from [uhd], which only reflects the *decoded* size and stays stale until the new
   *  channel reports its format. */
@@ -377,6 +394,20 @@ class PlaybackSession(private val context:Context,initial:Channel,private val sc
  fun trimMemory(){warmJob?.cancel();clearWarm();preloader.clearFailures()}
  private fun clearWarm(){preloadPool.clear()}
  private var prepareJob:Job?=null;private var warmJob:Job?=null;private var retryJob:Job?=null;private var loadingJob:Job?=null;private var timeoutJob:Job?=null;private var watchSerial=0
+ /**
+  * 首帧回调丢失的兜底收口：只做「让这一台被认定为已出画」必需的状态收尾，
+  * 不重复 listener 里那套记账（线路成功、健康度、格式历史），避免兜底路径
+  * 与真实回调重复记账。真正的揭幕由 PlaybackVideoSurface 观察 rendered 完成。
+  */
+ private fun forceRevealOnLostCallback(serial:Int){
+  if(closed||serial!=tuneSerial||rendered)return
+  rendered=true;activePainted=true;surfaceHasFrame=true;firstFrameAt=android.os.SystemClock.elapsedRealtime();firstFrameMs=firstFrameAt-tuneStarted
+  error="";recovering=false;failureInfo=null;loading=false;quietRecovery=false
+  GatewayQuota.setTuneInFlight(false);GatewayQuota.setFailoverActive(false)
+  recoveryBudget.pause();preloadPool.releaseBorrowed();timeoutJob?.cancel();loadingJob?.cancel();warmJob?.cancel()
+  scope.launch{delay(96);if(!closed)flushRetained()}
+  android.util.Log.w("NextTVSwitch","forced-reveal ch=${current.name}#${current.number} frameMs=$firstFrameMs reason=callback-lost")
+ }
  // Merged zap burst: the destination the viewer asked for, plus the timer that
  // executes it once the presses stop.
  private var burstAnchor:Channel?=null;private var burstSteps=0;private var lastBurstPressAt=0L;private var lastBurstGapMs=-1L
@@ -417,9 +448,9 @@ class PlaybackSession(private val context:Context,initial:Channel,private val sc
  }
  /** 一轮故障结束：成功出画、用户自己换台、手动重试，都从这里归零。 */
  private fun resetAutoHopWindow(){
-  failoverJob?.cancel();failoverJob=null
+  failoverJob?.cancel();failoverJob=null;waitReason=WaitReason.NONE
   failoverHops=0;failoverQuotaWaits=0;failoverTried.clear()
-  failoverHint=""
+  failoverHint="";waitReason=WaitReason.NONE
   quietRecovery=false
  }
  private fun waitForNetwork(){
@@ -547,7 +578,7 @@ class PlaybackSession(private val context:Context,initial:Channel,private val sc
     }
    }
   }
-  override fun onRenderedFirstFrame(){if(!valid())return;rendered=true;activePainted=true;/* dual-slot HDR: let UI reveal incoming before releasing the paused outgoing player */scope.launch{delay(96);if(!closed)flushRetained()};failoverJob?.cancel();failoverJob=null;failoverHops=0;failoverTried.clear();failoverHint="";failoverQuotaWaits=0;GatewayQuota.setFailoverActive(false);GatewayQuota.setTuneInFlight(false);sourceRetries=0;serverBusyRetries=0;error="";recovering=false;if(zapTarget?.id==current.id)zapTarget=null;failureInfo=null;surfaceHasFrame=true;recordVideoAspect(target.videoSize.width,target.videoSize.height,target.videoSize.pixelWidthHeightRatio);quietRecovery=false;currentRoute?.let(RouteHealth::markPlaybackSuccess);RouteFailureJournal.clear(routeKey(current,routeIndex));recentFailures.clear();recoveryBudget.pause();lastVideoFormat=target.videoFormat;paintedFormatKey=formatKey(target.videoFormat);staleRendererRearms=0;pendingHdrTransfer=0;activeHdrTransfer=target.videoFormat?.colorInfo?.colorTransfer?.takeIf{it==C.COLOR_TRANSFER_HLG||it==C.COLOR_TRANSFER_ST2084}?:0;target.videoFormat?.let{decoderHistory.success(routeKey(current,routeIndex),it.sampleMimeType.orEmpty(),decoderName)};lastGoodRoutes[current.id]=routeKey(current,routeIndex);preloadPool.releaseBorrowed();val frameNow=android.os.SystemClock.elapsedRealtime();firstFrameAt=frameNow;firstFrameMs=frameNow-tuneStarted;android.util.Log.w("NextTVSwitch","tune-phase ch=${current.name}#${current.number} fbMs=${if(firstByteAt>0L)firstByteAt-tuneStarted else -1L} readyMs=${if(readyAt>0L)readyAt-tuneStarted else -1L} frameMs=${frameNow-tuneStarted} pullMs=${startupPullMillis} decodeMs=${startupDecodeMillis} route=$routeIndex");timeoutJob?.cancel();loadingJob?.cancel();loading=false;stableJob?.cancel();stableJob=scope.launch{delay(30000);if(valid()&&target.isPlaying){exhausted.clear();recoveryBudget.reset();videoFailedRoutes.clear();resetAutoHopWindow();recovery.reset(routeIndex);replayRecovery.reset(replayRoutes().indexOf(routeIndex))}};warmJob?.cancel()
+  override fun onRenderedFirstFrame(){if(!valid())return;rendered=true;activePainted=true;/* dual-slot HDR: let UI reveal incoming before releasing the paused outgoing player */scope.launch{delay(96);if(!closed)flushRetained()};failoverJob?.cancel();failoverJob=null;failoverHops=0;failoverTried.clear();failoverHint="";waitReason=WaitReason.NONE;failoverQuotaWaits=0;GatewayQuota.setFailoverActive(false);GatewayQuota.setTuneInFlight(false);sourceRetries=0;serverBusyRetries=0;error="";recovering=false;if(zapTarget?.id==current.id)zapTarget=null;failureInfo=null;surfaceHasFrame=true;recordVideoAspect(target.videoSize.width,target.videoSize.height,target.videoSize.pixelWidthHeightRatio);quietRecovery=false;currentRoute?.let(RouteHealth::markPlaybackSuccess);RouteFailureJournal.clear(routeKey(current,routeIndex));recentFailures.clear();recoveryBudget.pause();lastVideoFormat=target.videoFormat;paintedFormatKey=formatKey(target.videoFormat);staleRendererRearms=0;pendingHdrTransfer=0;activeHdrTransfer=target.videoFormat?.colorInfo?.colorTransfer?.takeIf{it==C.COLOR_TRANSFER_HLG||it==C.COLOR_TRANSFER_ST2084}?:0;target.videoFormat?.let{decoderHistory.success(routeKey(current,routeIndex),it.sampleMimeType.orEmpty(),decoderName)};lastGoodRoutes[current.id]=routeKey(current,routeIndex);preloadPool.releaseBorrowed();val frameNow=android.os.SystemClock.elapsedRealtime();firstFrameAt=frameNow;firstFrameMs=frameNow-tuneStarted;android.util.Log.w("NextTVSwitch","tune-phase ch=${current.name}#${current.number} fbMs=${if(firstByteAt>0L)firstByteAt-tuneStarted else -1L} readyMs=${if(readyAt>0L)readyAt-tuneStarted else -1L} frameMs=${frameNow-tuneStarted} pullMs=${startupPullMillis} decodeMs=${startupDecodeMillis} route=$routeIndex");timeoutJob?.cancel();loadingJob?.cancel();loading=false;stableJob?.cancel();stableJob=scope.launch{delay(30000);if(valid()&&target.isPlaying){exhausted.clear();recoveryBudget.reset();videoFailedRoutes.clear();resetAutoHopWindow();recovery.reset(routeIndex);replayRecovery.reset(replayRoutes().indexOf(routeIndex))}};warmJob?.cancel()
    if(uhd){
     uhdSettled=false;uhdSettleJob?.cancel();clearWarm()
     uhdSettleJob=scope.launch{
@@ -688,6 +719,15 @@ class PlaybackSession(private val context:Context,initial:Channel,private val sc
     val bytes=synchronized(this@PlaybackSession){byteCount}
     if(bytes>lastBytes){lastBytes=bytes;lastDataAt=now}
     if(runCatching{target.bufferedPosition>0}.getOrDefault(false))lastDataAt=now
+    // 回调丢失兜底：解码器已 ready、videoSize 已知、且确实收到字节，说明这一帧
+    // 已经解出来，只是 onRenderedFirstFrame 没回调（r8 实测冻屏 60s+）。继续等
+    // 首帧判死会把正常台当坏台跳掉。只兜非 4K：4K 冷启 2.6–6.2 s，3.2 s 阈值
+    // 会误揭一个还没画帧的空层（反而制造黑屏）；4K 交给宽预算与 UHD stall。
+    if(!rendered&&!targetUhd&&ready&&videoWidth>0&&lastBytes>0L&&
+     FrameRevealPolicy.revealWithoutCallback(now-tuneStarted,true,videoWidth)){
+     forceRevealOnLostCallback(serial)
+     return@launch
+    }
     val failure=FirstFrameWatchdogPolicy.failure(
      now-started,now-lastDataAt,firstFrameBudgetMs,
      firstByteSeen=lastBytes>0,
@@ -717,7 +757,15 @@ class PlaybackSession(private val context:Context,initial:Channel,private val sc
    }
   }
  }
- fun applyPreloadSetting(){warmJob?.cancel();clearWarm();preloader.clearFailures();warmJob=scope.launch{warm()}}
+ fun applyPreloadSetting(){
+  // 档位变化必须同步给全局闸门：mode 3 的双预热、mode 0 的全关都靠这里放行，
+  // 否则 configure 永不生效、设置项形同虚设。
+  // 注意：这里不调 reset() —— 那会清掉限流静默期和前台记账，让 App 误以为窗口
+  // 空了而放行请求、撞上服务端限流。旧档位已占的预热额度会随窗口自然过期，
+  // clearWarm() 停掉预热循环即可，无需也不该清空整个窗口。
+  GatewayQuota.configure(app.prefs.preloadMode)
+  warmJob?.cancel();clearWarm();preloader.clearFailures();warmJob=scope.launch{warm()}
+ }
  fun playReplay(channel:Channel,program:Program):Boolean{recoveryBudget.reset();videoFailedRoutes.clear();resetAutoHopWindow();val i=preferredReplayRoute(channel,program,System.currentTimeMillis());if(i<0)return false;resumePosition=0;pendingPosition=null;replay=program;current=channel;replayRecovery.reset(replayRoutes().indexOf(i));exhausted.clear();recovery.reset(i);attempt(channel,i);return true}
  fun returnLive(){replay=null;tune(current)}
  fun tune(channel:Channel){cancelZapBurst();retargetInFlight=false;direction=1;lastManualZapAt=android.os.SystemClock.elapsedRealtime();tuneChannel(channel)}
@@ -821,7 +869,17 @@ class PlaybackSession(private val context:Context,initial:Channel,private val sc
    // 只有「出画解码器真的是 4K」才禁止双槽：单 UHD 硬解块不能新旧同时占。
    // 拿上一次路由切换时的 previousUhd 判会在 1080→4K 时误封双槽，拿 uhd 判
    // 又会在「失败一跳把 4K 保留层留住」时误放行两个 4K 解码器。
-   keepSurfaceHandoff=retainIntent&&!(targetUhd&&outgoingUhd)
+   // 只有 4K HDR↔4K HDR（needsTuneCard）才禁止双槽：那是唯一单 UHD/HLG
+   // 硬解块无法同时跑两路的组合。4K SDR 机型实测可双槽、4K SDR↔4K HDR
+   // 用户希望保帧，都要放行 keepSurfaceHandoff，否则画面层会锁死在单槽
+   // （attach 新 player 时 clearVideoSurfaceView 清掉旧帧 → 闪黑）。
+   // 现在 needsTuneCard 已恒为 false（4K HLG↔HLG 实测也能保帧），所以这里
+   // 直接跟随 retainIntent —— 只要用户要保帧且屏上有画面，就放开双槽交接。
+   // 不要在这里再叠一层 needsTuneCard 判断：那会让 HLG↔HLG 重新退回单槽。
+   keepSurfaceHandoff=retainIntent
+   // 每一跳重新记账：只有下面 attemptPrepared 里真的放掉了旧解码器才置 true。
+   // 界面用它决定台标卡是「立刻盖」还是「等 320 ms 再盖」。
+   retainedDecoderReleased=false
   }
   if(routeChanged){pendingHdrTransfer=0;previousUhd=outgoingUhd;previousHdrTransfer=activeHdrTransfer;activeHdrTransfer=0;deferCancelled=false;ready=false;rendered=false;videoWidth=0;videoHeight=0;targetVideoWidth=0;targetVideoHeight=0;videoAspect=0f;uhd=false}
   tuneSerial++
@@ -892,7 +950,10 @@ class PlaybackSession(private val context:Context,initial:Channel,private val sc
    val handoffMode=uhdHandoffMode()
    // Mode 2 keeps the outgoing decoder alive on purpose (lab comparison): GRM must
    // preempt it, which costs ~5 s and often kills both codecs.
-   if(targetUhd&&handoffMode!=2){
+   // 判据必须是「双方都是 4K」：1080→4K 的旧解码器不占 UHD 块，放掉它只会让
+   // 旧图层立刻丢帧（SurfaceFlinger 0.2–0.3 s 内丢最后一帧），而新 4K 首帧
+   // 要 1–2 s —— 用户实测「所有层级换台都黑 1 秒」就是从这里来的。
+   if(needsEarlyDecoderRelease(targetUhd,outgoingUhd)&&handoffMode!=2){
     // MT5879 只有一个 UHD HEVC 硬解块：旧解码器活着时，新 4K 必须等 GRM 抢占，
     // 实测要 5 s 左右，而且经常把新旧两路一起打死（old AVC 0x80001013 + new
     // HEVC 0x80001000）。所以这里必须立刻放掉旧解码器。
@@ -905,6 +966,7 @@ class PlaybackSession(private val context:Context,initial:Channel,private val sc
     runCatching{old.release()}
     retainedPlayer=null;retainedUhd=false
     keepSurfaceHandoff=true
+    retainedDecoderReleased=true
    }else{
     runCatching{old.pause()};retainedPlayer=old;retainedUhd=activeUhdAtTune
     keepSurfaceHandoff=true
@@ -918,11 +980,12 @@ class PlaybackSession(private val context:Context,initial:Channel,private val sc
    runCatching{old?.release()}
    // 4K 目标 + 保留层也是 4K：那块保留解码器必须现在放掉，否则单 UHD 硬解块
    // 被它占着，新 4K 永远初始化不出画（保留层最后 buffer 仍在，画面不受影响）。
-   if(targetUhd&&retainedUhd&&uhdHandoffMode()!=2){
+   if(needsEarlyDecoderRelease(targetUhd,retainedUhd)&&uhdHandoffMode()!=2){
     android.util.Log.w("NextTVSwitch","release retained 4K decoder over failed →UHD tune ch=${channel.name}")
     runCatching{retainedPlayer?.pause()}
     runCatching{retainedPlayer?.release()}
     retainedPlayer=null;retainedUhd=false
+    retainedDecoderReleased=true
    }
    keepSurfaceHandoff=true
   }
@@ -1002,6 +1065,7 @@ class PlaybackSession(private val context:Context,initial:Channel,private val sc
    val delayMs=AutoRecoveryPolicy.SERVER_BUSY_RETRY_DELAY_MILLIS*attemptNo
    serverBusyRetries++
    quietRecovery=true;loading=true;error=""
+   waitReason=WaitReason.RETRYING
    GatewayQuota.setFailoverActive(true)
    android.util.Log.w("NextTVSwitch","busy-retry#$attemptNo in ${delayMs}ms ${current.name}#${current.number} reason=$message")
    retryJob?.cancel()
@@ -1010,7 +1074,7 @@ class PlaybackSession(private val context:Context,initial:Channel,private val sc
     if(closed||serial!=tuneSerial||!foreground)return@launch
     GatewayQuota.setFailoverActive(false)
     if(offline()||networkLost){waitForNetwork();return@launch}
-    quietRecovery=false
+    quietRecovery=false;waitReason=WaitReason.NONE
     attempt(current,routeIndex,requestedAutoplay)
    }
    return
@@ -1023,11 +1087,15 @@ class PlaybackSession(private val context:Context,initial:Channel,private val sc
    // 一次请求都在给它续命，实测 0.9/1.8 s 的重试把暂停拖到 9.1/18.1 s。
    GatewayQuota.markThrottled()
    quietRecovery=true;loading=true;error=""
+   // 限流是原位等待，不是跳台：必须清掉上一轮残留的假进度「正在寻找可用频道 N/5」，
+   // 并让卡副标题显示「线路繁忙，稍后自动恢复」，而不是误导用户以为在跳台。
+   failoverHint=""
+   waitReason=WaitReason.THROTTLED
    retryJob?.cancel()
    retryJob=scope.launch{
     delay(AutoRecoveryPolicy.THROTTLE_RETRY_DELAY_MILLIS)
     if(closed||serial!=tuneSerial||!foreground)return@launch
-    quietRecovery=false
+    quietRecovery=false;waitReason=WaitReason.NONE
     if(offline()||networkLost){waitForNetwork();return@launch}
     attempt(current,routeIndex,requestedAutoplay)
    }
@@ -1107,7 +1175,7 @@ class PlaybackSession(private val context:Context,initial:Channel,private val sc
  private fun beginFailover(channel:Channel,message:String,serial:Int){
   val now=android.os.SystemClock.elapsedRealtime()
   val idle=if(lastBurstPressAt<=0L)Long.MAX_VALUE else now-lastBurstPressAt
-  when(AutoRecoveryPolicy.hopPhase(failoverHops,idle)){
+  when(AutoRecoveryPolicy.hopPhase(failoverHops,idle,app.prefs.preloadMode)){
    AutoRecoveryPolicy.HopPhase.NONE->{giveUpFailover(channel,message);return}
    AutoRecoveryPolicy.HopPhase.WAIT->{
     // 用户可能还在连按：这一轮先不说话。等他停手 2.5 s 后以巡航段继续，
@@ -1122,7 +1190,7 @@ class PlaybackSession(private val context:Context,initial:Channel,private val sc
    }
    else->{}
   }
-  val phase=AutoRecoveryPolicy.hopPhase(failoverHops,idle)
+  val phase=AutoRecoveryPolicy.hopPhase(failoverHops,idle,app.prefs.preloadMode)
   failoverTried+=channel.id
   val next=nextFailoverTarget(channel)
   if(next==null){giveUpFailover(channel,message);return}
@@ -1136,7 +1204,10 @@ class PlaybackSession(private val context:Context,initial:Channel,private val sc
    failoverQuotaWaits++
   }else failoverQuotaWaits=0
   failoverHops++
-  if(phase==AutoRecoveryPolicy.HopPhase.CRUISE)failoverHint=AutoRecoveryPolicy.hopSubtitle(failoverHops-1)
+  // 跳台是 HOPPING 态：快跳段 failoverHint 为空 → 卡副标题回退「正在切换」，
+  // 巡航段填入「正在寻找可用频道 N/5」。与限流/重试态互斥，不会串台。
+  waitReason=WaitReason.HOPPING
+  failoverHint=if(phase==AutoRecoveryPolicy.HopPhase.CRUISE)AutoRecoveryPolicy.hopSubtitle(failoverHops-1) else ""
   android.util.Log.w("NextTVSwitch","hop#$failoverHops ${phase.name} ${channel.name}#${channel.number} -> ${next.name}#${next.number} wait=${wait}ms reason=$message")
   // 跳台期间绝不留下 error：非空 + startLive 会直接把用户踢回首页，那是比红卡
   // 更刺眼的「不无感」。
@@ -1179,7 +1250,7 @@ class PlaybackSession(private val context:Context,initial:Channel,private val sc
   * 说清两件事：试了几个频道、下一步该怎么办。
   */
  private fun giveUpFailover(channel:Channel,message:String){
-  quietRecovery=false;failoverHint=""
+  quietRecovery=false;failoverHint="";waitReason=WaitReason.NONE
   GatewayQuota.setFailoverActive(false)
   runCatching{player.pause()}
   val tried=failoverTried.size
@@ -1214,7 +1285,7 @@ class PlaybackSession(private val context:Context,initial:Channel,private val sc
   if(channels.isEmpty())return
   direction=if(delta<0)-1 else 1
   // 用户按键夺回方向盘：取消还在等额度/等停手的自动跳台。
-  failoverJob?.cancel();failoverJob=null
+  failoverJob?.cancel();failoverJob=null;waitReason=WaitReason.NONE
   GatewayQuota.setFailoverActive(false)
   val now=android.os.SystemClock.elapsedRealtime()
   lastManualZapAt=now
@@ -1243,7 +1314,7 @@ class PlaybackSession(private val context:Context,initial:Channel,private val sc
  fun zapTo(channel:Channel){
   if(closed)return
   direction=1
-  failoverJob?.cancel();failoverJob=null
+  failoverJob?.cancel();failoverJob=null;waitReason=WaitReason.NONE
   lastManualZapAt=android.os.SystemClock.elapsedRealtime()
   burstAnchor=null;burstSteps=0;zapTarget=null;zapPreviewJob?.cancel()
   // A drawer row change that lands while the previous row is still preparing is
@@ -1470,6 +1541,10 @@ class PlaybackSession(private val context:Context,initial:Channel,private val sc
   attempt(current,routeIndex,true)
  }
  private suspend fun warm(){
+  // 每轮预热都同步档位：应用启动时 applyPreloadSetting 未必被调用过，
+  // 而 mode 3 双预热 / mode 0 全关都依赖闸门按档位放行。configure 幂等，
+  // 且不动已有记账，重复调用安全。
+  GatewayQuota.configure(app.prefs.preloadMode)
   // 换台进行中只做 OSD 预览，不碰网关：预热邻居会在一次长按里叠出好几路
   // 会话，正是把上游打成限流（返回错误文本）的那股流量。
   if(zapping())return
@@ -1534,7 +1609,7 @@ class PlaybackSession(private val context:Context,initial:Channel,private val sc
  fun selectAutomaticAudio(){player.trackSelectionParameters=player.trackSelectionParameters.buildUpon().clearOverridesOfType(C.TRACK_TYPE_AUDIO).build()}
  fun selectAudio(group:Tracks.Group,index:Int){player.trackSelectionParameters=player.trackSelectionParameters.buildUpon().setOverrideForType(TrackSelectionOverride(group.mediaTrackGroup,listOf(index))).build()}
  fun setForeground(value:Boolean){if(foreground==value||closed)return;foreground=value
-  if(!value){failoverJob?.cancel();failoverJob=null;GatewayQuota.setFailoverActive(false);val pendingRetune=retuneJob?.isActive==true;retuneJob?.cancel();stableJob?.cancel();resumeMain=if(pendingRetune||waitingForNetwork)requestedAutoplay else player.playWhenReady;if(!pendingRetune&&replay!=null&&player.currentPosition>0)resumePosition=player.currentPosition;if(LaunchPolicy.resetOnReturn(context))player.stop()else player.pause();prepareJob?.cancel();retryJob?.cancel();recovering=false;clearWarm();preloader.clearFailures();warmJob?.cancel();timeoutJob?.cancel()}
+  if(!value){failoverJob?.cancel();failoverJob=null;waitReason=WaitReason.NONE;GatewayQuota.setFailoverActive(false);val pendingRetune=retuneJob?.isActive==true;retuneJob?.cancel();stableJob?.cancel();resumeMain=if(pendingRetune||waitingForNetwork)requestedAutoplay else player.playWhenReady;if(!pendingRetune&&replay!=null&&player.currentPosition>0)resumePosition=player.currentPosition;if(LaunchPolicy.resetOnReturn(context))player.stop()else player.pause();prepareJob?.cancel();retryJob?.cancel();recovering=false;clearWarm();preloader.clearFailures();warmJob?.cancel();timeoutJob?.cancel()}
   else if(waitingForNetwork)resumeAfterNetworkWait()
   else{recoveryBudget.reset();if(player.playbackState==Player.STATE_IDLE||player.playerError!=null||(!ready&&!rendered)){pendingPosition=if(replay!=null)resumePosition else null;attempt(current,routeIndex,resumeMain)}else if(resumeMain){player.play();if(!ready)watch(tuneSerial);warmJob=scope.launch{delay(150);warm()}}}
  }

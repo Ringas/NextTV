@@ -204,9 +204,16 @@ private suspend fun LazyListState.revealFocusRow(index: Int, animated: Boolean =
  val epgChannelList=remember(channels){LazyListState((channels.indexOfFirst{it.id==candidateId}-2).coerceAtLeast(0))}
  val epgChannelRequests=remember(channels){mutableStateMapOf<String,FocusRequester>()}
  val requests=remember{mutableStateMapOf<String,FocusRequester>()};val groupRequests=remember(categories){categories.map{FocusRequester()}}
- val days=remember(candidate.id,app.epg.revision,now){app.epg.availableDays(candidate)}
+ // EPG 派生数据按「小时桶」失效，而不是按 15 s 的时钟失效。
+ // 以前 days / epgPrograms 的 remember key 里带了 now，时钟一跳就把整份可用日期
+ // 和当天节目表重算一遍（真实成本在 availableDays / programsForDay 里的线性扫描），
+ // 而 15 s 内节目表根本不会变。用小时桶：跨日边界最多晚 1 小时才失效，且 EPG
+ // 本身每次刷新都会 bump revision，双重兜底。时钟仍保留 15 s 一跳——它只驱动
+ // 进度条与「正在播出」标记，那些确实需要走动。
+ val epgHour=now/3_600_000L
+ val days=remember(candidate.id,app.epg.revision,epgHour){app.epg.availableDays(candidate)}
  LaunchedEffect(days){if(epgDay !in days)epgDay=0}
- val epgPrograms=remember(candidate,epgDay,app.epg.revision,now){app.epg.programsForDay(candidate,epgDay)}
+ val epgPrograms=remember(candidate,epgDay,app.epg.revision,epgHour){app.epg.programsForDay(candidate,epgDay)}
  val initialProgram=epgPrograms.indexOfFirst{it.stop>now}.coerceAtLeast(0)
  val epgList=remember(candidate.id,epgDay){LazyListState(initialProgram)}
  var epgFocusStart by remember(candidate.id,epgDay){mutableStateOf<Long?>(null)}

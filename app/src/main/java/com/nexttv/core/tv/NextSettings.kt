@@ -91,8 +91,8 @@ private typealias SettingsEntry = SettingsRowData
   category=="播放"->listOf(
    SettingsEntry(START_PAGE,if(p.startLive)LIVE_PAGE else HOME_PAGE,"「主页」打开频道首页。「直播」直接播放上次观看的频道，找不到时播放列表中的第一个频道。",{edit=START_PAGE}),
    SettingsEntry("隐藏异常线路",if(p.hideUnavailableRoutes)"开启"else"关闭","后台探测线路，默认开启：首页空闲时快速检查，播放中低并发小批量巡检。超时线路先标记疑似，确认后才隐藏；隐藏线路每 8 秒复测，恢复后自动显示。",{p.hideUnavailableRoutes=!p.hideUnavailableRoutes;changed()},false),
-   SettingsEntry("换台预加载",listOf("关闭","下一台","上一台","上下台")[p.preloadMode],"提前准备相邻频道；「上下台」会同时预加载上一台和下一台，会增加网络与内存占用。",{edit="换台预加载"}),
-   SettingsEntry("换台保留画面",if(p.keepLastFrame)"开启"else"关闭","切换频道或线路时保留上一画面，直到新画面出现。",{p.keepLastFrame=!p.keepLastFrame;changed()},false),
+   SettingsEntry("换台预加载",listOf("关闭","下一台","上一台","上下台")[p.preloadMode],"提前准备相邻频道以加快起播；预热决定新画面多快出现，「换台保留画面」决定等待期间看到什么。「上下台」会同时预热两个方向，同网关窗口下连续跳转到新频道时可能变慢。",{edit="换台预加载"}),
+   SettingsEntry("换台保留画面",if(p.keepLastFrame)"开启"else"关闭","切换频道或线路时保留上一画面，直到新画面出现；上一画面确实留不住（如 4K↔4K）时显示台标卡，不再黑屏等待。与换台预加载独立生效。",{p.keepLastFrame=!p.keepLastFrame;changed()},false),
    SettingsEntry("时间显示",playerClockTitle(p.playerClockMode),"设置播放器右上角时间：隐藏、始终显示、每小时显示或每半小时显示。",{edit="时间显示"}))
   category=="频道与外观"->listOf(
    SettingsEntry("频道合并",mergeModeLabel(p.mergeSimilarMode),"合并名字相近的频道，4K/8K 按实测分辨率各占一张卡。",{edit="频道合并"},false),

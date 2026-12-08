@@ -119,9 +119,28 @@ internal object AutoRecoveryPolicy {
      *
      * [hops] 是本轮故障已经跳过的台数，[idleMillis] 是最后一次按键距今多久。
      */
-    fun hopPhase(hops: Int, idleMillis: Long): HopPhase = when {
+    /**
+     * 快跳阶段允许的跳台数，随「换台预加载」档位下调。
+     *
+     * 原注释的公式「1 次用户换台 + 3 跳 = 4 条，留 1 条给用户」只在预热关闭时
+     * 成立。预热开启时窗口已被「在播 1 + 预热 N」占住，3 快跳会把用户下一次
+     * 按键挤到 10 s 窗口之外。所以按档位收紧快跳、把多出来的跳台让给巡航段：
+     *
+     * - mode 0（预热关）：3 跳，窗口只有 1 条在播；
+     * - mode 1/2（单频道）：2 跳，窗口还有 1 条预热；
+     * - mode 3（双频道）：1 跳，窗口已有 2 条预热。
+     *
+     * 每种档位下「在播 + 预热 + 快跳」都不超过 4 条，前台始终留 1 条。
+     */
+    fun fastLimit(preloadMode: Int): Int = when (preloadMode.coerceIn(0, 3)) {
+        0 -> HOP_FAST_LIMIT
+        1, 2 -> HOP_FAST_LIMIT - 1
+        else -> 1
+    }
+
+    fun hopPhase(hops: Int, idleMillis: Long, preloadMode: Int = 0): HopPhase = when {
         hops >= HOP_TOTAL_LIMIT -> HopPhase.NONE
-        hops < HOP_FAST_LIMIT -> HopPhase.FAST
+        hops < fastLimit(preloadMode) -> HopPhase.FAST
         idleMillis >= HOP_CRUISE_DELAY_MILLIS -> HopPhase.CRUISE
         else -> HopPhase.WAIT
     }

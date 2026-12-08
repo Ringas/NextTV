@@ -13,6 +13,8 @@ import androidx.media3.exoplayer.mediacodec.MediaCodecInfo
 import androidx.media3.exoplayer.mediacodec.MediaCodecSelector
 import androidx.media3.exoplayer.video.MediaCodecVideoRenderer
 import androidx.media3.exoplayer.video.VideoRendererEventListener
+import com.nexttv.core.tv.sysPropInt
+import com.nexttv.core.tv.uhdAvcRefused
 
 /**
  * Media3 normally falls back to any decoder after a 4K decoder failure. On TV
@@ -41,11 +43,27 @@ internal class NextTvVideoRenderer(
     eventListener,
     maxDroppedFramesToNotify,
 ) {
+    /** `debug.nexttv.avc4k=1` restores handing 4K H.264 to the vendor decoder (A/B only). */
+    private val avcUhdVeto: Boolean = sysPropInt("debug.nexttv.avc4k", 0) == 0
+
     override fun getDecoderInfos(
         selector: MediaCodecSelector,
         format: Format,
         allowingCached: Boolean,
     ): List<MediaCodecInfo> {
+        // 4K H.264: refuse before configure(). The vendor AVC decoder advertises
+        // 4096x2304 but throws on configure, and the wedged OMX component then
+        // kills every later H.264 tune in this process (see uhdAvcRefused).
+        // Returning an empty list makes media3 report the track as unsupported,
+        // so the player fails fast and the route/hop logic can move on — no codec
+        // is ever configured, no component is left broken.
+        if (avcUhdVeto && uhdAvcRefused(format.sampleMimeType, format.width, format.height)) {
+            Log.w(
+                "NextTVSwitch",
+                "veto uhd avc ${format.width}x${format.height} codecs=${format.codecs} -> 不交给解码器，交回上层换线路",
+            )
+            return emptyList()
+        }
         val infos = super.getDecoderInfos(selector, format, allowingCached)
         if (!isUhd(format) || allowUhdSoftware) return infos
         // Auto / hardware path: never silently fall into software on UHD.

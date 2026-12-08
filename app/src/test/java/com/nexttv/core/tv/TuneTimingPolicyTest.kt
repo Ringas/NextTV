@@ -61,6 +61,25 @@ class TuneTimingPolicyTest {
   assertEquals(3, AutoRecoveryPolicy.HOP_FAST_LIMIT)
   assertTrue(AutoRecoveryPolicy.HOP_TOTAL_LIMIT - AutoRecoveryPolicy.HOP_FAST_LIMIT == 2)
  }
+ /**
+  * 快跳上限随预热档位下调：预热占的额度就是观众按键的额度，
+  * 任何档位下「在播 + 预热 + 快跳」都不超过 4 条，前台永远留 1 条。
+  */
+ @Test fun fastHopsShrinkAsPreloadGrows(){
+  assertEquals(3, AutoRecoveryPolicy.fastLimit(0)) // 预热关：1 在播 + 0 预热 + 3 跳 = 4
+  assertEquals(2, AutoRecoveryPolicy.fastLimit(1)) // 单频道：1 + 1 + 2 = 4
+  assertEquals(2, AutoRecoveryPolicy.fastLimit(2))
+  assertEquals(1, AutoRecoveryPolicy.fastLimit(3)) // 双频道：1 + 2 + 1 = 4
+  // 越界值收敛到预热关，避免非法档位放大快跳。
+  assertEquals(3, AutoRecoveryPolicy.fastLimit(-1))
+  assertEquals(1, AutoRecoveryPolicy.fastLimit(9))
+ }
+ /** mode 3 下第 2 跳就进 WAIT：双预热占了 2 条，快跳只允许 1 台。 */
+ @Test fun dualPreloadPushesSecondHopOutOfFastPhase(){
+  assertEquals(AutoRecoveryPolicy.HopPhase.FAST, AutoRecoveryPolicy.hopPhase(0, 0L, 3))
+  assertEquals(AutoRecoveryPolicy.HopPhase.WAIT, AutoRecoveryPolicy.hopPhase(1, 0L, 3))
+  assertEquals(AutoRecoveryPolicy.HopPhase.CRUISE, AutoRecoveryPolicy.hopPhase(1, 2_500L, 3))
+ }
  @Test fun cruiseSubtitleCountsTheChannelsTried(){
   assertEquals("正在寻找可用频道 4/5", AutoRecoveryPolicy.hopSubtitle(3))
   assertEquals("正在寻找可用频道 5/5", AutoRecoveryPolicy.hopSubtitle(4))

@@ -192,7 +192,14 @@ private const val DUAL_HANDOFF_WATCHDOG_MS = 1_600L
    clipChildren = true
    addView(layers[0], FrameLayout.LayoutParams(FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT))
    addView(layers[1], FrameLayout.LayoutParams(FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT))
-   layers[1].visibility = View.GONE
+   // 冷启动就让 L1 常热，而不是 GONE。
+   //
+   // GONE 的层在重新显示时会销毁并异步重建 SurfaceView 的 Surface；syncHost() 看到
+   // holder 无效只能空等 surfaceCreated()，而这个回调在 TCL 上往往早于 attachPlayer
+   // 触发，新解码器于是永远拿不到输出面（一帧都不吐）。表现就是「第一次换台卡在上一台」。
+   // 常热层：Surface 常驻、复用时零重建，直接有面可用。
+   // debug.nexttv.keepvisible=0 可退回旧的 GONE 行为做 A/B。
+   if (sysPropInt("debug.nexttv.keepvisible", 0) != 0) layers[1].releaseLayer() else layers[1].visibility = View.GONE
   }
  }
  var activeSlot by remember { mutableIntStateOf(0) }
@@ -200,10 +207,22 @@ private const val DUAL_HANDOFF_WATCHDOG_MS = 1_600L
  var retaining by remember { mutableStateOf(false) }
  var handedOffGen by remember { mutableIntStateOf(-1) }
  var watchdogFiredGen by remember { mutableIntStateOf(-1) }
+ /** 观众此刻真正在看着的那一代画面（最近一次成功 reveal 的 tuneSerial）。
+  *  只有 frameGen 与它相等的层才允许当「上一台」被保留 —— 这是防止把更早
+  *  频道的画面当成本台上一画面的唯一依据。 */
+ var paintedGen by remember { mutableIntStateOf(-1) }
 
- // PixelCopy root: prefer the slot that still holds the previous picture.
- DisposableEffect(root, retained, activeSlot, retaining) {
-  val prefer = if (retaining) layers[1 - activeSlot] else layers[activeSlot]
+ // PixelCopy root: 必须指向「此刻真的在屏、而且是那一代」的那一层。
+ // 以前按 activeSlot/retaining 直接猜，猜错就会把更早频道的画面抓成位图兜底
+ // （位图会一直盖到新台出画，用户看到的就是别的频道）。
+ DisposableEffect(root, retained, activeSlot, retaining, paintedGen) {
+  val first = if (retaining) layers[1 - activeSlot] else layers[activeSlot]
+  val second = if (retaining) layers[activeSlot] else layers[1 - activeSlot]
+  val prefer = when {
+   paintedGen >= 0 && first.frameGen == paintedGen -> first
+   paintedGen >= 0 && second.frameGen == paintedGen -> second
+   else -> null
+  }
   retained.surfaceRoot = prefer
   onDispose { if (retained.surfaceRoot === prefer) retained.surfaceRoot = null }
  }
@@ -225,26 +244,58 @@ private const val DUAL_HANDOFF_WATCHDOG_MS = 1_600L
    // Same tune: keep the active slot bound if the player instance changed mid-tune.
    val active = layers[activeSlot]
    active.configure(forceSurface, preferTexture, resize, sourceAspect)
-   active.attachPlayer(player)
+   // 同一轮换台里换 player（重试/换线路）：这一层屏上可能还压着旧台画面，
+   // 清 surface 就等于把它抹黑，所以按保帧意图透传。
+   active.attachPlayer(player, keepBuffer = keepFrame)
    return@LaunchedEffect
   }
-  if (useDual) {
-   // 连切时 activeSlot 指的那一块可能还没出首帧（buffer 是空的）。保留它等于
-   // 把石墨底露出来：实测 20 连切 642 帧里 208 帧全黑、每次 2~3 帧一闪。
-   // 因此保留层要选「真正有画面」的那一块，另一块才拿来绑新播放器。
-   val flashing = activeSlot
-   val peer = 1 - flashing
-   val prevSlot = if (layers[flashing].painted || !layers[peer].painted) flashing else peer
+  // 保留层的合法性只认身份：这一块层屏上的帧必须属于 paintedGen —— 也就是
+  // 观众此刻真正在看的那一代。以前只看 painted（「这一层有过一帧」的布尔量），
+  // 换台慢/被打断/落台失败时那块层会带着更早频道的画面继续 painted=true，
+  // 下一跳就把它当「上一台」保下来 —— 用户看到的正是「切 4K 时保留的是前面
+  // 那个非 4K 台」。身份不匹配时宁可不保留（台标卡顶上），也绝不显示别的频道。
+  // 还有一条同等重要：**帧不能跨过没出画的那一跳继续存活**。
+  //
+  // paintedGen 只在真正 reveal 时更新。若某一跳的新台根本没出画（4K 源慢、403、
+  // 被自动跳台打断），paintedGen 就落后于 lastGeneration（上一次 bind 的代），
+  // 屏上留着的其实是**两台之前**那个频道的画面。这时若还拿它当「上一台」保留，
+  // 用户看到的正是「CCTV17 → CCTV16(4K 没出画) → CCTV15 中间又闪回 CCTV17」。
+  // 判据：只有「上一跳 bind 的那一代 == 现在正在显示的那一代」才可信。
+  val staleFrame = lastGeneration >= 0 && paintedGen != lastGeneration
+  if (staleFrame) {
+   android.util.Log.w(
+    "NextTVSwitch",
+    "stale frame dropped gen=$generation painted=$paintedGen last=$lastGeneration -> 台标卡兜底",
+   )
+  }
+  val trustGen = if (staleFrame) -1 else paintedGen
+  val retainSlot = retainableSlot(trustGen, layers[0].frameGen, layers[1].frameGen)
+  if (useDual && retainSlot < 0) {
+   android.util.Log.w(
+    "NextTVSwitch",
+    "dual no-trust gen=$generation painted=$trustGen l0=${layers[0].frameGen} l1=${layers[1].frameGen} -> 让台标卡兜底，不保留旧帧",
+   )
+   SurfaceTrace.set("dual-notrust gen=$generation")
+  }
+  if (useDual && retainSlot >= 0) {
+   val prevSlot = retainSlot
    val nextSlot = 1 - prevSlot
    activeSlot = nextSlot
    retaining = true
    val outgoing = layers[prevSlot]
    val incoming = layers[nextSlot]
-   // Incoming must stay VISIBLE under the retained peer. Several TV stacks
-   // (including TCL 4K HLG) never deliver frames to an INVISIBLE SurfaceView,
-   // which made 4K→4K dual handoff look like "the other 4K is always black".
-   // Outgoing uses media-overlay so it stays on top until reveal.
-   incoming.setMediaOverlay(false)
+   // Z 序默认**一律不动**。
+   //
+   // 改 setZOrderMediaOverlay 会让这块 SurfaceView 的 SurfaceControl 重新挂载，
+   // 冻结帧随之丢失：实测第二跳（保留层是 L1）过渡三帧全黑（mean 2.4），而第一跳
+   // （保留层是 L0）正常 —— 差别只在 outgoing 恰好是哪一块。层「常热 + 背景透明」
+   // 之后不再需要 Z 序：无 buffer 的层什么都不画，有画面的那块自然透出来／盖住。
+   // `debug.nexttv.mediaoverlay=1` 可回退到原来的 mediaOverlay 行为做 A/B。
+   val useMediaOverlay = sysPropInt("debug.nexttv.mediaoverlay", 0) != 0
+   if (useMediaOverlay) incoming.setMediaOverlay(false)
+   // 层序默认也不动（同理：moveLayerTo 是 removeView+addView，会销毁 Surface）。
+   // `debug.nexttv.raiseref=1` 可回退做 A/B。
+   if (sysPropInt("debug.nexttv.raiseref", 0) != 0) incoming.sendToBack()
    incoming.prepareLayer(hideUntilFrame = false)
    incoming.configure(forceSurface, preferTexture, resize, sourceAspect)
    incoming.attachPlayer(player)
@@ -252,13 +303,13 @@ private const val DUAL_HANDOFF_WATCHDOG_MS = 1_600L
    // the first frame: resizing the holder during decode made the first frames
    // use a layout-sized buffer and glitch afterwards.
    if (videoWidth > 0 && videoHeight > 0) incoming.setVideoSize(videoWidth, videoHeight)
-   // Outgoing: do not rebind the player — only keep the last buffer composed on top.
+   // Outgoing: do not rebind the player — only keep the last buffer composed.
    outgoing.showRetained()
-   outgoing.setMediaOverlay(true)
+   if (useMediaOverlay) outgoing.setMediaOverlay(true)
    onPreviousFrame(true)
    android.util.Log.w(
     "NextTVSwitch",
-    "dual bind gen=$generation out=L$prevSlot in=L$nextSlot player=${System.identityHashCode(player)}",
+    "dual bind gen=$generation out=L$prevSlot(fg=${outgoing.frameGen}) in=L$nextSlot(fg=${incoming.frameGen}) painted=$paintedGen player=${System.identityHashCode(player)}",
    )
    SurfaceTrace.set("dual out=$prevSlot in=$nextSlot gen=$generation")
   } else {
@@ -268,16 +319,24 @@ private const val DUAL_HANDOFF_WATCHDOG_MS = 1_600L
    val idle = layers[1 - prevSlot]
    if (idle.visibility != View.GONE) idle.releaseLayer()
    val active = layers[prevSlot]
-   active.setMediaOverlay(false)
-   // inPlaceReuse: do NOT touch the layer (no prepareLayer, no alpha/visibility
-   // reset) so the frozen UHD buffer stays composed while the new decoder warms
-   // up. prepareLayer() calls resetVideoSize() which makes the SurfaceView drop
-   // the queued buffer -> graphite card.
-   if (!(inPlaceReuse && !retaining && lastGeneration >= 0)) {
+   if (sysPropInt("debug.nexttv.mediaoverlay", 0) != 0) active.setMediaOverlay(false)
+   // 单槽保帧（SDR↔SDR 同分辨率类，行业惯用法）：不碰 layer，让暂停的旧播放器
+   // 最后一帧留在 Surface buffer 上，新播放器 attach 到同一层，首帧顶上即换台完成。
+   // prepareLayer() 里的 resetVideoSize() 会让 SurfaceView 丢掉这帧 buffer —— 那正是
+   // r26 之前单槽被改成全双槽的原因，但双槽只为跨类/跨 HDR needed；同类中是误伤。
+   // 冷启动（lastGeneration<0）没有旧帧可保，仍要 prepareLayer 初始化。
+   // inPlaceReuse（UHD→UHD 就地复用）同样不碰 layer，让冻结的 UHD buffer 留到出画。
+   // 单槽保帧同样要过身份校验：这块层屏上的帧必须就是观众正在看的那一代，
+   // 否则 prepareLayer 把陈旧的别的频道画面清掉，交给台标卡兜底。
+   val singleSlotRetain=keepFrame&&!useDual&&trustGen>=0&&layers[prevSlot].frameGen==trustGen
+   if (!(inPlaceReuse && !retaining && lastGeneration >= 0) && !singleSlotRetain) {
     active.prepareLayer(hideUntilFrame = false)
    }
    active.configure(forceSurface, preferTexture, resize, sourceAspect)
-   active.attachPlayer(player)
+   // 单槽保帧的核心：这一层屏上就是上一台的画面，attach 新 player 时**不能**
+   // clearVideoSurfaceView —— 一清，SurfaceFlinger 立刻丢掉最后一帧，
+   // 新台首帧要 1 s 后才来，中间就是用户看到的「所有层级换台都黑 1 秒」。
+   active.attachPlayer(player, keepBuffer = singleSlotRetain)
    android.util.Log.w(
     "NextTVSwitch",
     "single bind gen=$generation slot=$prevSlot dual=$dualHandoff keep=$keepFrame player=${System.identityHashCode(player)}",
@@ -298,8 +357,13 @@ private const val DUAL_HANDOFF_WATCHDOG_MS = 1_600L
    // 先让新层在层级上盖到旧层之上（它已经画好首帧），等两帧确认新画面在屏，
    // 再撤旧层。原来的「先撤旧层再露新层」中间有 1~2 帧两头都不在屏，观感是
    // 「保留帧在新台出现前闪一下黑」。
+   // r28：交接不再动 Z 序。bringToFront 会让 SurfaceView 重新挂载 surface，
+   // 丢掉刚合成的首帧 buffer，表现为「保留帧在新台出现前闪一下黑」。
+   // 双槽里新层本就在下面且已画好首帧；这里只揭可见性，不改层级顺序。
    val outgoing = layers[1 - activeSlot]
-   incoming.revealLayer()
+   incoming.revealLayer(skipBringToFront = true, gen = generation)
+   // 这一代现在才是「观众在看的画面」。保留层校验、PixelCopy 取源都以它为准。
+   paintedGen = generation
    withFrameNanos {}
    withFrameNanos {}
    outgoing.releaseLayer()
@@ -307,7 +371,8 @@ private const val DUAL_HANDOFF_WATCHDOG_MS = 1_600L
    onPreviousFrame(false)
    android.util.Log.w("NextTVSwitch", "dual reveal gen=$generation slot=$activeSlot")
   } else {
-   incoming.revealLayer()
+   incoming.revealLayer(gen = generation)
+   paintedGen = generation
   }
   if (videoWidth > 0 && videoHeight > 0) incoming.setVideoSize(videoWidth, videoHeight)
   handedOffGen = generation
@@ -352,11 +417,6 @@ private const val DUAL_HANDOFF_WATCHDOG_MS = 1_600L
   }
  }
 
- SideEffect {
-  // While retaining, the previous slot is a real pixel source.
-  if (retaining) onPreviousFrame(true)
- }
-
  Box(Modifier.fillMaxSize().clipToBounds(), contentAlignment = Alignment.Center) {
   AndroidView(
    factory = { layerHost },
@@ -366,7 +426,18 @@ private const val DUAL_HANDOFF_WATCHDOG_MS = 1_600L
     active.configure(forceSurface, preferTexture, resize, sourceAspect)
     // Never re-bind the outgoing retained slot from update(), and never bind a
     // player from an older tune generation.
-    if ((!retaining || rendered) && (playerGeneration < 0 || playerGeneration == generation)) {
+    //
+    // 还必须等这一代在 bind LaunchedEffect 里处理完（generation == lastGeneration）。
+    // 否则会有一个致命的竞态：换台那一帧 generation 已经变了，但 retaining 还是
+    // 上一次的 false、rendered 还是上一台的 true，于是 activeSlot 指的正是**保留层**，
+    // 这里就把新播放器绑到保留层上 —— 它唯一的冻结帧被新播放器的空输出顶掉，
+    // 屏上直接变黑，随后 bind 又把这一层 release 掉。用户看到的「17→16→15 中间
+    // 换成黑/串台」就是这个顺序。bind 之前一律不在这里补绑。
+    if (
+     generation == lastGeneration &&
+     (!retaining || rendered) &&
+     (playerGeneration < 0 || playerGeneration == generation)
+    ) {
      active.attachPlayer(player)
     }
     if (videoWidth > 0 && videoHeight > 0) {
