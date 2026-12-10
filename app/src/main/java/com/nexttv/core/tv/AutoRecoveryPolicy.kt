@@ -99,8 +99,14 @@ internal object AutoRecoveryPolicy {
     fun isServerBusyText(text: String): Boolean = SERVER_BUSY.containsMatchIn(text)
 
     /** 5xx 原位重试的间隔：第一次 1.2 s，第二次 2.4 s，之后才允许走跳台阶梯。 */
-    const val SERVER_BUSY_RETRY_DELAY_MILLIS = 1_200L
-    const val SERVER_BUSY_MAX_RETRIES = 2
+    // 网关自己的限流窗是「5 秒以上才恢复」：1.2 s / 2.4 s 这两档必然打在窗口里，
+    // 等于白送两条请求再失败。按用户口径改成一开始就等 5 s，且每次重试都按 5 s 走。
+    const val SERVER_BUSY_RETRY_DELAY_MILLIS = 5_000L
+    const val SERVER_BUSY_RETRY_DELAY_MAX_MILLIS = 5_000L
+    // r42：5xx 绝不再触发跳台。2 次之后转身跳邻台，等于用户按一次上键换了 3 个台，
+    // 而且把「保留画面」也一起丢掉——这正是手机实测里最刺眼的两类现象。
+    // 改成原位等 5 s×3（≈15 s），期间旧画面留屏、预热全关；用户再按键即自然取消。
+    const val SERVER_BUSY_MAX_RETRIES = 3
 
     fun canRetryUnplayableSource(retries: Int, throttled: Boolean = false): Boolean =
         if (throttled) retries.coerceAtLeast(0) < 1

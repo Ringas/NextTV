@@ -19,14 +19,28 @@ internal class OriginScopedHttpDataSourceFactory(
 ) : HttpDataSource.Factory {
     override fun createDataSource(): HttpDataSource {
         val delegate = inner.createDataSource()
+        android.util.Log.w("NextTVHttp","create th=${Thread.currentThread().name} origin=${allowedOriginUrl.substringAfterLast('/').take(24)}")
         return object : HttpDataSource {
             override fun open(dataSpec: DataSpec): Long {
-                if (sameHttpOrigin(dataSpec.uri.toString(), allowedOriginUrl)) {
-                    headers.forEach { (key, value) -> delegate.setRequestProperty(key, value) }
-                    return delegate.open(dataSpec)
+                val url = dataSpec.uri.toString()
+                val kind = if (url.contains(".m3u8")) "pl" else "seg"
+                val name = url.substringAfterLast('/').take(28)
+                return try {
+                    val size = if (sameHttpOrigin(url, allowedOriginUrl)) {
+                        headers.forEach { (key, value) -> delegate.setRequestProperty(key, value) }
+                        delegate.open(dataSpec)
+                    } else {
+                        delegate.clearAllRequestProperties()
+                        delegate.open(dataSpec.withRequestHeaders(emptyMap()))
+                    }
+                    // 诊断用：把每一次真实 HTTP 请求连同响应码打进日志，用于定位 503 到底是
+                    // 哪一条请求（清单 / 分片 / 预热 / 重试）触发，以及同一时刻有几路并发。
+                    android.util.Log.w("NextTVHttp","open $kind $name code=${runCatching { getResponseCode() }.getOrDefault(-1)} len=$size")
+                    size
+                } catch (e: Exception) {
+                    android.util.Log.w("NextTVHttp","FAIL[$kind] th=${Thread.currentThread().name} $name ${e.message}")
+                    throw e
                 }
-                delegate.clearAllRequestProperties()
-                return delegate.open(dataSpec.withRequestHeaders(emptyMap()))
             }
 
             override fun read(buffer: ByteArray, offset: Int, length: Int): Int = delegate.read(buffer, offset, length)

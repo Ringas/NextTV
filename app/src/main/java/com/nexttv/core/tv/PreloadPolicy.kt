@@ -7,6 +7,8 @@ internal object PreloadPolicy {
  const val DIRECTION_TIMEOUT_MS=14_000L
  const val SHALLOW_TIMEOUT_MS=8_000L
  const val FAILURE_TTL_MS=20_000L
+ /** 4K 起播后这段时间内不预热邻居：UHD 首帧+缓冲期仍在抢带宽/解码块。 */
+ const val UHD_WARM_DELAY_MILLIS=60_000L
  /** Lets a route-health transition settle before the preload plan is locked. */
  const val PLAN_SETTLE_MS=150L
 
