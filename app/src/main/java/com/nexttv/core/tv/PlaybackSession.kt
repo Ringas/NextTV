@@ -76,6 +76,22 @@ class PlaybackSession(private val context:Context,initial:Channel,private val sc
   * one surface at the same time, which is what produced the torn/garbled frames.
   */
  private var retainedPlayer:ExoPlayer?=null
+ // r41：僵尸播放器清扫表。一次换台里可能先后 new 出多个 player（线路回退、预热、
+ // 失败重试），任何一路没被 release 就会留下一个仍在对 503 清单做刷新轮询的
+ // HLS tracker —— 手机实测这类僵尸每秒打 2 条请求、持续 20 s，把转发层打满，
+ // 然后别的台也开始 503。这里只允许「当前台 + 保留帧那一台」活着。
+ private val livePlayers=java.util.Collections.synchronizedList(mutableListOf<ExoPlayer>())
+ private val paintedPlayers=java.util.Collections.synchronizedSet(mutableSetOf<ExoPlayer>())
+ /** Releases every player except the current one and the retained one. */
+ private fun sweepPlayers(tag:String){
+  val keep=setOfNotNull(activePlayer,retainedPlayer)
+  // 只回收「从未出过画」的播放器：它们不拥有任何观众正在看的 buffer，
+  // 释放它们不会影响保帧；出过画的旧台由 flushRetained() 按原有节奏释放。
+  val victims=livePlayers.filter{it !in keep&&it !in paintedPlayers}
+  if(victims.isEmpty())return
+  victims.forEach{p->livePlayers.remove(p);runCatching{p.stop()};runCatching{p.release()}}
+  android.util.Log.w("NextTVSwitch","sweep players $tag released=${victims.size} alive=${livePlayers.size}")
+ }
  // ---- 本轮故障的自动跳台状态 ----
  //
  // 「判死一台」是内部动作，「跳邻台」才是对用户的承诺。状态挂在一个"故障轮次"
@@ -206,6 +222,8 @@ class PlaybackSession(private val context:Context,initial:Channel,private val sc
  private val preloader=PlaybackPreloader(app,resources,preloadPool,sourceFactory,::preferredRoute)
  private val warmSlots get()=when{
   app.prefs.preloadMode==0->0
+  // 实验开关：debug.nexttv.warm=0 时彻底关掉预热，用来隔离「预热是否就是 503 的来源」。
+  sysPropInt("debug.nexttv.warm",1)==0->0
   // 4K 起播阶段先把槽位让给当前频道；稳定后仍只预热 1 个邻居，避免多路 4K
   // 同时拉流把当前频道的码率预算抢走（用户要求：能预加载，但不能影响换台）。
   uhd&&!uhdSettled->0
@@ -416,6 +434,7 @@ class PlaybackSession(private val context:Context,initial:Channel,private val sc
   return ExoPlayer.Builder(context,DecoderCompatibility.renderers(context,decoderPreferences.copy(discouragedVideoNames=historyRoute?.let{decoderHistory.discouraged(it)}?:emptySet()),onEmulator=onEmulator){mime->historyRoute?.let{decoderHistory.preferred(it,mime)}}).setTrackSelector(selector)
    .setAudioAttributes(AudioAttributes.Builder().setUsage(C.USAGE_MEDIA).setContentType(C.AUDIO_CONTENT_TYPE_MOVIE).build(),true)
    .setHandleAudioBecomingNoisy(true).setPlaybackLooper(preloadPool.looper).setLoadControl(preloadPool.playbackLoadControl).build()
+   .also{p->livePlayers.add(p)}
  }
  private fun retryDecoder(preferences:DecoderPreferences){
   val autoplay=player.playWhenReady
@@ -497,6 +516,8 @@ class PlaybackSession(private val context:Context,initial:Channel,private val sc
    }
   }
   override fun onRenderedFirstFrame(){if(!valid())return;rendered=true;activePainted=true;/* dual-slot HDR: let UI reveal incoming before releasing the paused outgoing player */scope.launch{delay(96);if(!closed)flushRetained()};failoverJob?.cancel();failoverJob=null;failoverHops=0;failoverTried.clear();failoverHint="";failoverQuotaWaits=0;GatewayQuota.setFailoverActive(false);GatewayQuota.setTuneInFlight(false);sourceRetries=0;serverBusyRetries=0;error="";recovering=false;if(zapTarget?.id==current.id)zapTarget=null;failureInfo=null;surfaceHasFrame=true;recordVideoAspect(target.videoSize.width,target.videoSize.height,target.videoSize.pixelWidthHeightRatio);quietRecovery=false;currentRoute?.let(RouteHealth::markPlaybackSuccess);RouteFailureJournal.clear(routeKey(current,routeIndex));recentFailures.clear();recoveryBudget.pause();lastVideoFormat=target.videoFormat;paintedFormatKey=formatKey(target.videoFormat);staleRendererRearms=0;pendingHdrTransfer=0;activeHdrTransfer=target.videoFormat?.colorInfo?.colorTransfer?.takeIf{it==C.COLOR_TRANSFER_HLG||it==C.COLOR_TRANSFER_ST2084}?:0;target.videoFormat?.let{decoderHistory.success(routeKey(current,routeIndex),it.sampleMimeType.orEmpty(),decoderName)};lastGoodRoutes[current.id]=routeKey(current,routeIndex);preloadPool.releaseBorrowed();val frameNow=android.os.SystemClock.elapsedRealtime();firstFrameAt=frameNow;firstFrameMs=frameNow-tuneStarted;android.util.Log.w("NextTVSwitch","tune-phase ch=${current.name}#${current.number} fbMs=${if(firstByteAt>0L)firstByteAt-tuneStarted else -1L} readyMs=${if(readyAt>0L)readyAt-tuneStarted else -1L} frameMs=${frameNow-tuneStarted} pullMs=${startupPullMillis} decodeMs=${startupDecodeMillis} route=$routeIndex");timeoutJob?.cancel();loadingJob?.cancel();loading=false;stableJob?.cancel();stableJob=scope.launch{delay(30000);if(valid()&&target.isPlaying){exhausted.clear();recoveryBudget.reset();videoFailedRoutes.clear();resetAutoHopWindow();recovery.reset(routeIndex);replayRecovery.reset(replayRoutes().indexOf(routeIndex))}};warmJob?.cancel()
+  runCatching{paintedPlayers.add(activePlayer)}
+  sweepPlayers("first-frame")
    if(uhd){
     uhdSettled=false;uhdSettleJob?.cancel();clearWarm()
     uhdSettleJob=scope.launch{
@@ -818,7 +839,17 @@ class PlaybackSession(private val context:Context,initial:Channel,private val sc
     retainedPlayer=null
     keepSurfaceHandoff=true
    }else{
-    runCatching{old.pause()};retainedPlayer=old
+    runCatching{old.pause()}
+    // 早放网络会话（r38）：暂停的旧播放器仍握着一条 HLS 连接——直播流不会因为
+    // pause 就停止拉分片，它只是不渲染。换台瞬间于是同时有「旧播放器 + 新播放器
+    // (+ 预热)」两三条会话打在同一个转发层上，手机实测 4K 频道会直接回 503。
+    // stop() 只关数据源与解码器，不碰 surface：旧层的最后一个 buffer 还在合成里，
+    // 这正是双槽保帧依赖的东西。默认开，可用 debug.nexttv.earlyrelease=0 关掉做 A/B。
+    // r44：这里只 pause()，绝不 stop()/clearMediaItems()。手机实测：旧台一旦
+    // stop()，SurfaceView 的最后一帧在这台机器上会被一起清掉（dual=false、
+    // 四类分辨率保帧全丢）；而僵尸轮询已经由 sweepPlayers 只回收「从未出画」的
+    // 播放器解决，不需要动这块 surface 的所有者。
+    retainedPlayer=old
     keepSurfaceHandoff=true
    }
   }
@@ -886,7 +917,7 @@ class PlaybackSession(private val context:Context,initial:Channel,private val sc
   // 期间把预热/快检硬关（跳台窗口本来就关，这里是再多保一条额度），绝不跳台。
   if(AutoRecoveryPolicy.isServerBusyText(message)&&serverBusyRetries<AutoRecoveryPolicy.SERVER_BUSY_MAX_RETRIES){
    val attemptNo=serverBusyRetries+1
-   val delayMs=AutoRecoveryPolicy.SERVER_BUSY_RETRY_DELAY_MILLIS*attemptNo
+   val delayMs=(AutoRecoveryPolicy.SERVER_BUSY_RETRY_DELAY_MILLIS*attemptNo).coerceAtMost(AutoRecoveryPolicy.SERVER_BUSY_RETRY_DELAY_MAX_MILLIS)
    serverBusyRetries++
    quietRecovery=true;loading=true;error=""
    GatewayQuota.setFailoverActive(true)
@@ -1363,7 +1394,10 @@ class PlaybackSession(private val context:Context,initial:Channel,private val sc
   // 4K 只在起播未稳定前让路；稳定后仍只预热 1 个邻居，且默认浅预热。
   // 深预热要链路明显有余量（≥3× 当前 4K 码率且已缓冲 ≥8 s）才开启，
   // 这样"能预加载"与"不影响当前换台/播放"才不冲突。
-  if(uhd&&!uhdSettled)return
+  // 4K 在播时只把预热推迟，不是永久关掉：起播初期（首帧+填缓冲）绝不预热，
+  // 稳定 [PreloadPolicy.UHD_WARM_DELAY_MILLIS] 之后照常按方向预热邻居，
+  // 深度仍受 deepWarmAllowed() 的带宽余量闸门约束。
+  if(uhd&&android.os.SystemClock.elapsedRealtime()-lastTuneIssuedAt<PreloadPolicy.UHD_WARM_DELAY_MILLIS)return
   // 落台后先安静 2.5 s 再预热：这段时间的窗口额度必须留给可能到来的连按，
   // 否则「坐一个台看几秒→再按下一台」会先被自己上一轮的预热堵住。
   val settle=GatewayQuota.WARM_QUIET_AFTER_TUNE_MILLIS-

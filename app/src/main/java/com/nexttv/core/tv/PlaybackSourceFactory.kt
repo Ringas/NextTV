@@ -53,10 +53,16 @@ internal class PlaybackSourceFactory(
    override fun onBytesTransferred(s:androidx.media3.datasource.DataSource,d:androidx.media3.datasource.DataSpec,n:Boolean,bytes:Int){if(isCurrent(channel.id,index,expectedReplay))transfer.onBytesTransferred(s,d,n,bytes)}
   })
   val factory=DefaultMediaSourceFactory(OriginScopedHttpDataSourceFactory(http,resolved.url,headers))
-  if(onPreloadHttpFailure!=null)factory.setLoadErrorHandlingPolicy(object:androidx.media3.exoplayer.upstream.DefaultLoadErrorHandlingPolicy(){
+  // 关键（r40）：媒体源内部不再重试。media3 默认 minLoadableRetryCount=3，
+  // 一次 503 会在 2 s 内变成 4 条请求打在同一个客户端上，转发层把它当并发/洪水
+  // 直接回 503，越重试越坏——手机日志里出现过同一个台每秒 2 条、持续 20 s 的风暴。
+  // 但不能是 0：0 次重试会让播放列表刷新退化成「失败即刻重来」，实测 1 s 内打 2 条、
+  // 令人以为是洪水。2 次 + 1 s/2 s 退避是既能自愈又不放大流量的档位，
+  // 真正的跳台由会话层的 busy-retry 决定。
+  factory.setLoadErrorHandlingPolicy(object:androidx.media3.exoplayer.upstream.DefaultLoadErrorHandlingPolicy(2){
    override fun getRetryDelayMsFor(info:androidx.media3.exoplayer.upstream.LoadErrorHandlingPolicy.LoadErrorInfo):Long {
     if(!isConfirmedPreloadFailure(info.exception))return super.getRetryDelayMsFor(info)
-    onPreloadHttpFailure(info.exception)
+    onPreloadHttpFailure?.invoke(info.exception)
     return C.TIME_UNSET
    }
   })

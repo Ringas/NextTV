@@ -169,11 +169,21 @@ internal object GatewayQuota {
         if (tuneInFlight) return false
         if (now < silencedUntil) return false
         if (entries.any { it.key == key }) { lastWarmAt = now; return true }
-        if (now - lastForegroundAt < WARM_QUIET_AFTER_TUNE_MILLIS) return false
-        if (backgroundCount() >= BACKGROUND_BUDGET) return false
-        if (entries.count { it.kind == Kind.WARM } >= WARM_LIMIT) return false
-        if (entries.size > WARM_START_MAX_OCCUPANCY) return false
-        if (entries.size >= LIMIT) return false
+        if (now - lastForegroundAt < WARM_QUIET_AFTER_TUNE_MILLIS) {
+            android.util.Log.w("NextTVQuota","warm-deny key=$key gate=quiet dt=${now-lastForegroundAt}")
+            return false
+        }
+        // 诊断：预热被哪一条闸门拒掉。4K 在播时 entries 里只有「正在播的这一个
+        // 频道的 foreground 条目」是常态，逐个打出来才能分清是水位、是 bg 预算，
+        // 还是 foreground 的 400 ms 静默窗被分片请求无限续命。
+        // r47：窗口条数不是「并发会话数」，它是「最近 9 秒碰过的频道数」。正常播放
+        // 时窗口里天然会有 2~3 条（当前台 + 刚离开的台 + 探测），用条数当水位等于
+        // 让预热永远拿不到额度——实测 4K 在播期间 82 次拒绝全是 occupancy/bg。
+        // 真正的并发闸门是下面三处：tuneInFlight（换台中）、WARM_LIMIT（同时只有
+        // 一路预热）、LIMIT-1（给前台留一格）。只保留这三条。
+        val warm=entries.count { it.kind == Kind.WARM }
+        if (warm >= WARM_LIMIT) { android.util.Log.w("NextTVQuota","warm-deny key=$key gate=warmhits n=$warm size=${entries.size}"); return false }
+        if (entries.size >= LIMIT - 1) { android.util.Log.w("NextTVQuota","warm-deny key=$key gate=limit size=${entries.size}"); return false }
         entries.add(Entry(key, now, Kind.WARM))
         lastWarmAt = now
         return true

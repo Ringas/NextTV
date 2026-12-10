@@ -48,8 +48,17 @@ internal class PlaybackPreloader(
    if(settledChannels.size<2||settledIndex<0)return
    val now=android.os.SystemClock.elapsedRealtime()
    unavailableWarmChannels.entries.removeAll{it.value.expiresAt<=now}
+   // r48：当前台是 4K 时不等于「邻居也不能深预热」。邻居若是 HD（720P/1080P），
+   // 它的首分片只有 1~3 MB，预取这点数据对 4K 的 70 Mbps 主流量几乎无感，却能把
+   // 换台从「从零建链」变成「池里已有清单+首分片」。只有「邻居也是 UHD」时才真的
+   // 只做浅预热——那一步要占 18~21 MB 分片和唯一的 UHD 解码资源。
    val plan=effectiveTargets(settledChannels,PreloadPolicy.plan(settledChannels.size,settledIndex,direction,mode))
-    .let{list->if(shallowOnly)list.map{it.copy(deep=false)}else list}
+    .let{list->if(shallowOnly)list.map{t->
+     val name=settledChannels[t.index].name
+     val uhdTarget=com.nexttv.core.data.ResolutionClass.hint(name).let{
+      it==com.nexttv.core.data.ResolutionClass.UHD4K||it==com.nexttv.core.data.ResolutionClass.UHD8K}
+     if(uhdTarget)t.copy(deep=false) else t.copy(deep=true)
+    }else list}
     .filter{!app.prefs.hideUnavailableRoutes||RouteHealth.isChannelAvailable(settledChannels[it.index])}
    if(plan.isEmpty())return
    val keepIds=plan.mapTo(hashSetOf()){settledChannels[it.index].id}
