@@ -418,7 +418,12 @@ private fun aspectSummary(mode:Int)=aspectName(mode)
  // 就够了。所以过渡卡全面停用，这一档也走双槽保帧。
  // 保留 cardTune 这个变量名（恒 false）是为了让下游几处判据（位图兜底、
  // inPlaceReuse、coverNeedsCard）保持原结构，将来要回退只改 needsTuneCard 即可。
- val cardTune=false
+ val cardTune=needsTuneCard(
+   engine.targetUhd,
+   engine.outgoingUhd,
+   engine.previousHdrTransfer,
+   engine.targetHdrHint,
+  )
   // MT5879 只有一个 UHD 视频面：UHD→UHD 时开双槽，新 4K 解码器能 start、能
   // configure、能拿到输出格式，却 30 s 一帧都不出（2026-12-05 10:23 实测）。
   // 双槽只给「跨分辨率类 / 跨 HDR 格式」的换台：这两类会破坏旧帧 buffer
@@ -447,7 +452,15 @@ private fun aspectSummary(mode:Int)=aspectName(mode)
   // 新台首帧，没有层序、没有重建 —— 720/1080 档实测能一直保住上一台画面。
   // 需要时 `debug.nexttv.dualsdr=1` 可重新打开双槽做实验。
   // 注：needsDualHandoff() 保留下来只供单测锁行为，不再参与实际决策。
-  val needsDual=sysPropInt("debug.nexttv.dualsdr",0)!=0
+  // 涉及 4K 的换台默认开双槽（跨分辨率清 buffer / 需隔开解码与保帧）。
+  // 4K HLG↔HLG 走 cardTune，此处 dual 为 false。debug.nexttv.dualsdr=0 可全局关掉双槽。
+  val allowDual=sysPropInt("debug.nexttv.dualsdr",1)!=0
+  val needsDual=allowDual&&needsDualHandoff(
+   engine.targetUhd,
+   engine.outgoingUhd,
+   engine.previousHdrTransfer,
+   engine.targetHdrHint,
+  )
   val dualHandoff=keepFrame&&!emulator&&engine.keepSurfaceHandoff&&!cardTune&&needsDual
   androidx.compose.runtime.SideEffect{android.util.Log.w("NextTVSwitch","card-state keep=$keepFrame emu=$emulator dual=$dualHandoff prevHdr=${engine.previousHdrTransfer} rendered=${engine.rendered} cancel=${engine.deferCancelled} bmp=${retained.bitmap!=null} prevSurf=$previousSurface prior=$priorPictureAtTune surfFrame=${engine.surfaceHasFrame}")}
   PlaybackVideoFrame(engine.aspect,engine.videoAspect){
