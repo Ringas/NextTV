@@ -849,8 +849,21 @@ class PlaybackSession(private val context:Context,initial:Channel,private val sc
     // stop()，SurfaceView 的最后一帧在这台机器上会被一起清掉（dual=false、
     // 四类分辨率保帧全丢）；而僵尸轮询已经由 sweepPlayers 只回收「从未出画」的
     // 播放器解决，不需要动这块 surface 的所有者。
-    retainedPlayer=old
-    keepSurfaceHandoff=true
+    // r49：4K→HD 方向必须把旧的 UHD 会话真正放掉。实测 4K→HD 的 frameMs=2327，
+    // 其中 pullMs 只有 417、fbMs 却 1817——那 1.8 s 全花在「等首字节」，因为暂停
+    // 的 4K 播放器手里还有一个 18~21 MB 的分片在飞，新台的清单请求排在它后面。
+    // 放掉的是 player 不是 surface：双槽里 outgoing 层只 showRetained()，最后一帧
+    // 仍留在合成器里（与 →UHD 分支同一机制，那条已实测保帧成立）。
+    if(previousUhd&&!targetUhd&&keepSurfaceHandoff){
+     android.util.Log.w("NextTVSwitch","release retained for UHD→HD tune (free pipe, dual kept) ch=${channel.name} fbBefore=${firstByteAt}")
+     runCatching{old.pause()}
+     runCatching{old.release()}
+     retainedPlayer=null
+     keepSurfaceHandoff=true
+    }else{
+     retainedPlayer=old
+     keepSurfaceHandoff=true
+    }
    }
   }
   else{flushRetained();old?.release();keepSurfaceHandoff=false}
