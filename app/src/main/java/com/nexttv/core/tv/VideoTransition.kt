@@ -73,28 +73,27 @@ internal fun needsDualHandoff(
 // 参数保留（签名不变）只为回退与单测可读。
 
 /**
- * 「强制盖卡」的判据已全面停用：包括 4K HLG↔4K HLG 在内的所有组合都先试保帧。
+ * 强制立刻台标卡（不尝试保帧）的判据。
  *
- * 历史：这张卡最初是为「MT5879 只有一个 UHD/HLG 硬解块，新旧两路 4K HDR
- * 不能同时存活」准备的。但电视实测（相邻 CCTV4K ↔ CCTV8K，上下键切换）
- * 12/12 全部保帧成功 —— 关键在 PlaybackSession 里先 pause+release 旧解码器、
- * 让旧层只 showRetained() 冻结最后一帧，再让新解码器绑另一层。单解码器 +
- * 双图层这条路根本不需要强制盖卡，卡反而会盖住已经留在屏上的旧画面。
- *
- * 现在卡改成「兜底」而不是「策略」：见 [tuneCardTrustMs] —— 只在旧画面确实
- * 不在了（本来就没帧，或旧解码器已放、帧 0.3 s 内会被丢弃）时才盖，
- * 对 720/1080/4K 所有档位一视同仁。
- *
- * 保留签名只为回退方便：将来若某机型真的做不到，把这里改回
- * `targetUhd && outgoingUhd && previousHdrTransfer > 0 && targetHdrHint > 0`
- * 即可恢复「强制盖卡」，调用点无需改动。
+ * 产品矩阵：
+ *  - 4K HLG/PQ ↔ 4K HLG/PQ：立即台标卡 → 新台，不保帧（硬解块唯一 + HDR
+ *    直通冻帧不可靠，强保帧易串台/黑窗）。
+ *  - 4K SDR ↔ 4K SDR：不强制盖卡，先试保帧；早放解码器时由 [tuneCardTrustMs]
+ *    以 0ms 兜底盖卡。
+ *  - 其余档位：不强制盖卡，2s 保险见 [tuneCardTrustMs]。
  */
 internal fun needsTuneCard(
     targetUhd: Boolean,
     outgoingUhd: Boolean,
     previousHdrTransfer: Int,
     targetHdrHint: Int,
-): Boolean = false
+): Boolean {
+    // 上一台已是 4K HDR：切到另一路 4K 时不再赌冻帧（targetHdrHint 起播前常为 0）。
+    // 4K SDR↔SDR 仍 previousHdrTransfer==0，走保帧 + 早放解码器时的 0ms 台标卡兜底。
+    if (!targetUhd || !outgoingUhd) return false
+    if (previousHdrTransfer <= 0) return false
+    return true
+}
 
 /**
  * 换台时是否**必须**在起播前就把旧解码器放掉。
