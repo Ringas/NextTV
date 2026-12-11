@@ -1424,7 +1424,10 @@ class PlaybackSession(private val context:Context,initial:Channel,private val sc
    android.os.SystemClock.elapsedRealtime()-lastTuneIssuedAt<PreloadPolicy.UHD_WARM_DELAY_MILLIS)return
   // 落台后先安静 2.5 s 再预热：这段时间的窗口额度必须留给可能到来的连按，
   // 否则「坐一个台看几秒→再按下一台」会先被自己上一轮的预热堵住。
-  val settle=GatewayQuota.WARM_QUIET_AFTER_TUNE_MILLIS-
+  // r53：4K 在播、邻居是 HD 时不排冷却队。这一路预热只有 1~3 MB，而 4K 落台后
+  // 用户最早 300~600 ms 就会按下一键——排 400 ms 的队正好被按键打断，等于永远
+  // 赶不上那次换出（实测 4 轮里 1 轮 fbMs 1347 就是这个时序）。
+  val settle=if(uhd&&warmNeighbor!=null&&!neighborUhd)0L else GatewayQuota.WARM_QUIET_AFTER_TUNE_MILLIS-
    (android.os.SystemClock.elapsedRealtime()-lastTuneIssuedAt)
   if(settle>0L){
    delay(settle)
