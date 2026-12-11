@@ -1414,7 +1414,14 @@ class PlaybackSession(private val context:Context,initial:Channel,private val sc
   // 4K 在播时只把预热推迟，不是永久关掉：起播初期（首帧+填缓冲）绝不预热，
   // 稳定 [PreloadPolicy.UHD_WARM_DELAY_MILLIS] 之后照常按方向预热邻居，
   // 深度仍受 deepWarmAllowed() 的带宽余量闸门约束。
-  if(uhd&&android.os.SystemClock.elapsedRealtime()-lastTuneIssuedAt<PreloadPolicy.UHD_WARM_DELAY_MILLIS)return
+  // r52：4K 起播初期的让路只针对「UHD 邻居」。HD 邻居的首分片只有 1~3 MB，对 70 Mbps
+  // 的 4K 主流量几乎无感，而它正是 4K→HD 那 1 s 首字节延迟的来源——让路把它们一起
+  // 挡在门外，等于每次换出 4K 都要现拉清单+首片。UHD 邻居仍然要等满 60 s。
+  val warmNeighbor=runCatching{flowTarget(current,direction)}.getOrNull()
+  val neighborUhd=warmNeighbor!=null&&com.nexttv.core.data.ResolutionClass.hint(warmNeighbor.name).let{
+   it==com.nexttv.core.data.ResolutionClass.UHD4K||it==com.nexttv.core.data.ResolutionClass.UHD8K}
+  if(uhd&&(warmNeighbor==null||neighborUhd)&&
+   android.os.SystemClock.elapsedRealtime()-lastTuneIssuedAt<PreloadPolicy.UHD_WARM_DELAY_MILLIS)return
   // 落台后先安静 2.5 s 再预热：这段时间的窗口额度必须留给可能到来的连按，
   // 否则「坐一个台看几秒→再按下一台」会先被自己上一轮的预热堵住。
   val settle=GatewayQuota.WARM_QUIET_AFTER_TUNE_MILLIS-
