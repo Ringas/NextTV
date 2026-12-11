@@ -856,7 +856,11 @@ class PlaybackSession(private val context:Context,initial:Channel,private val sc
     // 仍留在合成器里（与 →UHD 分支同一机制，那条已实测保帧成立）。
     if(previousUhd&&!targetUhd&&keepSurfaceHandoff){
      android.util.Log.w("NextTVSwitch","release retained for UHD→HD tune (free pipe, dual kept) ch=${channel.name} fbBefore=${firstByteAt}")
-     runCatching{old.pause()}
+     // r51：pause+release 只断了本地解码，网关侧那 18~21 MB 分片的会话还挂着，
+     // 实测「4K 刚出首帧就换出」的 fbMs 仍是 6132 ms。stop() 才会取消加载、断开上游，
+     // 代价是把解码器与 surface 解绑（r38 因此四类保帧全丢）。现在 RetainedVideoFrame
+     // 的 PixelCopy 冻帧已在落台时抓过一张 Bitmap，保帧改由那层承担，可以硬杀。
+     runCatching{old.stop()}
      runCatching{old.release()}
      retainedPlayer=null
      keepSurfaceHandoff=true
