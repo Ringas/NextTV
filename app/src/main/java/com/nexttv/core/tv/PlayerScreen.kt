@@ -82,7 +82,8 @@ private fun aspectSummary(mode:Int)=aspectName(mode)
  // 强制关掉，于是同一台设备上 720P/1080P 保留、4K 却黑一下。双层交接本身
  // 不依赖分辨率，保留用户开关；是否为 4K 走 SurfaceView 由 forceSurface 决定。
  val emulator=remember{LaunchPolicy.isEmulator()}
- val keepFrame=keepFramePref
+ // r54：保帧回初始状态——行为等同「设置里从未开启保留画面」。
+ val keepFrame=false
  // A launch straight into playback must not keep the splash cover waiting for
  // the first frame: show the player shell and its connecting/error card at once.
  if(onLaunchReady!=null)SideEffect(onLaunchReady)

@@ -817,7 +817,10 @@ class PlaybackSession(private val context:Context,initial:Channel,private val sc
   // Exactly one outgoing player may stay alive: the one whose frame is still on
   // screen. Anything older is released first, and the slot is flushed the moment
   // the incoming player paints, so at most two decoders ever exist at once.
-  else if(keepOld&&old!=null&&activePaintedBefore){
+  // r54：保帧相关代码全部回到「功能未开启」的初始状态。换台一律走
+  // 「立刻释放旧播放器 + 新台自己起播」，不再有 pause/stop 保留、双槽交接、
+  // 冻帧覆盖这几条分支。保留旧代码在 git 历史里，验证清楚后再重新引入。
+  else if(false&&keepOld&&old!=null&&activePaintedBefore){
    flushRetained()
    // Only free the outgoing UHD decoder when the *incoming* route is also expected
    // to be UHD. A blind early release on every previousUhd tune made 4K→1080/720
