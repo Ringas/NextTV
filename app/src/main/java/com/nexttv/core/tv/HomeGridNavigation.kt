@@ -11,6 +11,9 @@ import com.nexttv.core.data.Channel
 import kotlinx.coroutines.*
 
 /** Input cancellation guards do not affect layout and must not recompose the whole home per key. */
+/** Grid item key and focus registry key must be the same string, or "ready" never matches. */
+internal fun channelKey(id: String, index: Int) = id + "#" + index
+
 internal class GridInputBookkeeping {
  var job:Job?=null
  var target:String?=null
@@ -31,12 +34,15 @@ internal fun moveHomeGrid(
  scope: CoroutineScope,
  reduceMotion: () -> Boolean,
 ): Boolean {
-  val start=all.indexOfFirst{it.id==(gridInput.target?:currentFocusId())}
-  if(start<0)return false
+  val anchor=gridInput.target?:currentFocusId()
+  // Duplicate channel ids exist across sources; always resolve by the unique item key first.
+  val start=all.indices.firstOrNull{i->channelKey(all[i].id,i)==anchor}?.takeIf{it>=0}
+   ?:all.indexOfFirst{c->c.id==anchor}
+  if(start<0){InputTrace.log("move start<0 target=${gridInput.target} focus=${currentFocusId()}");return false}
   if(action==InputAction.UP&&start<columns){gridInput.job?.cancel();gridInput.target=null;return false}
   val target=gridFocusTarget(start,all.size,columns,action)?:return true
-  val id=all[target].id
-  gridInput.target=id
+  val key=channelKey(all[target].id,target)
+  gridInput.target=key
   val margin=12*density
   fun complete(item:LazyGridItemInfo,layout:LazyGridLayoutInfo)=item.offset.y>=layout.viewportStartOffset+margin-1&&item.offset.y+item.size.height<=layout.viewportEndOffset-margin+1
   val vertical = action == InputAction.UP || action == InputAction.DOWN
@@ -55,15 +61,19 @@ internal fun moveHomeGrid(
    }
    return if ((delta < 0 && !grid.canScrollBackward) || (delta > 0 && !grid.canScrollForward)) 0f else settledScrollDistance(delta)
   }
-  fun ready(key: String): Boolean {
+  fun ready(index: Int): Boolean {
    val layout = grid.layoutInfo
    return layout.visibleItemsInfo.any {
-    it.key == key && complete(it, layout) && distance(it.offset.y.toFloat(), it.size.height.toFloat(), layout) == 0f
-   } && focusers.containsKey(key)
+    it.index == index && complete(it, layout) && distance(it.offset.y.toFloat(), it.size.height.toFloat(), layout) == 0f
+   } && focusers.containsKey(channelKey(all[index].id, index))
   }
-  if(ready(id)){
+  fun requester(index: Int): FocusRequester? = focusers[channelKey(all[index].id, index)]
+  val readyNow=ready(target)
+  InputTrace.log("move start=$start target=$target ready=$readyNow pointer=${InteractionStyle.pointer} jobActive=${gridInput.job?.isActive} hasFocuser=${requester(target)!=null}")
+  if(readyNow){
    gridInput.job?.cancel()
-   runCatching{focusers[id]?.requestFocus()}
+   val ok=runCatching{requester(target)?.requestFocus();true}.getOrDefault(false)
+   InputTrace.log("move direct focus request ok=$ok")
   }else if(gridInput.job?.isActive!=true)gridInput.job=scope.launch{
    // One scroll owner retains velocity while repeated keys only update its goal.
    // Never cancel/restart a tween for every remote repeat.
@@ -75,16 +85,16 @@ internal fun moveHomeGrid(
      val elapsed=if(previousFrame==0L).016f else (frame-previousFrame)/1_000_000_000f
      previousFrame=frame
      val goal=gridInput.target?:break
-     val goalIndex=all.indexOfFirst{it.id==goal};if(goalIndex<0)break
-     if(ready(goal)){
-      runCatching{focusers[goal]?.requestFocus()}
+     val goalIndex=(all.indices.firstOrNull{i->channelKey(all[i].id,i)==goal}?:all.indexOfFirst{c->c.id==goal});if(goalIndex<0)break
+     if(ready(goalIndex)){
+      runCatching{requester(goalIndex)?.requestFocus()}
       if(currentFocusId()==goal)break
       if(++stalled>=30)break
       continue
      }
      val layout=grid.layoutInfo
      val firstItem=layout.visibleItemsInfo.firstOrNull()?:break
-     val actual=layout.visibleItemsInfo.firstOrNull{it.key==goal}
+     val actual=layout.visibleItemsInfo.firstOrNull{it.index==goalIndex}
      val stride=(layout.visibleItemsInfo.firstOrNull{it.index/columns>firstItem.index/columns}?.let{it.offset.y-firstItem.offset.y}?:firstItem.size.height+16*density).toFloat()
      val top=actual?.offset?.y?.toFloat()?:firstItem.offset.y+(goalIndex/columns-firstItem.index/columns)*stride
      val height=actual?.size?.height?:firstItem.size.height
@@ -105,8 +115,8 @@ internal fun moveHomeGrid(
        if(candidate==null||if(goalIndex>=currentIndex)item.index>candidate.index else item.index<candidate.index)candidate=item
       }
      }
-     val next=candidate?.key as? String
-     if(next!=null&&next!=currentFocusId()&&gridInput.target==goal&&!InteractionStyle.pointer)runCatching{focusers[next]?.requestFocus()}
+     val nextIndex=candidate?.index
+     if(nextIndex!=null&&all[nextIndex].id!=currentFocusId()&&gridInput.target==goal&&!InteractionStyle.pointer)runCatching{requester(nextIndex)?.requestFocus()}
     }
    }
   }

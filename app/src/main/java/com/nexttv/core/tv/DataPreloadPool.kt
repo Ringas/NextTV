@@ -33,10 +33,20 @@ internal object PreloadActivity {
 
 /** Two data loaders share the main playback looper/allocator. They do not create video decoders. */
 internal class DataPreloadPool(private val context:Context) {
- private companion object {
+ // Playback buffer shape lives here too, so the diagnostics dialog reports the
+ // same numbers the load control actually runs with.
+ internal companion object {
   const val KIND_SOURCE=0
   const val KIND_DEEP=1
   const val KIND_SHALLOW=2
+  const val PLAYBACK_MIN_BUFFER_MS=3_000L
+  const val PLAYBACK_MAX_BUFFER_MS=20_000L
+  const val PLAYBACK_FOR_PLAYBACK_MS=500L
+  // 40 Mbps 的 4K 直播一旦掉到重缓冲，只攒 1 s 就续播会立刻再次断流（实测同一
+  // 频道 2 次重缓冲共 2.2 s）。续播门槛提到 2.5 s，宁可多等一次也不反复闪断。
+  const val PLAYBACK_AFTER_REBUFFER_MS=2_500L
+  /** 4K 20 s 缓冲按 40 Mbps 算要 100 MB，电视端进程扛不住，用字节预算封顶。 */
+  const val PLAYBACK_TARGET_BYTES=48*1024*1024
  }
 
  private val thread=HandlerThread("NextTV-media").apply{start()}
@@ -50,7 +60,13 @@ internal class DataPreloadPool(private val context:Context) {
  val playbackLoadControl=DefaultLoadControl.Builder()
   // minBufferMs must be >= bufferForPlaybackAfterRebufferMs. The old 800 ms
   // value with a 1 s rebuffer made Media3 throw before the first frame.
-  .setBufferDurationsMs(1000,20000,350,1000)
+  .setBufferDurationsMs(
+   DataPreloadPool.PLAYBACK_MIN_BUFFER_MS.toInt(),
+   DataPreloadPool.PLAYBACK_MAX_BUFFER_MS.toInt(),
+   DataPreloadPool.PLAYBACK_FOR_PLAYBACK_MS.toInt(),
+   DataPreloadPool.PLAYBACK_AFTER_REBUFFER_MS.toInt(),
+  )
+  .setTargetBufferBytes(DataPreloadPool.PLAYBACK_TARGET_BYTES)
   .build()
  // 180 ms is enough for live TS/HLS to start; a 5 s preload ceiling keeps
  // neighbor channels from holding a 4K-sized byte budget.

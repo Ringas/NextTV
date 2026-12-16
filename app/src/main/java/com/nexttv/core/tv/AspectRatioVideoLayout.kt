@@ -2,8 +2,15 @@
 package com.nexttv.core.tv
 
 import android.content.Context
+import android.graphics.Bitmap
 import android.graphics.Color
 import android.graphics.PixelFormat
+import android.graphics.Rect
+import android.os.Build
+import android.os.Handler
+import android.os.Looper
+import android.view.PixelCopy
+import android.view.SurfaceHolder
 import android.view.SurfaceView
 import android.view.TextureView
 import android.view.View
@@ -18,14 +25,43 @@ import kotlin.math.roundToInt
  * spike in the channel rail or EPG no longer drops video frames. The trade-off
  * is that SurfaceView cannot stretch a 4:3 source to a 16:9 window, so 填充
  * keeps the old TextureView path (identity transform = stretch). All other
- * modes use SurfaceView sized to the source aspect and cropped by the frame's
+ * modes use SurfaceView sized to the source video and cropped by the frame's
  * black masks.
+ *
+ * The holder's buffer is pinned to the decoded width/height. HS/HLG 4K streams
+ * on TCL otherwise allocate a 1920x1080 buffer and let the composer stretch it,
+ * which makes Media3's 3840x2160 content crop disagree with the buffer.
  */
 internal class AspectRatioVideoLayout(context: Context) : FrameLayout(context) {
     companion object {
         const val RESIZE_FIT = 0
         const val RESIZE_FILL = 1
         const val RESIZE_ZOOM = 2
+
+        private const val SAMPLE_W = 240
+        private const val SAMPLE_H = 135
+
+        /**
+         * 采 24x14 个点算亮度。阈值定在 2%：电视台画面几乎不可能全黑，纯黑场也
+         * 很少连续出现；反过来把阈值抬高会把台标、字幕当画面放过，假出画就漏了。
+         */
+        private fun mostlyBlack(bitmap: Bitmap): Boolean {
+            val cols = 24
+            val rows = 14
+            var lit = 0
+            var total = 0
+            for (r in 0 until rows) {
+                val y = ((r + 0.5f) / rows * bitmap.height).toInt().coerceIn(0, bitmap.height - 1)
+                for (c in 0 until cols) {
+                    val x = ((c + 0.5f) / cols * bitmap.width).toInt().coerceIn(0, bitmap.width - 1)
+                    val p = bitmap.getPixel(x, y)
+                    val luma = (Color.red(p) * 299 + Color.green(p) * 587 + Color.blue(p) * 114) / 1000
+                    if (luma > 24) lit++
+                    total++
+                }
+            }
+            return total > 0 && lit * 100 / total < 2
+        }
     }
 
     private val surface = SurfaceView(context).apply {
@@ -41,6 +77,10 @@ internal class AspectRatioVideoLayout(context: Context) : FrameLayout(context) {
     }
     private var attachedPlayer: Player? = null
     private var hostMode:Boolean?=null
+    private var videoWidth=0
+    private var videoHeight=0
+    /** 只有收到新播放器自己的首帧后才允许显示，避免空 Surface 盖住保留画面。 */
+    private var revealed=false
 
     var resizeMode = RESIZE_FIT
         set(value) {
@@ -71,11 +111,238 @@ internal class AspectRatioVideoLayout(context: Context) : FrameLayout(context) {
             requestLayout()
         }
 
+    /**
+     * Prefer TextureView even outside 填充 mode. Emulators and software decode
+     * paths composite TextureView reliably; dual/pinned SurfaceView often
+     * reports onRenderedFirstFrame while the window stays black.
+     */
+    var preferTexture = false
+        set(value) {
+            if (field == value) return
+            field = value
+            syncHost()
+            requestLayout()
+        }
+
     init {
         setBackgroundColor(Color.BLACK)
         clipChildren = false
+        surface.holder.addCallback(object : SurfaceHolder.Callback {
+            override fun surfaceCreated(holder: SurfaceHolder) {
+                // A SurfaceView can be recreated (density/frame change) without
+                // Media3 knowing. Re-attach now that the surface is real; a player
+                // attached before recreation would otherwise never get a frame.
+                if (hostMode == true) return
+                hostMode = null
+                syncHost()
+            }
+            override fun surfaceChanged(holder: SurfaceHolder, format: Int, width: Int, height: Int) {}
+            override fun surfaceDestroyed(holder: SurfaceHolder) {}
+        })
         addView(surface, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.MATCH_PARENT))
         addView(texture, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.MATCH_PARENT))
+    }
+
+    /**
+     * Pin the Surface buffer to the real decoded frame on the hardware UHD path.
+     * Without this a HDR 4K channel gets a screen-sized buffer and a 4K content
+     * crop on the same layer. Software decode (emulator / forced soft) must not
+     * use setFixedSize(3840×2160): several x86/Google stacks then report a first
+     * frame while compositing pure black.
+     */
+    /**
+     * Apply the host policy and geometry in one step, before a player is attached.
+     *
+     * The previous code attached first and flipped `preferTexture`/`forceSurface`
+     * afterwards, so every tune paid a mid-stream host swap (SurfaceView →
+     * TextureView) right at the moment the first frames arrive. On software and
+     * emulator paths that swap is where the picture went black.
+     */
+    fun configure(force: Boolean, preferTextureHost: Boolean, resize: Int, aspect: Float) {
+        // 幂等：AndroidView.update 每次重组都会调（时钟、OSD、焦点变化）。每次都
+        // 重新应用宿主策略会强制 SurfaceView 栈 requestLayout，部分电视的合成器
+        // 会因此掉层或黑屏（1.4.60 的修复）。
+        if (hostPolicyMatches(force, preferTextureHost, resize, aspect)) return
+        forceSurface = force
+        preferTexture = preferTextureHost
+        resizeMode = resize
+        videoAspect = aspect
+        syncHost()
+    }
+
+    private fun hostPolicyMatches(force: Boolean, preferTextureHost: Boolean, resize: Int, aspect: Float): Boolean {
+        val nextAspect = aspect.takeIf { it.isFinite() && it > 0f } ?: 0f
+        return forceSurface == force && preferTexture == preferTextureHost &&
+            resizeMode == resize && videoAspect == nextAspect
+    }
+
+    fun setVideoSize(width: Int, height: Int) {
+        if (width <= 0 || height <= 0) return
+        if (videoWidth == width && videoHeight == height) return
+        videoWidth = width
+        videoHeight = height
+        // 对齐 1.4.60（提交 04d6854）的硬件 UHD 路径：硬解 4K 时把 Surface buffer
+        // 钉成解码尺寸（3840x2160），缩放和 HLG 色调映射交给 HWC 在合成阶段做。
+        // 不钉的话 buffer 是视图尺寸（1920x1080），解码器每帧都要把 4K 输出缩进
+        // 1080p buffer，这条路径在 mt5879 上会持续丢帧。软解/模拟器不钉（x86 栈
+        // 会报首帧但合成全黑）。1080p 及以下仍走布局尺寸，保持原行为。
+        if (forceSurface) {
+            runCatching { surface.holder.setFixedSize(width, height) }
+        } else {
+            runCatching { surface.holder.setSizeFromLayout() }
+        }
+        // 这里不能再调 syncHost()：setVideoSize 是解码器刚报出格式的瞬间，
+        // 此时换宿主等于在出帧前把 surface 从解码器手里抽走，表现就是永远等不到
+        // 首帧（A92/A93 的回归）。宿主策略只由 configure()/attachPlayer() 决定。
+        requestLayout()
+    }
+
+    /**
+     * Capping the codec surface at the 1920×1080 panel was tried and reverted:
+     * OMX.MS.HEVC.Decoder on mt5879 does not scale on output. It accepts the
+     * smaller window, produces frames, and every one of them reads back black,
+     * so the 4K channel failed the blank-frame check on the TV. Keep the buffer
+     * pinned to the decoded size.
+     */
+
+    /**
+     * A recycled layer must not inherit the previous channel's fixed buffer.
+     * Binding a 4K decoder to a stale 1280x720 holder produced a running codec
+     * with no first frame on the phone. Reset to the layout size before the new
+     * player attaches; the real videoSize is pinned only after it is known.
+     */
+    fun resetVideoSize() {
+        if (videoWidth == 0 && videoHeight == 0) return
+        videoWidth = 0
+        videoHeight = 0
+        runCatching { surface.holder.setSizeFromLayout() }
+        requestLayout()
+    }
+
+    /**
+     * Prepare a recycled layer for a new decoder.
+     *
+     * [hideUntilFrame] is for retained-frame hand-off only: the new layer stays
+     * [View.INVISIBLE] so an empty SurfaceView cannot flash over the previous
+     * picture (View.alpha is ignored on many TV HWCs, including TCL).
+     *
+     * Cold start / no retained layer must stay VISIBLE. Decoding into an
+     * invisible SurfaceView then revealing it produces a sustained black frame
+     * on several emulator and software-decode paths even after
+     * onRenderedFirstFrame.
+     */
+    fun prepareLayer(hideUntilFrame: Boolean = false) {
+        revealed = false
+        visibility = if (hideUntilFrame) View.INVISIBLE else View.VISIBLE
+        surface.alpha = 1f
+        texture.alpha = 1f
+        applyHostVisibility()
+    }
+
+    /** Show the layer only after its new player has produced a frame. */
+    fun revealLayer() {
+        revealed = true
+        visibility = View.VISIBLE
+        surface.alpha = 1f
+        texture.alpha = 1f
+        applyHostVisibility()
+        bringToFront()
+    }
+
+    /**
+     * 首帧回调之后回读一小块像素，确认屏幕上是否真的有画面。
+     *
+     * 有些解码器（雷电模拟器的 4K HEVC、能力边缘的盒子）会正常初始化、正常回
+     * onRenderedFirstFrame，但硬件根本没出像素：ExoPlayer 认为播放成功，用户看到
+     * 的却是全黑。这种"假出画"在日志里和正常起播一模一样，只能靠回读像素识别。
+     *
+     * 只抓中心 240x135：整帧 4K ARGB 要 33MB，每台都抓一次会把播放器拖进 GC。
+     * 回调参数 true 表示判定为全黑；任何取图失败都按"有画面"处理，避免把
+     * 取不到像素当成黑屏去误杀正常台。
+     */
+    fun probeBlank(done: (Boolean) -> Unit) {
+        if (hostMode == true) {
+            val bitmap = runCatching { texture.getBitmap(SAMPLE_W, SAMPLE_H) }.getOrNull()
+            if (bitmap == null) {
+                done(false)
+                return
+            }
+            val blank = mostlyBlack(bitmap)
+            bitmap.recycle()
+            done(blank)
+            return
+        }
+        val view = surface
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.N) {
+            done(false)
+            return
+        }
+        val frame = runCatching { view.holder.surfaceFrame }.getOrNull()
+        if (frame == null || frame.width() <= 0 || frame.height() <= 0) {
+            done(false)
+            return
+        }
+        val w = minOf(SAMPLE_W, frame.width())
+        val h = minOf(SAMPLE_H, frame.height())
+        val left = frame.left + (frame.width() - w) / 2
+        val top = frame.top + (frame.height() - h) / 2
+        val bitmap = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888)
+        runCatching {
+            PixelCopy.request(
+                view,
+                Rect(left, top, left + w, top + h),
+                bitmap,
+                { result ->
+                    val blank = result == PixelCopy.SUCCESS && mostlyBlack(bitmap)
+                    bitmap.recycle()
+                    done(blank)
+                },
+                Handler(Looper.getMainLooper()),
+            )
+        }.onFailure {
+            bitmap.recycle()
+            done(false)
+        }
+    }
+
+    /**
+     * Keep a previous frame on screen while the next player warms up.
+     * Visibility (not alpha) is the only reliable control on TV HWCs.
+     */
+    fun showRetained() {
+        revealed = true
+        visibility = View.VISIBLE
+        surface.alpha = 1f
+        texture.alpha = 1f
+        applyHostVisibility()
+    }
+
+    /**
+     * Drop the retained layer after the hand-off. Keeping a second 4K Surface
+     * alive forces an extra composited layer, so the steady state returns to
+     * one video layer. Always clear a pinned 4K buffer so the next attach
+     * (often 1080p) does not inherit a black fixed-size surface.
+     */
+    fun releaseLayer() {
+        dropPlayer()
+        revealed = false
+        visibility = View.GONE
+        surface.alpha = 1f
+        texture.alpha = 1f
+        videoWidth = 0
+        videoHeight = 0
+        runCatching { surface.holder.setSizeFromLayout() }
+    }
+
+    /** Which host child is the active video sink; independent of layer show/hide. */
+    private fun applyHostVisibility() {
+        if (hostMode == true) {
+            surface.visibility = View.GONE
+            texture.visibility = View.VISIBLE
+        } else {
+            texture.visibility = View.GONE
+            surface.visibility = View.VISIBLE
+        }
     }
 
     fun attachPlayer(player: Player?) {
@@ -85,33 +352,55 @@ internal class AspectRatioVideoLayout(context: Context) : FrameLayout(context) {
         }
         detachHost()
         attachedPlayer = player
+        hostMode = null
         syncHost()
     }
 
+    /**
+     * Forget the player entirely. Used when a layer is retired or re-created: a
+     * retired layer that keeps its player can still be the only holder of the
+     * output surface, and the next channel then renders into a GONE view.
+     */
+    fun dropPlayer() {
+        detachHost()
+        attachedPlayer = null
+        hostMode = null
+    }
+
     private fun detachHost() {
-        attachedPlayer?.clearVideoSurfaceView(surface)
-        attachedPlayer?.clearVideoTextureView(texture)
+        // The previous layer is deliberately left attached when a channel switch
+        // keeps its last frame. Its player may already be released by then.
+        runCatching { attachedPlayer?.clearVideoSurfaceView(surface) }
+        runCatching { attachedPlayer?.clearVideoTextureView(texture) }
         hostMode = null
     }
 
     /** 填充 uses TextureView because a codec surface cannot stretch independently. */
     private fun syncHost() {
         val player = attachedPlayer ?: return
-        val wantTexture = resizeMode == RESIZE_FILL && !forceSurface
-        if (hostMode == wantTexture) return
+        // forceSurface always wins (true hardware UHD pin). Otherwise preferTexture
+        // (emulator) or classic 填充 TextureView path.
+        // 4K 必须留在 SurfaceView（与 1.4.60 一致）：TextureView 会让每帧 3840x2160
+        // 的 buffer 多走一次 GPU 拷贝；4K 的填充模式由 playerResizeMode 改成裁切，
+        // 这样 codec surface 也能填满画面。
+        val wantTexture = !forceSurface && (preferTexture || resizeMode == RESIZE_FILL)
+        // A destroyed/recreated SurfaceView is not usable yet. Leave the player
+        // attached and let surfaceCreated() call back into syncHost() when valid.
+        if (!wantTexture && !surface.holder.surface.isValid) return
+        if (hostMode == wantTexture) {
+            applyHostVisibility()
+            return
+        }
         hostMode = wantTexture
         if (wantTexture) {
-            player.clearVideoSurfaceView(surface)
-            surface.visibility = View.GONE
-            texture.visibility = View.VISIBLE
+            runCatching { player.clearVideoSurfaceView(surface) }
             texture.setTransform(null)
-            player.setVideoTextureView(texture)
+            runCatching { player.setVideoTextureView(texture) }
         } else {
-            player.clearVideoTextureView(texture)
-            texture.visibility = View.GONE
-            surface.visibility = View.VISIBLE
-            player.setVideoSurfaceView(surface)
+            runCatching { player.clearVideoTextureView(texture) }
+            runCatching { player.setVideoSurfaceView(surface) }
         }
+        applyHostVisibility()
         requestLayout()
     }
 

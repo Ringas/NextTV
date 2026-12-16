@@ -16,13 +16,11 @@ import androidx.compose.foundation.lazy.*
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.runtime.*
 import androidx.compose.ui.*
-import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.layout.boundsInWindow
 import androidx.compose.ui.focus.*
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.input.key.*
 import androidx.compose.ui.platform.*
 import androidx.compose.ui.semantics.semantics
@@ -45,9 +43,8 @@ import kotlinx.coroutines.flow.first
 import kotlin.math.roundToInt
 
 private const val EXIT_NOTICE="再按一次退出播放"
-// PixelCopy is asynchronous and a 4K surface can take longer than two frames.
-// Keep the old live surface visible until the copy really finishes.
-private const val RETAINED_FRAME_WAIT_MS=400L
+// 出画面后信息栏再停留的时长。
+private const val INFO_AFTER_FIRST_FRAME_MS=5000L
 internal fun playbackErrorTitle(message:String)=message.lineSequence().firstOrNull{it.isNotBlank()}?.trim().orEmpty()
 private val ASPECT_NAMES=mapOf(
  ASPECT_ORIGINAL to "原始",
@@ -63,42 +60,14 @@ private fun aspectSummary(mode:Int)=aspectName(mode)
 @Composable fun PlayerScreen(initial:Channel,onClose:(Channel)->Unit,onHome:((Channel)->Unit)?=null,onLaunchReady:(()->Unit)?=null){
  val context=LocalContext.current;val scope=rememberCoroutineScope();val app=App.get()
  val engine=remember{PlaybackSession(context,initial,scope,app.prefs.playerAspect)}
- val keepFrame=app.prefs.keepLastFrame||engine.quietRecovery
+ // 换台直接切到新台，不再保留上一画面：旧画面快照叠加与「保留画面」开关已移除。
+ val keepFrame=false
+ val emulator=remember{LaunchPolicy.isEmulator()}
  // A launch straight into playback must not keep the splash cover waiting for
  // the first frame: show the player shell and its connecting/error card at once.
  if(onLaunchReady!=null)SideEffect(onLaunchReady)
  androidx.activity.compose.ReportDrawnWhen{engine.rendered}
- val retained=remember{RetainedVideoFrame()}
- val frameOpacity=remember{androidx.compose.animation.core.Animatable(1f)}
- val revealOpacity=remember{androidx.compose.animation.core.Animatable(1f)}
- DisposableEffect(engine,context){val activity=context as TvActivity;activity.videoFrameDiagnostics={retained.diagnostics().put("visible",retained.bitmap!=null&&keepFrame).put("opacity",frameOpacity.value).put("captureVersion",retained.captureVersion).put("surfaceHasFrame",engine.surfaceHasFrame).put("blackCover",videoTransitionNeedsCover(keepFrame,retained.bitmap!=null,engine.surfaceHasFrame,engine.rendered)&&revealOpacity.value>.01f)};onDispose{activity.videoFrameDiagnostics=null}}
- DisposableEffect(engine,keepFrame){engine.beforeRetune={
-  if(keepFrame&&(engine.surfaceHasFrame||retained.bitmap!=null)){
-   val fresh=engine.surfaceHasFrame
-   if(fresh||retained.bitmap==null){
-    val captureVersion=retained.captureVersion
-    retained.capture(replace=fresh){!engine.rendered&&keepFrame}
-    withTimeoutOrNull(RETAINED_FRAME_WAIT_MS){snapshotFlow{retained.captureVersion>captureVersion}.first{it}}
-    if(retained.captureVersion>captureVersion)frameOpacity.snapTo(1f)
-    else if(fresh)retained.clear() // Never revive an older channel's fading snapshot.
-   }
-   if(retained.bitmap!=null){withFrameNanos{};withFrameNanos{}}
-  }else retained.clear()
- };onDispose{engine.beforeRetune=null;retained.dispose()}}
- LaunchedEffect(engine.tuneSerial,engine.rendered,keepFrame,app.prefs.reduceMotion){
-  val fadeSerial=engine.tuneSerial
-  if(!engine.rendered){revealOpacity.snapTo(1f);if(!keepFrame)retained.clear()}
-  else{
-   withFrameNanos{};withFrameNanos{}
-   if(app.prefs.reduceMotion){frameOpacity.snapTo(0f);revealOpacity.snapTo(0f)}
-   else coroutineScope{
-    launch{frameOpacity.animateTo(0f,androidx.compose.animation.core.tween(180,easing=androidx.compose.animation.core.LinearOutSlowInEasing))}
-    launch{revealOpacity.animateTo(0f,androidx.compose.animation.core.tween(140,easing=androidx.compose.animation.core.LinearOutSlowInEasing))}
-   }
-   if(engine.rendered&&engine.tuneSerial==fadeSerial)retained.clear()
-  }
- }
- val digitCapacity=remember(app.channels.revision,app.channels.displayRevision,app.prefs.hideUnavailableRoutes){channelDigitCapacity(app.channels.displayChannels.maxOfOrNull{it.number}?:0)}
+val digitCapacity=remember(app.channels.revision,app.channels.displayRevision){channelDigitCapacity(app.channels.displayChannels.maxOfOrNull{it.number}?:0)}
  val browserController=remember{BrowserController()}
  val root=remember{FocusRequester()};val actionFocus=remember{FocusRequester()}
  var bars by remember{mutableStateOf(true)};var actionsVisible by remember{mutableStateOf(false)};var side by remember{mutableStateOf(false)}
@@ -106,6 +75,8 @@ private fun aspectSummary(mode:Int)=aspectName(mode)
  var actionFocusPending by remember{mutableStateOf(false)}
  var dialog by remember{mutableStateOf("")};var notice by remember{mutableStateOf("")};var digits by remember{mutableStateOf("")}
  var tick by remember{mutableLongStateOf(System.currentTimeMillis())};var hudTick by remember{mutableLongStateOf(System.currentTimeMillis())};var deadline by remember{mutableLongStateOf(System.currentTimeMillis()+InteractionStyle.infoMillis)}
+ // 切台到出画面之前信息栏不隐藏：等首帧（或失败）出现后再给 5 秒。
+ var infoHold by remember{mutableStateOf(false)}
  var requestActions by remember{mutableIntStateOf(0)};var sideGeneration by remember{mutableIntStateOf(0)};var digitGeneration by remember{mutableIntStateOf(0)}
  var exitNoticeEpoch by remember{mutableIntStateOf(0)}
  var seekFeedback by remember{mutableStateOf<ReplaySeekFeedback?>(null)}
@@ -148,9 +119,9 @@ private fun aspectSummary(mode:Int)=aspectName(mode)
  // toggle and opens the channel list, so double-click leaves playback as it was.
  var okTapAt by remember{mutableLongStateOf(0L)}
  fun cancelPendingDigits(){digits="";digitGeneration++}
- fun showBars(focus:Boolean=false,deferActionFocus:Boolean=false){cancelPendingDigits();side=false;bars=true;actionsVisible=focus;if(focus){consumeOkUp=false;longOk=false;okTapAt=0L;if(deferActionFocus){actionFocusPending=true}else{actionFocusPending=false;requestActions++}}else actionFocusPending=false;deadline=System.currentTimeMillis()+if(focus)InteractionStyle.actionsMillis else InteractionStyle.infoMillis}
- fun hideBars(){bars=false;actionsVisible=false;actionFocused=false;actionFocusPending=false;runCatching{root.requestFocus()}}
- fun openSide(){cancelPendingDigits();browserController.move=null;browserController.pending=0;bars=false;actionsVisible=false;actionFocused=false;actionFocusPending=false;group=engine.current.groupName;sideGeneration++;side=true}
+ fun showBars(focus:Boolean=false,deferActionFocus:Boolean=false){cancelPendingDigits();side=false;bars=true;infoHold=false;actionsVisible=focus;if(focus){consumeOkUp=false;longOk=false;okTapAt=0L;if(deferActionFocus){actionFocusPending=true}else{actionFocusPending=false;requestActions++}}else actionFocusPending=false;deadline=System.currentTimeMillis()+if(focus)InteractionStyle.actionsMillis else InteractionStyle.infoMillis}
+ fun hideBars(){bars=false;infoHold=false;actionsVisible=false;actionFocused=false;actionFocusPending=false;runCatching{root.requestFocus()}}
+ fun openSide(){cancelPendingDigits();browserController.move=null;browserController.pending=0;bars=false;infoHold=false;actionsVisible=false;actionFocused=false;actionFocusPending=false;group=engine.current.groupName;sideGeneration++;side=true}
  fun perform(action:String){cancelPendingDigits();when(action){
   "选台"->openSide()
   "线路"->dialog="线路选择"
@@ -166,7 +137,7 @@ private fun aspectSummary(mode:Int)=aspectName(mode)
   "收藏"->{notice=if(app.prefs.toggleFavorite(engine.current))"已添加收藏"else"已取消收藏"}
   "返回直播"->{engine.returnLive();hideBars()}
  };deadline=System.currentTimeMillis()+InteractionStyle.actionsMillis}
- fun dismissOverlays(){cancelPendingDigits();browserController.move=null;browserController.pending=0;dialog="";side=false;bars=false;actionsVisible=false;digits="";notice="";actionFocused=false;actionFocusPending=false;exitGate.reset();runCatching{root.requestFocus()}}
+ fun dismissOverlays(){cancelPendingDigits();browserController.move=null;browserController.pending=0;dialog="";side=false;bars=false;infoHold=false;actionsVisible=false;digits="";notice="";actionFocused=false;actionFocusPending=false;exitGate.reset();runCatching{root.requestFocus()}}
  fun back(){
   // BACK is routed from both the root preview and BackHandler. Do not debounce
   // it with a wall-clock "fast repeat" window: that dropped the second press
@@ -194,12 +165,14 @@ private fun aspectSummary(mode:Int)=aspectName(mode)
    if(mode==PLAYER_CLOCK_ALWAYS){if(minute!=lastMinute)hudTick=now}
    else if(mode==PLAYER_CLOCK_HOURLY||mode==PLAYER_CLOCK_HALF_HOURLY)hudTick=now
    lastMinute=minute
-   if(bars&&tick>=deadline&&dialog.isBlank())hideBars()
+   if(infoHold){
+    if(engine.rendered||engine.error.isNotBlank()){infoHold=false;deadline=now+INFO_AFTER_FIRST_FRAME_MS}
+   }else if(bars&&tick>=deadline&&dialog.isBlank())hideBars()
    // Progress needs 4 Hz only while controls are visible; idle HUD is minute/1 Hz.
    delay(if(bars||actionsVisible)250 else 1000)
   }
  }
- LaunchedEffect(engine.tuneSerial){cancelPendingDigits();if(!side&&!actionsVisible&&dialog.isBlank()&&notice!=EXIT_NOTICE){bars=true;actionsVisible=false;deadline=System.currentTimeMillis()+InteractionStyle.infoMillis}}
+ LaunchedEffect(engine.tuneSerial){cancelPendingDigits();if(!side&&!actionsVisible&&dialog.isBlank()&&notice!=EXIT_NOTICE){bars=true;actionsVisible=false;infoHold=true;deadline=Long.MAX_VALUE}}
  LaunchedEffect(requestActions){if(requestActions>0){delay(60);runCatching{actionFocus.requestFocus()}}}
  LaunchedEffect(notice,exitNoticeEpoch){if(notice.isNotBlank()){delay(if(notice==EXIT_NOTICE)5000 else 1800);notice=""}}
  LaunchedEffect(digitGeneration,foregroundUi,side,actionsVisible,dialog){
@@ -207,7 +180,8 @@ private fun aspectSummary(mode:Int)=aspectName(mode)
    val pending=digits;val generation=digitGeneration
    delay(CHANNEL_DIGIT_WAIT_MS)
    if(!foregroundUi||side||actionsVisible||dialog.isNotBlank()||generation!=digitGeneration||pending!=digits)return@LaunchedEffect
-   val c=app.channels.displayChannels.firstOrNull{it.number==pending.toIntOrNull()};digits=""
+   // 号码是永久属性、允许空号：输入了不存在的号就落到最接近的台，而不是把按键吞掉。
+   val c=app.channels.channelForNumber(pending.toIntOrNull()?:0);digits=""
    if(c!=null)engine.tune(c)else notice="没有该频道"
   }
  }
@@ -278,12 +252,21 @@ private fun aspectSummary(mode:Int)=aspectName(mode)
   }
  }.focusable()){
   PlaybackVideoFrame(engine.aspect,engine.videoAspect){
-   PlaybackVideoSurface(engine.player,engine.aspect,engine.videoAspect,retained,forceSurface=engine.uhd)
-   retained.bitmap?.takeIf{keepFrame}?.let{frame->androidx.compose.foundation.Image(frame.asImageBitmap(),null,Modifier.fillMaxSize().graphicsLayer{alpha=frameOpacity.value}.background(Color.Black),contentScale=playbackContentScale(engine.aspect))}
+   // True hardware UHD only: never pin Surface on emulator or when software is
+   // chosen/active. Emulator uses TextureView so frames actually composite.
+   val wantSoftware=engine.selectedDecoderId=="software"||engine.softwareVideoDecoder
+   PlaybackVideoSurface(
+    engine.player,engine.aspect,engine.videoAspect,
+    generation=engine.tuneSerial,rendered=engine.rendered,
+    videoWidth=engine.videoWidth,videoHeight=engine.videoHeight,
+    forceSurface=engine.uhd&&!emulator&&!wantSoftware,
+    preferTexture=emulator,
+
+    onBlankFrame={engine.reportBlankFrame()},
+   )
   }
-  if(videoTransitionNeedsCover(keepFrame,retained.bitmap!=null,engine.surfaceHasFrame,engine.rendered))Box(Modifier.fillMaxSize().graphicsLayer{alpha=revealOpacity.value}.background(Color.Black))
   Box(Modifier.fillMaxSize().pointerInput(Unit){awaitPointerEventScope{var secondaryHeld=false;while(true){val event=awaitPointerEvent(PointerEventPass.Initial);if(event.type==PointerEventType.Press&&event.buttons.isSecondaryPressed){secondaryHeld=true;showBars(true)};if(secondaryHeld){event.changes.forEach{it.consume()};if(event.type==PointerEventType.Release)secondaryHeld=false};if(actionsVisible&&(event.type==PointerEventType.Press||event.type==PointerEventType.Scroll))deadline=System.currentTimeMillis()+InteractionStyle.actionsMillis}}}.pointerInput(side,bars){detectTapGestures(onLongPress={showBars(true)},onTap={if(side||actionsVisible)dismissOverlays()else openSide()})})
-  if(engine.loading&&!(engine.quietRecovery&&(engine.surfaceHasFrame||retained.bitmap!=null))&&engine.error.isBlank())Column(Modifier.align(Alignment.Center).padding(horizontal=36.dp,vertical=24.dp),horizontalAlignment=Alignment.CenterHorizontally){if(app.prefs.reduceMotion)AppText("◌",fontSize=InteractionStyle.title,color=androidx.compose.ui.graphics.Color.White)else TvLoadingRing(Modifier.size(42.dp));AppText("正在连接…",shadow=androidx.compose.ui.graphics.Shadow(Color.Black,androidx.compose.ui.geometry.Offset(0f,1f),4f),fontSize=InteractionStyle.body,color=androidx.compose.ui.graphics.Color.White,modifier=Modifier.padding(top=12.dp))}
+  if((engine.loading||(engine.ready&&!engine.rendered))&&!(engine.quietRecovery&&engine.surfaceHasFrame)&&engine.error.isBlank())Column(Modifier.align(Alignment.Center).padding(horizontal=36.dp,vertical=24.dp),horizontalAlignment=Alignment.CenterHorizontally){if(app.prefs.reduceMotion)AppText("◌",fontSize=InteractionStyle.title,color=androidx.compose.ui.graphics.Color.White)else TvLoadingRing(Modifier.size(42.dp));AppText("正在连接…",shadow=androidx.compose.ui.graphics.Shadow(Color.Black,androidx.compose.ui.geometry.Offset(0f,1f),4f),fontSize=InteractionStyle.body,color=androidx.compose.ui.graphics.Color.White,modifier=Modifier.padding(top=12.dp))}
   if(engine.error.isNotBlank()){
    val errorTitle=playbackErrorTitle(engine.error)
    Column(Modifier.align(Alignment.Center).widthIn(max=620.dp).readingSurface(RoundedCornerShape(InteractionStyle.panelRadius)).padding(horizontal=28.dp,vertical=22.dp),horizontalAlignment=Alignment.CenterHorizontally){
@@ -340,13 +323,29 @@ private fun aspectSummary(mode:Int)=aspectName(mode)
  val replayActionReturn=remember(engine.replay?.start){arrayOf(action)}
  val identityHeight=64.dp*scale
  val textMeasurer=androidx.compose.ui.text.rememberTextMeasurer()
- val badgeStyle=androidx.tv.material3.LocalTextStyle.current.copy(fontSize=InteractionStyle.micro,fontWeight=FontWeight.Bold,fontFamily=androidx.compose.ui.text.font.FontFamily.SansSerif,lineHeight=InteractionStyle.micro*1.4f)
+ val badgeStyle=androidx.tv.material3.LocalTextStyle.current.copy(fontSize=InteractionStyle.micro,fontWeight=FontWeight.Bold,fontFamily=MiSansFamily,lineHeight=InteractionStyle.micro*1.4f)
  val routeDigits=remember(app.channels.revision){app.channels.channels.maxOfOrNull{it.playbackRoutes.size}?.toString()?.length?:1}
  val density=LocalDensity.current
- val facts=playbackIdentityFacts(engine.visibleRouteCount,engine.visibleRouteIndex,engine.player.videoFormat?.height?:0,engine.player.audioFormat?.channelCount?:0,engine.bytesPerSecond.takeIf{it>0||engine.player.videoFormat!=null||engine.player.audioFormat!=null})
- val factWidths=remember(textMeasurer,badgeStyle,density,routeDigits,facts){
+ val facts=playbackIdentityFacts(engine.visibleRouteCount,engine.routeBadgeIndex,engine.player.videoFormat?.height?:0,engine.player.audioFormat?.channelCount?:0,engine.bytesPerSecond.takeIf{it>0||engine.player.videoFormat!=null||engine.player.audioFormat!=null})
+ // 徽标内边距必须按字号缩放，而且要从量到的文字宽度里实实在在算出去：
+ // 之前写死 +13.dp，而内部 horizontalPadding 是 6.dp*scale，130% 字号下
+ // 内边距 15.6.dp 已经吃掉了那 13.dp，「2/2」这种数字更宽的串就被裁掉一位，
+ // 「1/2」因为数字 1 窄一点反而刚好塞得下——这就是同一行徽标有的能显示、
+ // 有的显示不全的原因。
+ val badgePad=6.dp*scale
+ val factWidths=remember(textMeasurer,badgeStyle,density,routeDigits,facts,badgePad){
+  // 每格宽度取「可能出现的最大值」和「此刻真实字符串」里较宽的那个。只按样本量
+  // 不够：样本用数字 8 排，「线路 4/12」「5.1」「888.8 KB/s」都可能更宽；量宽时
+  // 若字体与渲染不一致（MiSans 的数字比系统无衬线略宽），就会把「1/2」裁成「1/」。
   val samples=listOf(listOf("8".repeat(routeDigits)+"/"+"8".repeat(routeDigits)),listOf("1080P","1440P","4K"),listOf("立体声","单声道","5.1","7.1","6声道"),listOf("888.8 MB/s","8888 KB/s","88.8 GB/s"))
-  samples.map{sample->with(density){sample.maxOf{textMeasurer.measure(it,badgeStyle).size.width}.toDp()}+13.dp}
+  samples.mapIndexed{i,sample->
+   val widest=with(density){
+    val sampleWidth=sample.maxOf{textMeasurer.measure(it,badgeStyle).size.width}
+    val actualWidth=textMeasurer.measure(facts[i],badgeStyle).size.width
+    maxOf(sampleWidth,actualWidth).toDp()
+   }
+   widest+badgePad*2+4.dp
+  }
  }
  val timelineDuration=engine.player.duration.takeIf{it>0}?:current?.let{it.stop-it.start}?:0L
  BoxWithConstraints(modifier.fillMaxWidth()){
@@ -357,7 +356,11 @@ private fun aspectSummary(mode:Int)=aspectName(mode)
    BoxWithConstraints(Modifier.fillMaxWidth()){
     val gap=17.dp
     val logoWidth=68.dp*scale
-    val identityWidth=factWidths.fold(0.dp){sum,v->sum+v}+9.dp+logoWidth+8.dp
+    // 四个徽标之间有 3 个 4 dp 的间距，起始还有 8 dp 的 padding。以前只留了
+    // 9 dp，字号一大、每个徽标都变宽，间距就把最右边那颗挤出去，「立体声」
+    // 被压成省略号。这里把间距如实算进去。
+    val badgeGap=4.dp
+    val identityWidth=factWidths.fold(0.dp){sum,v->sum+v}+badgeGap*3+8.dp+logoWidth+8.dp
     val clockWidth=132.dp*scale
     val programmeWidth=maxWidth-identityWidth-clockWidth-gap*2
     val identity:@Composable (Modifier)->Unit={m->
@@ -367,7 +370,7 @@ private fun aspectSummary(mode:Int)=aspectName(mode)
        AppText(Ui.displayName(c.name),Modifier.fillMaxWidth().height(27.dp*scale),fontSize=InteractionStyle.subheading,fontWeight=FontWeight.SemiBold,color=NextTvStyle.MediaText,maxLines=1,overflow=TextOverflow.Ellipsis,lineHeight=InteractionStyle.subheading*1.2f)
        Row(Modifier.padding(top=3.dp*scale).height(20.dp*scale),horizontalArrangement=Arrangement.spacedBy(4.dp),verticalAlignment=Alignment.CenterVertically){
         val descriptions=listOf("${engine.routeLabel}，共 ${engine.visibleRouteCount} 条","分辨率 ${facts[1]}","声道 ${facts[2]}","接收速率 ${facts[3]}")
-        facts.forEachIndexed{i,value->Box(Modifier.width(factWidths[i]).fillMaxHeight().semantics(mergeDescendants=true){contentDescription=descriptions[i]},contentAlignment=Alignment.CenterStart){InfoBadge(value,tone=when{i==1&&(value.contains("4K")||value.contains("8K"))->BadgeTone.Warm;i==1->BadgeTone.Cool;i==2&&(engine.player.audioFormat?.channelCount?:0)>2->BadgeTone.Cool;else->BadgeTone.Neutral},modifier=Modifier.fillMaxWidth(),horizontalPadding=if(i==3)0.dp else 6.dp,bordered=i<3,onMedia=true)}}
+        facts.forEachIndexed{i,value->Box(Modifier.width(factWidths[i]).fillMaxHeight().semantics(mergeDescendants=true){contentDescription=descriptions[i]},contentAlignment=Alignment.CenterStart){InfoBadge(value,tone=when{i==1&&(value.contains("4K")||value.contains("8K"))->BadgeTone.Warm;i==1->BadgeTone.Cool;i==2&&(engine.player.audioFormat?.channelCount?:0)>2->BadgeTone.Cool;else->BadgeTone.Neutral},modifier=Modifier.fillMaxWidth(),horizontalPadding=if(i==3)0.dp else badgePad,bordered=i<3,onMedia=true)}}
        }
       }
      }
@@ -449,8 +452,8 @@ internal enum class BadgeTone{Neutral,Warm,Cool,Live}
  val height=19.dp*LocalDensity.current.fontScale
  if(tone==BadgeTone.Live)Row(modifier.height(height).padding(horizontal=horizontalPadding),verticalAlignment=Alignment.CenterVertically,horizontalArrangement=Arrangement.spacedBy(5.dp)){
   Box(Modifier.size(5.dp).background(NextTvStyle.Live,RoundedCornerShape(50)))
-  AppText(value,fontSize=fontSize,fontWeight=FontWeight.Bold,color=NextTvStyle.Live,maxLines=1)
+  AppText(value,fontSize=fontSize,fontWeight=FontWeight.Bold,color=NextTvStyle.Live,maxLines=1,overflow=androidx.compose.ui.text.style.TextOverflow.Visible)
  }else Box(modifier.height(height).then(if(bordered)Modifier.background(fill,shape).border(.75.dp,stroke,shape)else Modifier).padding(horizontal=horizontalPadding),contentAlignment=Alignment.Center){
-  AppText(value,fontSize=fontSize,fontWeight=FontWeight.Bold,color=if(bordered)ink else if(onMedia)NextTvStyle.MediaMuted else NextTvStyle.Muted,maxLines=1)
+  AppText(value,fontSize=fontSize,fontWeight=FontWeight.Bold,color=if(bordered)ink else if(onMedia)NextTvStyle.MediaMuted else NextTvStyle.Muted,maxLines=1,overflow=androidx.compose.ui.text.style.TextOverflow.Visible)
  }
 }

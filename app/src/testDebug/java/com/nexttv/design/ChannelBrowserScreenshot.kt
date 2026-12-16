@@ -140,7 +140,6 @@ class ChannelBrowserScreenshot {
         field("rawChannels", list)
         field("groups", list.map { it.groupName }.distinct())
         field("sources", listOf(Source("demo", "演示订阅", "https://example.invalid/list.m3u")))
-        field("displayCacheSource", null)
     }
 
     private fun channel(id: String, name: String, group: String, number: Int) = Channel(

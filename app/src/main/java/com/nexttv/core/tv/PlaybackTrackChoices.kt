@@ -9,15 +9,41 @@ import androidx.media3.common.Tracks
 import com.nexttv.core.tv.PlaybackSession.AudioChoice
 import com.nexttv.core.tv.PlaybackSession.DecoderChoice
 
-internal fun videoDecoderChoices(context:Context,format:Format?,memoryClass:Int):List<DecoderChoice>{
+/**
+ * Label for the manual software entry. Kept pure so the emulator wording can be
+ * pinned by a unit test: on a real device 4K software must keep warning about
+ * stutter, and no device may ever read "emulator" there.
+ */
+internal fun softwareChoiceDetail(onEmulator:Boolean,formatKnown:Boolean,hasSoftware:Boolean,claimsFormat:Boolean,comfortable:Boolean,emulatorTenBit:Boolean=false):String=when{
+ !formatKnown->"加载视频后可选"
+ !hasSoftware->"当前视频暂不可用"
+ emulatorTenBit->"模拟器不支持 10-bit，会解码失败"
+ onEmulator->"模拟器软解：8-bit 4K 可出画，帧率偏低"
+ !claimsFormat->"系统有软解，当前规格可能无法出画"
+ comfortable->"硬解异常时可尝试"
+ else->"可能严重卡顿"
+}
+
+internal fun videoDecoderChoices(context:Context,format:Format?,memoryClass:Int,onEmulator:Boolean=LaunchPolicy.isEmulator()):List<DecoderChoice>{
   val clear=format!=null&&format.drmInitData==null&&format.cryptoType==C.CRYPTO_TYPE_NONE
   val mime=format?.sampleMimeType
-  val codecs=if(clear&&mime!=null)runCatching{androidx.media3.exoplayer.mediacodec.MediaCodecUtil.getDecoderInfos(mime,false,false).filter{it.isFormatSupported(context,format)}}.getOrDefault(emptyList())else emptyList()
-  val hardware=codecs.any{!softwareCodec(it)}
-  val software=clear&&format!=null&&softwareVideoBudget(mime,format.width,format.height,format.frameRate,memoryClass,Runtime.getRuntime().availableProcessors(),false)&&codecs.any{softwareCodec(it)}
+  // Full mime list (no format filter): 4K HLG/10bit often makes isFormatSupported
+  // false for Google software codecs even when the decoder is installed.
+  val mimeCodecs=if(clear&&mime!=null)runCatching{androidx.media3.exoplayer.mediacodec.MediaCodecUtil.getDecoderInfos(mime,false,false)}.getOrDefault(emptyList())else emptyList()
+  val formatSupported=if(format!=null)mimeCodecs.filter{runCatching{it.isFormatSupported(context,format)}.getOrDefault(false)}else emptyList()
+  val hardware=formatSupported.any{!softwareCodec(it)}
+  // Manual software: any software codec for this mime counts — including UHD.
+  // Auto recovery still uses softwareVideoBudget + isFormatSupported and never
+  // UHD on a real device.
+  val hasSoftware=clear&&mimeCodecs.any{softwareCodec(it)}
+  val softwareClaimsFormat=format!=null&&(formatSupported.any{softwareCodec(it)}||(onEmulator&&emulatorSoftwareEligible(mime,format.codecs,format.width,format.height)))
+  val emulatorTenBit=onEmulator&&format!=null&&mime==VIDEO_HEVC&&hevcProfileIdc(format.codecs)==2
+  val cores=Runtime.getRuntime().availableProcessors()
+  val comfortable=format!=null&&softwareVideoComfortable(mime,format.width,format.height,format.frameRate,memoryClass,cores,false)
+  val softwareDetail=softwareChoiceDetail(onEmulator,format!=null,hasSoftware,softwareClaimsFormat,comfortable,emulatorTenBit)
   return listOf(
    DecoderChoice("hardware","硬件解码",if(hardware)"使用硬件，降低处理器占用"else if(format==null)"加载视频后可选"else "当前视频暂不可用",hardware),
-   DecoderChoice("software","软件解码",if(software)"硬解异常时可尝试"else if(format==null)"加载视频后可选"else "当前视频暂不可用",software)
+   DecoderChoice("software","软件解码",softwareDetail,hasSoftware&&!emulatorTenBit)
   )
  }
 

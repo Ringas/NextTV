@@ -245,6 +245,12 @@ internal object RouteHealth {
                 confirmed + 1
             }
             val status = when {
+                // A99：4K/8K 台只有一条线路，一次探测抖动就把整台从频道表里抹掉，
+                // 而"线路健康"没有任何过期机制——旧记录会一直留着，观众再去找
+                // CCTV4K 时它已经不存在了（本机实测：199 台里 4K/8K 长期缺失，
+                // 清数据后立刻回来）。UHD 线路一律只降级到 SUSPECT（可见、会被
+                // 复测），只有真的播不出来才由播放器报错。
+                route.routePixels >= 3840L * 2160L -> Status.SUSPECT
                 definitive || failures >= 2 -> Status.UNAVAILABLE
                 else -> Status.SUSPECT
             }

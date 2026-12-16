@@ -15,7 +15,7 @@ import com.nexttv.core.data.RouteHealth
 /** Only display stream metadata; latency is measured at most two at a time when the picker opens. */
 @Composable internal fun RouteChoiceDialog(engine:PlaybackSession,onDismiss:()->Unit,onChoose:(String)->Unit){
  val routes=engine.current.playbackRoutes
- val visible=if(engine.app.prefs.hideUnavailableRoutes)RouteHealth.availableRoutes(routes)else routes
+ val visible=routes
  if(visible.isEmpty()){LaunchedEffect(Unit){onDismiss()};return}
  val sources=engine.app.channels.sources.associateBy{it.id}
  val crossSource=routes.map{it.sourceId}.distinct().size>1

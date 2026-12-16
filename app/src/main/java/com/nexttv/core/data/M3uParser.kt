@@ -11,7 +11,13 @@ import com.nexttv.core.io.*
  */
 object M3uParser {
 
-    data class Result(val channels: List<Channel>, val epgUrl: String?, val skippedUnsupported: Int = 0)
+    data class Result(
+        val channels: List<Channel>,
+        val epgUrl: String?,
+        val skippedUnsupported: Int = 0,
+        /** Entries dropped because the same stream or the same name+url appeared already. */
+        val duplicates: Int = 0,
+    )
 
     fun parse(raw: String, sourceId: String, baseUrl: String = "", checkBudget: () -> Unit = {}): Result =
         parse(raw.reader(), sourceId, baseUrl, checkBudget)
@@ -24,13 +30,18 @@ object M3uParser {
     ): Result {
         val channels = ArrayList<Channel>()
         val seen = HashSet<Pair<String, String>>()
+        val seenStreams = HashMap<String, String>()
         var guide: String? = null
         var skippedUnsupported = 0
+        var duplicates = 0
         var pending: Pending? = null
         fun add(entry: Pending, rawUrl: String) {
             val (url, pipeHeaders) = splitPipe(rawUrl)
             val name = entry.name.ifBlank { entry.tvgName }.trim().trimEnd(',').trim()
-            if (name.isEmpty() || !isUrl(url) || !seen.add(name to url)) return
+            if (name.isEmpty() || !isUrl(url)) return
+            val stream = ChannelIdentity.urlFingerprint(url)
+            if (stream.isNotEmpty() && seenStreams.putIfAbsent(stream, name) != null) { duplicates++; return }
+            if (!seen.add(name to url)) { duplicates++; return }
             // 播放引擎仅支持 HTTP(S)：其余协议在导入期就跳过，避免"能导入、点了必失败"。
             if (!isPlayableUrl(url)) { skippedUnsupported++; return }
             if (channels.size == ImportPolicy.CHANNELS) throw ImportLimitException("播放源频道/线路数量超过上限")
@@ -38,7 +49,8 @@ object M3uParser {
                 stableChannelId(sourceId, name, entry.tvgId), name, entry.tvgId, entry.logo,
                 normalizeGroup(entry.group, name), url, sourceId, number = entry.number ?: 0,
                 catchup = entry.catchup, catchupSource = entry.catchupSource,
-                catchupDays = entry.catchupDays, headers = capHeaders(entry.headers + pipeHeaders)
+                catchupDays = entry.catchupDays, headers = capHeaders(entry.headers + pipeHeaders),
+                resolution = entry.resolution
             )
         }
 
@@ -57,7 +69,9 @@ object M3uParser {
                         fields["tvg-logo"].orEmpty().ifBlank { fields["logo"].orEmpty() },
                         fields["group-title"].orEmpty(), fields["catchup"].orEmpty(),
                         fields["catchup-source"].orEmpty(), fields["catchup-days"]?.toIntOrNull(),
-                        (fields["tvg-chno"] ?: fields["channel-number"])?.toIntOrNull()?.takeIf { it > 0 })
+                        (fields["tvg-chno"] ?: fields["channel-number"])?.toIntOrNull()?.takeIf { it > 0 },
+                        // x-resolution 由网关给出，用来区分"同一频道的不同清晰度线路"。
+                        resolution = (fields["x-resolution"] ?: fields["resolution"]).orEmpty())
                 }
                 line.startsWith("#EXTGRP:", true) -> {
                     val group = line.substringAfter(':').trim()
@@ -97,7 +111,7 @@ object M3uParser {
                 }
             }
         }
-        return Result(channels, guide?.takeIf(String::isNotBlank), skippedUnsupported)
+        return Result(channels, guide?.takeIf(String::isNotBlank), skippedUnsupported, duplicates)
     }
 
     private fun splitInfo(line: String): Pair<String, String> {
@@ -194,11 +208,19 @@ object M3uParser {
     }
 
     /** 4K 频道统一归到「4K专区」，保证 4K 单独一组 */
+    /** Only presentation aliases; channel identity is decided later by ChannelMerge. */
+    private val groupAliases = mapOf(
+        "cctv" to "央视", "中央" to "央视", "中央电视台" to "央视", "央视台" to "央视",
+        "卫视频道" to "卫视", "省级卫视" to "卫视", "地方台" to "地方", "本地" to "地方",
+        "体育台" to "体育", "影视台" to "影视", "新闻台" to "新闻", "少儿台" to "少儿",
+    )
+
     private fun normalizeGroup(group: String, name: String): String {
         val g = group.trim()
         val is4k = name.contains("4K", ignoreCase = true) || name.contains("UHD", ignoreCase = true)
         if (is4k && g != GROUP_4K) return GROUP_4K
         if (g.isBlank()) return Channel.DEFAULT_GROUP
+        groupAliases[g.lowercase()]?.let { return it }
         return g
     }
 
@@ -239,6 +261,6 @@ object M3uParser {
         val tvgName: String,
         val logo: String,
         val group: String, val catchup:String="", val catchupSource:String="", val catchupDays:Int?=null,
-        val number:Int?=null, val headers:Map<String,String> = emptyMap()
+        val number:Int?=null, val headers:Map<String,String> = emptyMap(), val resolution:String=""
     )
 }

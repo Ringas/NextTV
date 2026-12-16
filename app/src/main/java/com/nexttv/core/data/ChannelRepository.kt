@@ -38,6 +38,19 @@ class ChannelRepository(private val context: Context, private val prefs: Prefs) 
     }
 
     internal var onChannelsChanged:(()->Unit)?=null
+
+    /** Real decoded size per route; drives 4K/8K card independence. */
+    private val resolutions = ResolutionLedger({ prefs.routeResolutionsJson }, { prefs.routeResolutionsJson = it })
+
+    /** Playback reports the first decoded size; a class change rebuilds the table off the UI thread. */
+    fun recordResolution(route: ChannelRoute, width: Int, height: Int) {
+        if (!resolutions.record(route.healthKey, width, height)) return
+        Thread {
+            runCatching { rebuildChannelsAsyncInternal() }
+        }.apply { isDaemon = true }.start()
+    }
+
+    private fun rebuildChannelsAsyncInternal() = applyChannels(rawChannels, persist = false)
     private val refreshMutex = Mutex()
     private val cache = ChannelCache(context)
     private val refresh = SubscriptionRefresh(context, prefs, cache)
@@ -54,49 +67,15 @@ class ChannelRepository(private val context: Context, private val prefs: Prefs) 
     @Volatile var channels: List<Channel> = emptyList()
         private set
 
+    /** 全部频道。线路健康只影响选线顺序与预热，不再隐藏频道。 */
+    val displayChannels: List<Channel> get() = channels
+
     /**
-     * Channel list after hiding unavailable routes. Playback and auto-skip keep
-     * using [channels]; only browsing/selection surfaces use this list.
+     * Channel a numeric shortcut typed [number] should land on. Numbers are
+     * permanent and gaps are allowed, so a missing number resolves to its nearest
+     * live neighbour instead of failing the press.
      */
-    private var presentationCache: ChannelPresentationPolicy.Presentation? = null
-    private var displayCacheRevision = -1
-    private var displayCacheHide = false
-    private var displayCacheSource: List<Channel>? = null
-    private var displayCacheDisabledSources = false
-
-    private val presentation: ChannelPresentationPolicy.Presentation
-        get() {
-            // RouteHealth.revision is the authoritative token. The mirrored
-            // Compose state can miss a callback when health is cleared from a
-            // background refresh; comparing it to the repository token prevents
-            // a stale hidden list from outliving the health entries it came from.
-            val health = RouteHealth.revision
-            if (healthRevision != health) healthRevision = health
-            val hide = prefs.hideUnavailableRoutes
-            val source = channels
-            val hasDisabled = sources.any { !it.enabled }
-            val cached = presentationCache
-            if (cached == null || displayCacheSource !== source || displayCacheRevision != health ||
-                displayCacheHide != hide || displayCacheDisabledSources != hasDisabled) {
-                displayCacheSource = source
-                displayCacheRevision = health
-                displayCacheHide = hide
-                displayCacheDisabledSources = hasDisabled
-                presentationCache = ChannelPresentationPolicy.build(
-                    channels = source,
-                    hideUnavailable = hide,
-                    hasDisabledSource = hasDisabled,
-                    isAvailable = RouteHealth::isChannelAvailable,
-                )
-            }
-            return checkNotNull(presentationCache)
-        }
-
-    /** Normal channels only: hidden channels never leak into 全部频道 or zapping. */
-    val displayChannels: List<Channel> get() = presentation.normal
-
-    /** Playable channels from the synthetic 隐藏 group; empty when hiding is off. */
-    val hiddenGroupChannels: List<Channel> get() = presentation.hidden
+    fun channelForNumber(number: Int): Channel? = ChannelNumberPolicy.resolve(number, displayChannels)
 
     /** 分组顺序（按首次出现顺序，4K 专区固定排在最后） */
     var groups: List<String> = emptyList()
@@ -108,8 +87,7 @@ class ChannelRepository(private val context: Context, private val prefs: Prefs) 
             val ordered = LinkedHashSet<String>()
             displayChannels.forEach { ordered.add(it.groupName) }
             val head = ordered.filter { it != M3uParser.GROUP_4K }
-            val normal = if (ordered.contains(M3uParser.GROUP_4K)) head + M3uParser.GROUP_4K else head
-            return if (hiddenGroupChannels.isNotEmpty() && GROUP_HIDDEN !in normal) normal + GROUP_HIDDEN else normal
+            return if (ordered.contains(M3uParser.GROUP_4K)) head + M3uParser.GROUP_4K else head
         }
 
     @Volatile var sources: List<Source> = emptyList()
@@ -185,6 +163,22 @@ class ChannelRepository(private val context: Context, private val prefs: Prefs) 
 
     suspend fun rebuildChannelsAsync() = withContext(Dispatchers.Default) { rebuildChannels() }
 
+    /**
+     * Source order is the user's priority: the first source wins a card's display fields
+     * and its first playback route. Moving a row re-ranks without touching config fields.
+     */
+    @Synchronized fun moveSource(id: String, delta: Int) {
+        val index = sources.indexOfFirst { it.id == id }
+        val target = index + delta
+        if (index < 0 || target !in sources.indices) return
+        configVersion++
+        sources = sources.toMutableList().also { it.add(target, it.removeAt(index)) }
+        saveSources()
+        applyChannels(rawChannels, persist = false)
+    }
+
+    suspend fun moveSourceAsync(id: String, delta: Int) = withContext(Dispatchers.Default) { moveSource(id, delta) }
+
     @Synchronized fun removeSource(id: String) {
         configVersion++
         sources = sources.filterNot { it.id == id }
@@ -202,13 +196,18 @@ class ChannelRepository(private val context: Context, private val prefs: Prefs) 
         loadSources()
         val cached = runCatching { cache.loadChannels() }.getOrNull()
         if (cached != null) {
-            val (list, legacy, plaintextAtRest) = cached
-            val migrated = if(legacy)sources.flatMap{source->cache.readSourceCache(source.id, source.url).orEmpty()}else emptyList()
+            val (list, legacy, plaintextAtRest, missingResolution) = cached
+            // Alpha.21 及更早的 channels.json 不落 resolution：读回来每条线路都成了
+            // 「未声明分辨率」，topTier() 只能把整台所有线路都当成同一档，4K 优先、
+            // 码率降档、合并排序全部失灵（CCTV10 就是因此选到 720p 的 migu 线）。
+            // 这类缓存必须从本地源缓存重新解析一遍，解析结果自带 x-resolution。
+            val rebuild = legacy || missingResolution
+            val migrated = if(rebuild)sources.flatMap{source->cache.readSourceCache(source.id, source.url).orEmpty()}else emptyList()
             val repaired = if (list.isEmpty() && sources.isNotEmpty()) {
                 sources.flatMap { source -> cache.readSourceCache(source.id, source.url).orEmpty() }
             } else emptyList()
             val migrateAtRest = plaintextAtRest && !BuildConfig.DEBUG
-            applyChannels(migrated.ifEmpty { repaired.ifEmpty { list } }, persist = legacy || repaired.isNotEmpty() || migrateAtRest)
+            applyChannels(migrated.ifEmpty { repaired.ifEmpty { list } }, persist = legacy || repaired.isNotEmpty() || migrateAtRest || (missingResolution && migrated.isNotEmpty()))
             return
         }
         // channels.json is corrupt: rebuild from the per-source playlist backups instead of showing an empty home.
@@ -241,7 +240,13 @@ class ChannelRepository(private val context: Context, private val prefs: Prefs) 
             if(c.id!=id&&prefs.isFavorite(c.id)){if(!prefs.isFavorite(id))prefs.toggleFavorite(id);prefs.toggleFavorite(c.id)}
             if(prefs.lastChannelId==c.id)prefs.lastChannelId=id
             c.copy(id=id)
-        }.distinctBy{it.id}
+        // stableChannelId only knows (source, name, tvgId), so a channel that the
+        // playlist declares several times — 东方卫视 720p/1080p/1080p — produced
+        // one and the same id. Collapsing by id here threw the extra playable
+        // routes away before the merge could group them, which is why every
+        // channel reached playback with routeN=1. Identity plus address is the
+        // right uniqueness: same channel, different stream stays.
+        }.distinctBy{it.id to it.url}
         // Upgrade old IDs while old cached URL/name evidence is still available.
         rawChannels.forEach { old ->
             val id=M3uParser.stableChannelId(old.sourceId,old.name,old.tvgId)
@@ -250,24 +255,44 @@ class ChannelRepository(private val context: Context, private val prefs: Prefs) 
         }
         rawChannels = canonical
         val knownSources=sources.associateBy{it.id}
-        val sourceChannels = mergeChannelRoutes(canonical.filter { c -> knownSources[c.sourceId]?.enabled == true && M3uParser.isPlayableUrl(c.url) })
-        val merged = if (prefs.mergeChannelsAcrossSources) mergeAcrossSources(sourceChannels) else sourceChannels
+        val eligible = canonical.filter { c -> knownSources[c.sourceId]?.enabled == true && M3uParser.isPlayableUrl(c.url) }
+        // Source order in the subscription list is the user's priority: first source wins
+        // the card's display fields and the first playback route.
+        val ranks = sources.mapIndexed { index, source -> source.id to index }.toMap()
+        val plan = planChannelMerge(eligible, prefs.mergeSimilarMode, ranks) { resolutions.classOf(it.healthKey) }
+        // A card that now owns several routes gets a fresh "m-…" identity. Carry the
+        // favourite flag and the last-watched marker over from its member ids, so a
+        // channel that was a favourite does not silently drop out of 收藏 and the
+        // resume channel still resolves after the merge gained routes.
+        plan.inheritance.forEach { (cardId, members) ->
+            val others = members.filter { it != cardId }
+            if (others.isEmpty()) return@forEach
+            var favourite = prefs.isFavorite(cardId)
+            others.forEach { member ->
+                if (prefs.isFavorite(member)) { favourite = true; prefs.toggleFavorite(member) }
+            }
+            if (favourite && !prefs.isFavorite(cardId)) prefs.toggleFavorite(cardId)
+            if (prefs.lastChannelId in others) prefs.lastChannelId = cardId
+        }
         val numbering=runCatching{org.json.JSONObject(prefs.channelNumbersJson.ifBlank{"{}"})}.getOrElse{org.json.JSONObject()}
-        val usedNumbers=sourceChannels.mapNotNull{numbering.optInt(it.id).takeIf{n->n>0}}.toMutableSet()
-        var nextNumber=(usedNumbers.maxOrNull()?:0)+1
-        sourceChannels.forEach{c->
-            if(numbering.optInt(c.id)<=0){
-                val number=c.number.takeIf{it>0&&it !in usedNumbers} ?: run{
-                    while(nextNumber in usedNumbers)nextNumber++
-                    nextNumber
-                }
-                numbering.put(c.id,number)
-                usedNumbers.add(number)
-                if(number>=nextNumber)nextNumber=number+1
+        // Merged cards inherit the smallest number of any member so numbers do not jump.
+        val assigned=mutableMapOf<String,Int>()
+        val taken=mutableMapOf<Int,String>()
+        plan.channels.forEach{c->
+            val explicit=numbering.optInt(c.id).takeIf{n->n>0}
+            val inherited=plan.inheritance[c.id].orEmpty().mapNotNull{numbering.optInt(it).takeIf{n->n>0}}.minOrNull()
+            val candidate=explicit ?: inherited
+            if(candidate!=null&&candidate !in taken){
+                numbering.put(c.id,candidate);assigned[c.id]=candidate;taken[candidate]=c.id
             }
         }
+        var nextNumber=(numbering.keys().asSequence().map{numbering.optInt(it)}.maxOrNull()?:0)+1
+        plan.channels.filter{it.id !in assigned}.forEach{c->
+            while(nextNumber in taken)nextNumber++
+            numbering.put(c.id,nextNumber);assigned[c.id]=nextNumber;taken[nextNumber]=c.id;nextNumber++
+        }
         val numberingJson=numbering.toString();if(numberingJson!=prefs.channelNumbersJson)prefs.channelNumbersJson=numberingJson
-        val filtered = merged.map { c -> c.copy(number = numbering.getInt(c.id)) }
+        val filtered = plan.channels.map { c -> c.copy(number = assigned.getValue(c.id)) }
 
         channels = filtered
         val ordered = LinkedHashSet<String>()
@@ -369,8 +394,8 @@ class ChannelRepository(private val context: Context, private val prefs: Prefs) 
 
     fun channelsIn(group: String?, favoritesOnly: Boolean, query: String): List<Channel> {
         val fav = if (favoritesOnly) prefs.favorites else null
-        var list = if (group == GROUP_HIDDEN) hiddenGroupChannels else displayChannels
-        if (group != null && group.isNotBlank() && group != GROUP_ALL && group != GROUP_HIDDEN) {
+        var list = displayChannels
+        if (group != null && group.isNotBlank() && group != GROUP_ALL) {
             list = list.filter { it.groupName == group }
         }
         if (fav != null) list = list.filter { channel -> channel.id in fav || channel.playbackRoutes.any { it.originalId in fav } }
@@ -389,7 +414,6 @@ class ChannelRepository(private val context: Context, private val prefs: Prefs) 
 
     companion object {
         const val GROUP_ALL = "全部频道"
-        const val GROUP_HIDDEN = ChannelPresentationPolicy.GROUP_HIDDEN
 
         /** 老版本内置演示源的固定 id，仅用于升级时清理 */
         private const val LEGACY_BUILTIN_ID = "builtin"

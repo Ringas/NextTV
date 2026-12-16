@@ -91,8 +91,9 @@ internal class SubscriptionRefresh(
             val resolvedGuide = if (result.epgUrl.isNullOrBlank()) source.epgUrl else
                 runCatching { java.net.URI(source.url).resolve(result.epgUrl).toString() }.getOrDefault(result.epgUrl)
             RefreshOutcome(
-                source.copy(channelCount = mergeChannelRoutes(result.channels).size,
+                source.copy(channelCount = result.channels.size,
                     unsupportedCount = result.skippedUnsupported,
+                    duplicateCount = result.duplicates,
                     lastUpdate = System.currentTimeMillis(), lastError = "", epgUrl = resolvedGuide),
                 result.channels, file, true, "", result.epgUrl
             )
@@ -110,7 +111,8 @@ internal class SubscriptionRefresh(
         val staged: File?,
         val error: String,
         val epgUrl: String?,
-        val skippedUnsupported: Int = 0
+        val skippedUnsupported: Int = 0,
+        val duplicates: Int = 0,
     )
 
     private suspend fun fetchAndParse(src: Source,timeoutMs:Long=ImportPolicy.IMPORT_MS): ParseOutcome {
@@ -125,7 +127,7 @@ internal class SubscriptionRefresh(
                 }
                 keep = parsed.channels.isNotEmpty()
                 ParseOutcome(parsed.channels, stage.takeIf { keep },
-                    if (keep) "" else "解析到 0 个频道", parsed.epgUrl, parsed.skippedUnsupported)
+                    if (keep) "" else "解析到 0 个频道", parsed.epgUrl, parsed.skippedUnsupported, parsed.duplicates)
             }
         } catch (e: CancellationException) {
             throw e

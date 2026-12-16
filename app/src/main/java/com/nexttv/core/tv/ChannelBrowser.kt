@@ -39,7 +39,8 @@ import com.nexttv.core.ui.Ui
 import kotlinx.coroutines.*
 import kotlinx.coroutines.flow.first
 
-@Stable internal class BrowserController{var pending by mutableIntStateOf(0);var move:((Int)->Unit)?=null;var resumeVisible:(()->Boolean)?=null;var back:(()->Boolean)?=null;fun navigate(delta:Int){val action=move;if(action==null)pending=delta else action(delta)}}
+@Stable internal class BrowserController{var pending by mutableIntStateOf(0);var move:((Int)->Unit)?=null;var resumeVisible:(()->Boolean)?=null;var back:(()->Boolean)?=null
+ fun navigate(delta:Int){val action=move;if(action==null)pending=delta else action(delta)}}
 
 /** Same header rhythm in every browser column, including enlarged system fonts. */
 @Composable private fun BrowserHeading(text:String,centered:Boolean=false){
@@ -106,7 +107,7 @@ import kotlinx.coroutines.flow.first
      TvSurface(Modifier.fillMaxWidth().heightIn(min=44.dp).focusRequester(request).focusEdges(up=index==0,down=index==channels.lastIndex).focusProperties{canFocus=enabled&&region==BrowserRegion.CHANNELS;if(index==0)up=FocusRequester.Cancel;if(index==channels.lastIndex)down=FocusRequester.Cancel},kind="categoryRow",selected=c.id==candidate.id&&!InteractionStyle.pointer,onFocus={onChannelFocus(c)},onClick={onChannelClick(c)}){
       Row(Modifier.fillMaxWidth().padding(horizontal=12.dp,vertical=6.dp),verticalAlignment=Alignment.CenterVertically){
        val slot=Modifier.width(logoWidth).height(38.dp)
-       val numberText=if(c.groupName==ChannelRepository.GROUP_HIDDEN)"" else c.number.toString().padStart(3,'0')
+       val numberText=c.number.toString().padStart(3,'0')
        if(showLogos)PlayerLogo(c,slot,fallback=numberText)
        else Box(slot,contentAlignment=Alignment.Center){if(numberText.isNotBlank())AppText(numberText,fontSize=InteractionStyle.captionSmall,color=NextTvStyle.Muted,maxLines=1,fontFeatureSettings="tnum")}
        AppText(Ui.displayName(c.name),Modifier.weight(1f).padding(start=8.dp),fontSize=InteractionStyle.body,maxLines=1,overflow=TextOverflow.Ellipsis)
@@ -162,7 +163,23 @@ private suspend fun LazyListState.revealFocusRow(index: Int, animated: Boolean =
  val start = layout.viewportStartOffset + layout.beforeContentPadding
  val end = layout.viewportEndOffset - layout.afterContentPadding
  when {
-  item == null -> if (animated) animateScrollToItem((index - 1).coerceAtLeast(0)) else scrollToItem((index - 1).coerceAtLeast(0))
+  // 目标行完全不在可见区：先把它带到视口内，再按下一帧的真实位置微调。
+  // 旧实现直接跳 (index-1)，会平白多滚一行，观感上就是"列表猛一抖"。
+  item == null -> {
+   if (animated) animateScrollToItem(index) else scrollToItem(index)
+   withFrameNanos {}
+   val settled = layoutInfo.visibleItemsInfo.firstOrNull { it.index == index } ?: return
+   val viewStart = layoutInfo.viewportStartOffset + layoutInfo.beforeContentPadding
+   val viewEnd = layoutInfo.viewportEndOffset - layoutInfo.afterContentPadding
+   val delta = when {
+    settled.offset < viewStart -> (settled.offset - viewStart).toFloat()
+    settled.offset + settled.size > viewEnd -> (settled.offset + settled.size - viewEnd).toFloat()
+    else -> 0f
+   }
+   if (delta != 0f) {
+    if (animated) animateScrollBy(delta, tween(180, easing = FastOutSlowInEasing)) else scrollBy(delta)
+   }
+  }
   item.offset < start -> {
    val delta = (item.offset - start).toFloat()
    if (animated) animateScrollBy(delta, tween(180, easing = FastOutSlowInEasing)) else scrollBy(delta)
@@ -185,17 +202,17 @@ private suspend fun LazyListState.revealFocusRow(index: Int, animated: Boolean =
  // Navigation owns the active region; delayed focus events from the outgoing column must not steal it.
  var navigation by remember{mutableStateOf(BrowserNavigation())}
  val sourceId=current.sourceId
- val sourceChannels=remember(sourceId,app.channels.revision,app.channels.displayRevision,app.prefs.hideUnavailableRoutes){ (app.channels.displayChannels + app.channels.hiddenGroupChannels).filter{it.sourceId==sourceId}}
- val categories=remember(sourceId,app.channels.revision,app.channels.displayRevision,app.prefs.hideUnavailableRoutes){listOf<String?>(null)+sourceChannels.map{it.groupName}.distinct()}
+ val sourceChannels=remember(sourceId,app.channels.revision,app.channels.displayRevision){app.channels.displayChannels.filter{it.sourceId==sourceId}}
+ val categories=remember(sourceId,app.channels.revision,app.channels.displayRevision){listOf<String?>(null)+sourceChannels.map{it.groupName}.distinct()}
  var groupFocus by remember{mutableIntStateOf(categories.indexOf(group).coerceAtLeast(0))}
  val groupList=rememberLazyListState((categories.indexOf(group)-1).coerceAtLeast(0))
- val channels=remember(sourceId,activeGroup,app.channels.revision,app.channels.displayRevision,app.prefs.hideUnavailableRoutes){
-  if(activeGroup==null)sourceChannels.filter{it.groupName!=ChannelRepository.GROUP_HIDDEN}
+ val channels=remember(sourceId,activeGroup,app.channels.revision,app.channels.displayRevision){
+  if(activeGroup==null)sourceChannels
   else sourceChannels.filter{it.groupName==activeGroup}
  }
  val latestChannels by rememberUpdatedState(channels)
  val list=rememberLazyListState((channels.indexOfFirst{it.id==current.id}.coerceAtLeast(0)-2).coerceAtLeast(0))
- LaunchedEffect(app.channels.revision,app.channels.displayRevision,app.prefs.hideUnavailableRoutes){if(sourceChannels.isEmpty())onCloseAll()else if(activeGroup!=null&&activeGroup !in categories){activeGroup=null;onGroup(null)}}
+ LaunchedEffect(app.channels.revision,app.channels.displayRevision){if(sourceChannels.isEmpty())onCloseAll()else if(activeGroup!=null&&activeGroup !in categories){activeGroup=null;onGroup(null)}}
  var candidateId by remember{mutableStateOf(current.id)}
  val candidate=channels.firstOrNull{it.id==candidateId}?:channels.firstOrNull()?:current
  val epgChannelList=remember(channels){LazyListState((channels.indexOfFirst{it.id==candidateId}-2).coerceAtLeast(0))}
@@ -240,13 +257,13 @@ private suspend fun LazyListState.revealFocusRow(index: Int, animated: Boolean =
   // The sheet reuses one channel list across openings. Put the selected channel
   // back under the viewport before the programme column starts moving, otherwise
   // the last channels appear to jump once their sheet is mounted.
+  // 只有"从频道列进入节目单"（entry）才需要对齐上方频道列表；左右切日期时
+  // 焦点在节目单里，再动一次频道列表只会表现为"上面抖一下"。
   val channelAt=latestChannels.indexOfFirst{it.id==candidateId}
-  if(channelAt>=0){
+  if(channelAt>=0&&entry){
    snapshotFlow{epgChannelList.layoutInfo.visibleItemsInfo.isNotEmpty()}.first{it}
-   if(entry){
-    epgChannelList.scrollToItem((channelAt-2).coerceAtLeast(0))
-    snapshotFlow{epgChannelList.layoutInfo.visibleItemsInfo.any{it.index==channelAt}}.first{it}
-   }else epgChannelList.revealFocusRow(channelAt,animated=false)
+   epgChannelList.scrollToItem((channelAt-2).coerceAtLeast(0))
+   snapshotFlow{epgChannelList.layoutInfo.visibleItemsInfo.any{it.index==channelAt}}.first{it}
   }
   val programs=app.epg.programsForDay(candidate,epgDay)
   if(programs.isNotEmpty())snapshotFlow{latestEpgList.layoutInfo.visibleItemsInfo.isNotEmpty()}.first{it}

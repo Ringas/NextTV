@@ -1,6 +1,8 @@
 @file:OptIn(androidx.tv.material3.ExperimentalTvMaterial3Api::class, androidx.compose.foundation.layout.ExperimentalLayoutApi::class, androidx.compose.ui.ExperimentalComposeUiApi::class, androidx.compose.foundation.ExperimentalFoundationApi::class)
 package com.nexttv.core.tv
 
+import android.view.Gravity
+
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.layout.boundsInRoot
 import androidx.compose.ui.semantics.isTraversalGroup
@@ -234,6 +236,62 @@ internal val LocalSurfaceFocused=compositionLocalOf{false}
   Box(Modifier.align(Alignment.Center).padding(horizontal=if(bare)8.dp else if(kind=="chip")16.dp else 18.dp,vertical=if(bare)3.dp else if(kind=="action")5.dp else 9.dp),contentAlignment=Alignment.Center){AppText(label,textAlign=androidx.compose.ui.text.style.TextAlign.Center,fontSize=InteractionStyle.body,maxLines=1,overflow=androidx.compose.ui.text.style.TextOverflow.Ellipsis)}
  }
 }
+/**
+ * Pin a Compose Dialog to a full-screen, centered window. On some TV window
+ * managers (notably TCL Android 11) the dialog decor comes back as a
+ * WRAP_CONTENT/top-aligned window after a player or IME transition, so the
+ * card sits against the top edge. A restart only hides the symptom; fixing
+ * the window gravity removes it. Always rewrite both gravity and layout —
+ * some vendors reset only one of the two.
+ */
+private fun pinDialogWindow(window: android.view.Window?) {
+ if (window == null) return
+ window.setGravity(Gravity.CENTER)
+ window.setLayout(
+  android.view.ViewGroup.LayoutParams.MATCH_PARENT,
+  android.view.ViewGroup.LayoutParams.MATCH_PARENT,
+ )
+ val attrs = window.attributes
+ attrs.gravity = Gravity.CENTER
+ attrs.width = android.view.ViewGroup.LayoutParams.MATCH_PARENT
+ attrs.height = android.view.ViewGroup.LayoutParams.MATCH_PARENT
+ // Clear any leftover vertical bias some TV shells stash in y.
+ attrs.y = 0
+ window.attributes = attrs
+}
+
+/**
+ * Re-pin whenever the dialog decor is attached or relaid out. A single
+ * SideEffect is not enough: TCL can reset gravity after the first layout pass
+ * (player surface focus change, IME, or system UI visibility).
+ * Returns a cleanup lambda for DisposableEffect.
+ */
+private fun installDialogWindowPin(view: android.view.View, window: android.view.Window?): () -> Unit {
+ if (window == null) return {}
+ pinDialogWindow(window)
+ val layoutListener = android.view.ViewTreeObserver.OnGlobalLayoutListener {
+  pinDialogWindow(window)
+ }
+ val attachListener = object : android.view.View.OnAttachStateChangeListener {
+  override fun onViewAttachedToWindow(v: android.view.View) {
+   pinDialogWindow(window)
+   v.viewTreeObserver.addOnGlobalLayoutListener(layoutListener)
+  }
+  override fun onViewDetachedFromWindow(v: android.view.View) {
+   v.viewTreeObserver.removeOnGlobalLayoutListener(layoutListener)
+  }
+ }
+ view.addOnAttachStateChangeListener(attachListener)
+ if (view.isAttachedToWindow) {
+  pinDialogWindow(window)
+  view.viewTreeObserver.addOnGlobalLayoutListener(layoutListener)
+ }
+ return {
+  view.removeOnAttachStateChangeListener(attachListener)
+  runCatching { view.viewTreeObserver.removeOnGlobalLayoutListener(layoutListener) }
+ }
+}
+
 private class DialogWindowSession{var disposed=false}
 
 internal val LocalStableDialogHost=staticCompositionLocalOf{false}
@@ -257,6 +315,12 @@ internal val LocalStableDialogHost=staticCompositionLocalOf{false}
  DisposableEffect(Unit){onDispose{session.disposed=true}}
  val render:@Composable ()->Unit={
   val modalController=LocalModalController.current
+  val hostView=LocalView.current
+  val hostWindow=(hostView.parent as? DialogWindowProvider)?.window
+  DisposableEffect(hostView, hostWindow) {
+   val cleanup = installDialogWindowPin(hostView, hostWindow)
+   onDispose(cleanup)
+  }
   LaunchedEffect(transitionKey){withFrameNanos{};modalController?.focusDefault?.invoke()}
   val reduced=com.nexttv.core.App.get().prefs.reduceMotion
   val reveal = remember(transitionKey) { Animatable(if (reduced) 1f else .86f) }
@@ -300,6 +364,10 @@ internal val LocalStableDialogHost=staticCompositionLocalOf{false}
   val latestDismiss by rememberUpdatedState(latestBackDismiss)
   val latestKeyboardNavigate by rememberUpdatedState(onKeyboardNavigate)
   SideEffect{dialogWindow?.setWindowAnimations(0)}
+  DisposableEffect(view, dialogWindow) {
+   val cleanup = installDialogWindowPin(view, dialogWindow)
+   onDispose(cleanup)
+  }
   var dismissAfterIme by remember{mutableStateOf(false)}
   var imeSettled by remember{mutableStateOf(false)}
   LaunchedEffect(keyboardSession){imeHiding=false;dismissAfterIme=false;imeSettled=false}

@@ -14,8 +14,17 @@ internal fun playbackFacts(routeCount:Int,routeIndex:Int,height:Int,mime:String?
  if(bytesPerSecond!=null&&bytesPerSecond>=0)add(transferRateLabel(bytesPerSecond,showBytes=false))
 }
 
-/** Compact identity row: route, resolution, audio channels, actual receive speed. */
+/** Compact identity row: route, resolution, audio channels, actual receive speed.
+ *  The route badge is always concrete once the channel has any route at all — the
+ *  viewer needs "2/2" to know how many routes exist and which one is in use. Only a
+ *  channel with zero routes gets a dash; resolution/audio/speed keep their own dash
+ *  until the player actually reports them. */
 internal fun playbackIdentityFacts(routeCount:Int,routeIndex:Int,height:Int,channels:Int,bytesPerSecond:Long?):List<String> = listOf(
- "${routeIndex.coerceIn(0,(routeCount-1).coerceAtLeast(0))+1}/${routeCount.coerceAtLeast(1)}",
- resolutionLabel(height),audioChannelLabel(channels),transferRateLabel(bytesPerSecond)
+ routeBadge(routeCount,routeIndex),resolutionLabel(height),audioChannelLabel(channels),transferRateLabel(bytesPerSecond)
 )
+
+internal fun routeBadge(routeCount:Int,routeIndex:Int):String {
+ val total = routeCount.coerceAtLeast(0)
+ if (total <= 0) return "—"
+ return "${routeIndex.coerceIn(0,total-1)+1}/$total"
+}

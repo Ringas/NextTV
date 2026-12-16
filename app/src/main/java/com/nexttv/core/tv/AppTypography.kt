@@ -10,24 +10,37 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.*
+import com.nexttv.R
 import kotlin.math.roundToInt
+
+/** 小米 MiSans 子集：只打包应用真正用到的字形，两个字重共约 390KB，压缩后约 270KB。 */
+internal val MiSansFamily=FontFamily(
+ androidx.compose.ui.text.font.Font(R.font.misans_regular,FontWeight.Normal),
+ androidx.compose.ui.text.font.Font(R.font.misans_semibold,FontWeight.Medium),
+ androidx.compose.ui.text.font.Font(R.font.misans_semibold,FontWeight.SemiBold),
+ androidx.compose.ui.text.font.Font(R.font.misans_semibold,FontWeight.Bold),
+ androidx.compose.ui.text.font.Font(R.font.misans_semibold,FontWeight.Black),
+)
 
 internal val LocalAppForeground=androidx.compose.runtime.staticCompositionLocalOf{NextTvStyle.Text}
 private val LocalBaseFontScale=androidx.compose.runtime.staticCompositionLocalOf{1f}
 
 @Composable internal fun AppText(text:String,modifier:Modifier=Modifier,color:Color=Color.Unspecified,fontSize:TextUnit=InteractionStyle.body,fontWeight:FontWeight?=null,maxLines:Int=Int.MAX_VALUE,overflow:TextOverflow=TextOverflow.Ellipsis,textAlign:TextAlign?=null,shadow:androidx.compose.ui.graphics.Shadow?=null,fontFeatureSettings:String?=null,lineHeight:TextUnit?=null,letterSpacing:TextUnit=TextUnit.Unspecified){
  val base=if(shadow==null)androidx.tv.material3.LocalTextStyle.current else androidx.tv.material3.LocalTextStyle.current.copy(shadow=shadow)
- androidx.tv.material3.Text(text,modifier,style=if(fontFeatureSettings==null)base else base.copy(fontFeatureSettings=fontFeatureSettings),color=if(color==Color.Unspecified)LocalAppForeground.current else color,fontSize=fontSize,fontWeight=fontWeight,fontFamily=FontFamily.SansSerif,lineHeight=lineHeight?:fontSize*1.3f,maxLines=maxLines,overflow=overflow,textAlign=textAlign,letterSpacing=letterSpacing)
+ androidx.tv.material3.Text(text,modifier,style=if(fontFeatureSettings==null)base else base.copy(fontFeatureSettings=fontFeatureSettings),color=if(color==Color.Unspecified)LocalAppForeground.current else color,fontSize=fontSize,fontWeight=fontWeight,fontFamily=MiSansFamily,lineHeight=lineHeight?:fontSize*1.3f,maxLines=maxLines,overflow=overflow,textAlign=textAlign,letterSpacing=letterSpacing)
 }
 
 /** Honor the system font scale and the viewport reference without scaling layout dp. */
 @Composable internal fun AppTextScale(content:@Composable ()->Unit){
  val current=androidx.compose.ui.platform.LocalDensity.current
  val viewport=tvTypographyScale(androidx.compose.ui.platform.LocalConfiguration.current.screenWidthDp)
- val enlarged=androidx.compose.runtime.remember(current,viewport){Density(current.density,current.fontScale*viewport)}
+ // 用户选择的界面字号：乘在系统字号之上，仍然只影响 sp。
+ val userScale=com.nexttv.core.App.get().prefs.uiTextScale/100f
+ val base=current.fontScale*userScale
+ val enlarged=androidx.compose.runtime.remember(current,viewport,base){Density(current.density,base*viewport)}
  androidx.compose.runtime.CompositionLocalProvider(
   androidx.compose.ui.platform.LocalDensity provides enlarged,
-  LocalBaseFontScale provides current.fontScale,
+  LocalBaseFontScale provides base,
   content=content,
  )
 }

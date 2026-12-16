@@ -25,10 +25,13 @@ class FirstFrameWatchdogPolicyTest {
 
     @Test fun shortenedInstrumentationBudgetScalesDown() {
         assertEquals(4_000L, FirstFrameWatchdogPolicy.hardWaitMillis(4_000L))
-        assertEquals(1_333L, FirstFrameWatchdogPolicy.zeroDataWaitMillis(4_000L))
+        // 上游冷会话要 4.6 s 才吐第一个字节，零数据阈值不再跟着预算缩到 4 s 以下；
+        // 短预算由硬上限兜底，零数据守卫保底 7 s。
+        assertEquals(7_000L, FirstFrameWatchdogPolicy.zeroDataWaitMillis(4_000L))
+        assertNull(FirstFrameWatchdogPolicy.failure(1_500L, 1_500L, 4_000L))
         assertEquals(
-            "FIRST_FRAME_NO_DATA",
-            FirstFrameWatchdogPolicy.failure(1_500L, 1_500L, 4_000L)?.code,
+            "FIRST_FRAME_OR_BUFFER_TIMEOUT",
+            FirstFrameWatchdogPolicy.failure(4_200L, 900L, 4_000L)?.code,
         )
     }
 }

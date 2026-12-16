@@ -14,6 +14,13 @@ import javax.net.ssl.SSLException
 internal class UnsupportedPlaybackProtocol : IllegalArgumentException()
 internal class HttpsRequired : IllegalArgumentException()
 
+/**
+ * 源返回 200 但正文不是播放列表（网关的"投屏来源暂不可用""江苏卫视链接请求失败"之类
+ * 文本/JSON）。这既不是设备能力问题，也不是线路永久失效，属于源侧瞬时状态，
+ * 重试同一线路通常就能恢复。
+ */
+internal class SourceTextError : IllegalArgumentException()
+
 private val UNSUPPORTED_DEVICE_ERRORS = setOf(
     PlaybackException.ERROR_CODE_PARSING_CONTAINER_UNSUPPORTED,
     PlaybackException.ERROR_CODE_PARSING_MANIFEST_UNSUPPORTED,
@@ -58,16 +65,17 @@ internal fun playbackFailureMessage(error: Throwable, playerErrorCode: Int? = nu
     }
     if (status != null) {
         val reason = when (status) {
-            401 -> "播放源需要身份验证"
-            403 -> "播放源拒绝访问"
-            404, 410 -> "播放源不存在或已失效"
-            429 -> "播放源请求过于频繁"
-            in 500..599 -> "播放源服务器异常"
-            else -> "播放源返回异常状态"
+            401 -> "这条线路需要登录验证"
+            403 -> "这条线路被拒绝访问"
+            404, 410 -> "这条线路的地址已失效"
+            429 -> "请求太频繁，稍后重试"
+            in 500..599 -> "源站异常，稍后重试"
+            else -> "线路返回异常状态"
         }
         return "$reason（HTTP $status）"
     }
     return when {
+        causes.any { it is SourceTextError } -> "这条线路返回的不是直播清单"
         causes.any { it is HttpsRequired } -> "已开启仅 HTTPS，请更换为加密线路或在设置中关闭该限制"
         causes.any { it is UnsupportedPlaybackProtocol } -> "当前播放引擎仅支持 HTTP/HTTPS，暂不支持该线路协议"
         causes.any { it is MalformedURLException } -> "播放地址格式无效"
@@ -84,10 +92,13 @@ internal fun playbackFailureMessage(error: Throwable, playerErrorCode: Int? = nu
             PlaybackException.ERROR_CODE_IO_FILE_NOT_FOUND -> "播放资源不存在"
             PlaybackException.ERROR_CODE_IO_NO_PERMISSION -> "没有访问播放资源的权限"
             PlaybackException.ERROR_CODE_IO_CLEARTEXT_NOT_PERMITTED -> "设备不允许未加密的 HTTP 连接"
-            PlaybackException.ERROR_CODE_PARSING_CONTAINER_MALFORMED,
-            PlaybackException.ERROR_CODE_PARSING_MANIFEST_MALFORMED -> "播放源的媒体或清单格式有误"
-            PlaybackException.ERROR_CODE_PARSING_CONTAINER_UNSUPPORTED,
-            PlaybackException.ERROR_CODE_PARSING_MANIFEST_UNSUPPORTED -> "当前设备不支持该媒体或清单格式"
+            PlaybackException.ERROR_CODE_PARSING_CONTAINER_MALFORMED -> "这条线路返回的数据不完整或已损坏"
+            PlaybackException.ERROR_CODE_PARSING_MANIFEST_MALFORMED -> "这条线路返回的不是有效直播清单"
+            // 这两码原本说成「当前设备不支持该媒体或清单格式」，把上游给了一段
+            // 错误文本、或清单里引用了不认识的封装，全推给了观众的设备。设备
+            // 无解码器另有 DECODING_FORMAT_UNSUPPORTED 那条码，这里不该抢它的台词。
+            PlaybackException.ERROR_CODE_PARSING_CONTAINER_UNSUPPORTED -> "这条线路的封装格式无法解析"
+            PlaybackException.ERROR_CODE_PARSING_MANIFEST_UNSUPPORTED -> "这条线路的清单无法解析（可能不是直播流）"
             PlaybackException.ERROR_CODE_DECODER_INIT_FAILED,
             PlaybackException.ERROR_CODE_DECODER_QUERY_FAILED,
             PlaybackException.ERROR_CODE_DECODING_FAILED -> "音视频解码失败"
@@ -99,4 +110,31 @@ internal fun playbackFailureMessage(error: Throwable, playerErrorCode: Int? = nu
             else -> if (playerErrorCode != null) "播放时发生未知错误" else "无法打开播放源"
         }
     }
+}
+
+/**
+ * 换台失败时该说哪句话。
+ *
+ * 三个状态必须分开，混在一起就会出现「明明别的线路好好地在播，它却告诉我整台都没救」：
+ *  - 这个台只剩一条线路：说这条线路本身的问题，不提「整台」；
+ *  - 还有别的线路没被判死：只说这一条不行，请观众换一条；
+ *  - 每条线路都走完或已被证实不可播：这才是整台暂时不可用。
+ */
+internal fun routeFailureMessage(
+    routeCount: Int,
+    healthySibling: Boolean,
+    allProvenDead: Boolean,
+    allRoutesTried: Boolean,
+    browsing: Boolean,
+    searchPaused: Boolean,
+    reason: String,
+): String = when {
+    // 单线路台没有备线也没有可跳的台时，别再说「暂无可用频道」——这台自己的源
+    // 这会儿忙而已，说清楚就行。
+    routeCount <= 1 && !browsing && !searchPaused -> reason
+    healthySibling -> PlaybackSession.MSG_ROUTE_UNAVAILABLE
+    allProvenDead || allRoutesTried -> PlaybackSession.MSG_ALL_ROUTES_DEAD
+    browsing -> "$reason\n刚刚手动换台，未自动跳台"
+    searchPaused -> "自动切换已暂停，可稍后重试\n$reason"
+    else -> "$reason\n暂无可用频道"
 }

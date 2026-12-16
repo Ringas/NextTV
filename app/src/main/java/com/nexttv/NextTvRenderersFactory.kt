@@ -13,7 +13,14 @@ import androidx.media3.exoplayer.video.VideoRendererEventListener
 
 /** Prefer system audio; retain JLayer MP2 when unsupported or an explicit bounded fallback is requested. */
 @UnstableApi
-class NextTvRenderersFactory(context: Context,private val preferMp2Software:Boolean=false,private val forcePcm:Boolean=false) : DefaultRenderersFactory(context) {
+class NextTvRenderersFactory(
+    context: Context,
+    private val preferMp2Software: Boolean = false,
+    private val forcePcm: Boolean = false,
+    /** True only when the user manually forced software decode for this session. */
+    private val allowUhdSoftware: Boolean = false,
+) : DefaultRenderersFactory(context) {
+    companion object { const val PLAIN_VIDEO = false }
 
     override fun buildVideoRenderers(
         context: Context,
@@ -25,8 +32,19 @@ class NextTvRenderersFactory(context: Context,private val preferMp2Software:Bool
         allowedJoiningTimeMs: Long,
         out: ArrayList<Renderer>
     ) {
-        // Keep Media3's standard audio path, but use a UHD-aware video renderer
-        // that refuses software decoders for 4K instead of silently falling back.
+        if (PLAIN_VIDEO) {
+            super.buildVideoRenderers(context, extensionRendererMode, mediaCodecSelector,
+                enableDecoderFallback, eventHandler, eventListener, allowedJoiningTimeMs, out)
+            return
+        }
+        // 这里曾经把 eventListener 包一层只转发 onDroppedFrames（为了打丢帧日志）。
+        // VideoRendererEventListener 其余方法是接口默认空实现，包一层等于把
+        // onRenderedFirstFrame / onVideoSizeChanged / onVideoDecoderInitialized 全
+        // 吞掉：画面明明在播，播放会话却永远 rendered=false、videoSize=0x0、
+        // decoder 为空，30 秒后被首帧看门狗判超时并自动跳台——所有终端都被这条
+        // 链路拖垮。丢帧日志改由 AnalyticsListener.onDroppedVideoFrames 记录，
+        // 事件监听器必须原样透传给 media3。
+        // UHD refuses silent software fallback unless the user explicitly chose it.
         out.add(
             NextTvVideoRenderer(
                 context = context,
@@ -37,6 +55,7 @@ class NextTvRenderersFactory(context: Context,private val preferMp2Software:Bool
                 eventHandler = eventHandler,
                 eventListener = eventListener,
                 maxDroppedFramesToNotify = DefaultRenderersFactory.MAX_DROPPED_VIDEO_FRAME_COUNT_TO_NOTIFY,
+                allowUhdSoftware = allowUhdSoftware,
             )
         )
     }

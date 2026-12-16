@@ -41,13 +41,20 @@ internal class ChannelCache(private val context: Context) {
         return Opened(probe, false)
     }
 
-    internal data class CacheLoad(val channels: List<Channel>, val legacyFormat: Boolean, val plaintextAtRest: Boolean)
+    /**
+     * `missingResolution` 为真表示这份缓存是 Alpha.21 及更早写的：那种格式不落
+     * `resolution`，读回来以后每一条线路都「没有声明分辨率」，于是
+     * `topTier()` 退化成本频道全部线路、4K 优先和码率降档都一起失灵。
+     * 上层看到这个标记就从源缓存重建一次。
+     */
+    internal data class CacheLoad(val channels: List<Channel>, val legacyFormat: Boolean, val plaintextAtRest: Boolean, val missingResolution: Boolean = false)
 
     fun loadChannels(): CacheLoad? {
         val f = channelsFile
         if (!f.exists()&&!File(f.path+".bak").exists()) return null
         val list=ArrayList<Channel>()
         var legacy=false
+        var sawResolution=false
         val opened=openRead(f)
         ImportBudget("频道缓存",10000).use{budget->
             android.util.JsonReader(BoundedJsonReader(budget.input(opened.stream,ImportPolicy.CHANNEL_CACHE_BYTES).reader(),ImportPolicy.CHANNEL_CACHE_RECORDS*3)).use{reader->
@@ -62,17 +69,18 @@ internal class ChannelCache(private val context: Context) {
                             "catchupDays"->if(reader.peek()==android.util.JsonToken.NULL)reader.nextNull()else days=reader.nextInt()
                             "headers"->{reader.beginObject();while(reader.hasNext()){val k=reader.nextName();headers[k]=reader.nextString();if(headers.size>M3uParser.MAX_HEADERS)throw ImportLimitException("频道请求头过多")};reader.endObject()}
                             "id","name","tvgId","logo","group","url","sourceId","catchup","catchupSource"->{if(key=="catchup")hasCatchup=true;fields[key]=if(reader.peek()==android.util.JsonToken.NULL){reader.nextNull();""}else reader.nextString()}
+                            "resolution"->{sawResolution=true;fields[key]=if(reader.peek()==android.util.JsonToken.NULL){reader.nextNull();""}else reader.nextString()}
                             else->reader.skipValue()
                         }
                     };reader.endObject()
                     if(list.isEmpty())legacy=!hasCatchup
                     fun text(key:String)=fields[key].orEmpty()
                     require(text("id").isNotEmpty()&&text("url").isNotEmpty())
-                    list.add(Channel(id=text("id"),name=text("name"),tvgId=text("tvgId"),logo=text("logo"),group=text("group"),url=text("url"),sourceId=text("sourceId"),headers=headers,number=number,catchup=text("catchup"),catchupSource=text("catchupSource"),catchupDays=days))
+                    list.add(Channel(id=text("id"),name=text("name"),tvgId=text("tvgId"),logo=text("logo"),group=text("group"),url=text("url"),sourceId=text("sourceId"),headers=headers,number=number,catchup=text("catchup"),catchupSource=text("catchupSource"),catchupDays=days,resolution=text("resolution")))
                 };reader.endArray()
             }
         }
-        return CacheLoad(list, legacy, !opened.encrypted)
+        return CacheLoad(list, legacy, !opened.encrypted, list.isNotEmpty()&&!sawResolution)
     }
 
     fun saveChannels(records: List<Channel>) {
@@ -87,7 +95,7 @@ internal class ChannelCache(private val context: Context) {
                 records.forEach{c->
                     budget.check()
                     if(c.headers.size>M3uParser.MAX_HEADERS)throw ImportLimitException("频道请求头过多")
-                    writer.beginObject().name("id").value(c.id).name("name").value(c.name).name("tvgId").value(c.tvgId).name("logo").value(c.logo).name("group").value(c.group).name("url").value(c.url).name("sourceId").value(c.sourceId).name("number").value(c.number.toLong()).name("catchup").value(c.catchup).name("catchupSource").value(c.catchupSource)
+                    writer.beginObject().name("id").value(c.id).name("name").value(c.name).name("tvgId").value(c.tvgId).name("logo").value(c.logo).name("group").value(c.group).name("url").value(c.url).name("sourceId").value(c.sourceId).name("number").value(c.number.toLong()).name("catchup").value(c.catchup).name("catchupSource").value(c.catchupSource).name("resolution").value(c.resolution)
                     if(c.catchupDays!=null)writer.name("catchupDays").value(c.catchupDays.toLong())
                     writer.name("headers").beginObject();c.headers.forEach{(k,v)->writer.name(k).value(v)};writer.endObject().endObject()}
                 writer.endArray();writer.flush();if(encrypted)sink.close();budget.check();output.fd.sync();atomic.finishWrite(output)

@@ -53,7 +53,7 @@ import com.nexttv.observeGridDraws
  val homeHorizontal=maxOf(safeInsets.horizontal,homeConfiguration.screenWidthDp*.05f)
  val app=App.get();val scope=rememberCoroutineScope();val context=LocalContext.current;val networkOffline=rememberNetworkOffline()
  val cacheReady=app.cacheReady
- val digitCapacity=remember(cacheReady,app.channels.revision,app.channels.displayRevision,app.prefs.hideUnavailableRoutes){channelDigitCapacity(if(cacheReady)app.channels.displayChannels.maxOfOrNull{it.number}?:0 else 0)}
+ val digitCapacity=remember(cacheReady,app.channels.revision,app.channels.displayRevision){channelDigitCapacity(if(cacheReady)app.channels.displayChannels.maxOfOrNull{it.number}?:0 else 0)}
  val ui = remember {
   HomeUiState(initialPlaybackChannel(app.channels.displayChannels, app.prefs.startLive, app.prefs.lastChannelId))
  }
@@ -65,17 +65,9 @@ import com.nexttv.observeGridDraws
  var status by ui.status
  var channelDigits by ui.channelDigits
  val digitLifecycle=LocalLifecycleOwner.current.lifecycle
- val probeGroup by rememberUpdatedState(group)
- // Runs while the TV is visible, including during playback. The probe itself skips
- // the playing channel and drops to one request at a time, so normal TV use still
- // exercises the recovery path.
- LaunchedEffect(cacheReady,app.channels.revision,app.prefs.hideUnavailableRoutes){
-  if(!cacheReady||!app.prefs.hideUnavailableRoutes)return@LaunchedEffect
-  RouteHealthProbe.run(app,{probeGroup}){digitLifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED)}
- }
  // If every channel in the open group has become unavailable, fall back to
  // "all channels" instead of leaving the user on an empty dead category.
- LaunchedEffect(cacheReady,tab,group,app.channels.displayRevision,app.prefs.hideUnavailableRoutes){
+ LaunchedEffect(cacheReady,tab,group,app.channels.displayRevision){
   if(!cacheReady||tab!=0||group.isBlank())return@LaunchedEffect
   // Health updates can arrive in bursts while the fast sweep hides routes.
   // Wait for one settled revision before abandoning the open group, otherwise
@@ -93,6 +85,7 @@ import com.nexttv.observeGridDraws
  val inlineBounds=remember{arrayOfNulls<androidx.compose.ui.geometry.Rect>(1)}
  val gridInput=remember{GridInputBookkeeping()}
  var cardInput by ui.cardInput
+ var focusKey by ui.focusKey
  var menuChannel by ui.menuChannel
  var menuBackUp by remember{mutableStateOf(false)}
  var dialog by ui.dialog
@@ -102,7 +95,7 @@ import com.nexttv.observeGridDraws
  var homeNoticeEpoch by ui.homeNoticeEpoch
  var restoringHome by ui.restoringHome
  var homeNotice by ui.homeNotice
- LaunchedEffect(channelDigits,playing,sources,dialog,tab,app.channels.displayRevision,app.prefs.hideUnavailableRoutes){if(playing!=null||sources||dialog.isNotBlank()||tab !in 0..1){channelDigits=""}else if(channelDigits.isNotBlank()&&group!=ChannelRepository.GROUP_HIDDEN){val pending=channelDigits;val pendingRevision=app.channels.revision;delay(CHANNEL_DIGIT_WAIT_MS);if(channelDigits!=pending)return@LaunchedEffect;if(!digitLifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED)||playing!=null||sources||dialog.isNotBlank()||tab !in 0..1||app.channels.revision!=pendingRevision){channelDigits="";return@LaunchedEffect};val target=app.channels.displayChannels.firstOrNull{it.number==channelDigits.toIntOrNull()};channelDigits="";if(target!=null)playing=target else{homeNotice="没有该频道";homeNoticeEpoch++}}}
+ LaunchedEffect(channelDigits,playing,sources,dialog,tab,app.channels.displayRevision){if(playing!=null||sources||dialog.isNotBlank()||tab !in 0..1){channelDigits=""}else if(channelDigits.isNotBlank()){val pending=channelDigits;val pendingRevision=app.channels.revision;delay(CHANNEL_DIGIT_WAIT_MS);if(channelDigits!=pending)return@LaunchedEffect;if(!digitLifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED)||playing!=null||sources||dialog.isNotBlank()||tab !in 0..1||app.channels.revision!=pendingRevision){channelDigits="";return@LaunchedEffect};val target=app.channels.displayChannels.firstOrNull{it.number==channelDigits.toIntOrNull()};channelDigits="";if(target!=null)playing=target else{homeNotice="没有该频道";homeNoticeEpoch++}}}
  val exitGate=remember{ExitConfirmation()}
  val settingsNavigation=remember{SettingsNavigation()}
  var settingsRestore by ui.settingsRestore
@@ -143,16 +136,21 @@ import com.nexttv.observeGridDraws
  }}
  LaunchedEffect(playing){if(playing==null){
   val serial=gridInput.serial
-  if(restoreId.isNotBlank()){
-   val index=app.channels.channelsIn(if(group.isBlank()||tab==1)null else group,tab==1,"").indexOfFirst{it.id==restoreId}
-   if(index>=0){if(grid.layoutInfo.visibleItemsInfo.none{it.key==restoreId})grid.scrollToItem(index);withTimeoutOrNull(2000){while(!focusers.containsKey(restoreId))withFrameNanos{}}}
+  val list=app.channels.channelsIn(if(group.isBlank()||tab==1)null else group,tab==1,"")
+  val index=if(restoreId.isBlank())-1 else list.indexOfFirst{it.id==restoreId}
+  if(index>=0){
+   if(grid.layoutInfo.visibleItemsInfo.none{it.index==index})grid.scrollToItem(index)
+   val rk=channelKey(restoreId,index);withTimeoutOrNull(2000){while(!focusers.containsKey(rk))withFrameNanos{}}
   }
   withFrameNanos{};withFrameNanos{}
-  if(serial==gridInput.serial){runCatching{(if(restoreId.isBlank())nav[tab] else focusers[restoreId]?:nav[tab]).requestFocus()};restoringHome=false}
+  if(serial==gridInput.serial){
+   val restored=if(index>=0)focusers[channelKey(restoreId,index)]?:nav[tab] else nav[tab]
+   runCatching{restored.requestFocus()};restoringHome=false
+  }
  }}
  var retryFromEmpty by remember{mutableStateOf(false)}
  val noSources=cacheReady&&app.channels.sources.isEmpty()
- val all=remember(cacheReady,revision,app.channels.revision,app.channels.displayRevision,app.prefs.hideUnavailableRoutes,group,tab,noSources){if(!cacheReady||noSources)emptyList() else app.channels.channelsIn(if(group.isBlank()||tab==1)null else group,tab==1,"")}
+ val all=remember(cacheReady,revision,app.channels.revision,app.channels.displayRevision,group,tab,noSources){if(!cacheReady||noSources)emptyList() else app.channels.channelsIn(if(group.isBlank()||tab==1)null else group,tab==1,"")}
  LaunchedEffect(app.updatingAll){if(retryFromEmpty&&!app.updatingAll){retryFromEmpty=false;firstCardFocusPending=true}}
  // The filter click must not capture the previous list or race a fixed delay.
  LaunchedEffect(firstCardFocusPending,group,all,dialog,tab,sources,playing){
@@ -161,11 +159,11 @@ import com.nexttv.observeGridDraws
    grid.scrollToItem(0)
    val target=all.firstOrNull()?.id
    val laidOut=target!=null&&withTimeoutOrNull(2000){
-    while(grid.layoutInfo.visibleItemsInfo.firstOrNull()?.key!=target||!focusers.containsKey(target))withFrameNanos{};true
+    while(grid.layoutInfo.visibleItemsInfo.firstOrNull()?.index!=0||!focusers.containsKey(channelKey(target,0)))withFrameNanos{};true
    }==true
    withFrameNanos{}
    ensureActive()
-   val requester=if(laidOut)focusers[target]else null
+   val requester=if(laidOut)focusers[channelKey(target,0)]else null
    try{val target=requester?:if(tab==1)nav[1]else first;if(!target.requestFocus()){withFrameNanos{};ensureActive();target.requestFocus()}}
    catch(_:IllegalStateException){
     // A concurrent navigation/removal may detach a node after measurement.
@@ -259,7 +257,7 @@ import com.nexttv.observeGridDraws
   }
  }
  fun homeBack(){
-  if(menuChannel!=null){val id=menuChannel!!.id;menuChannel=null;runCatching{focusers[id]?.requestFocus()};return}
+  if(menuChannel!=null){val id=menuChannel!!.id;menuChannel=null;runCatching{all.indexOfFirst{it.id==id}.takeIf{it>=0}?.let{focusers[channelKey(id,it)]}?.requestFocus()};return}
   if(channelDigits.isNotBlank()){channelDigits="";clearExit();return}
   gridInput.serial++
   if(restoringHome){restoringHome=false;focusNav();return}
@@ -281,7 +279,7 @@ import com.nexttv.observeGridDraws
  fun visibleCardEntry():FocusRequester?{
   val old=all.indexOfFirst{it.id==restoreId}
   val index=homeHeaderEntryIndex(grid.firstVisibleItemIndex,grid.firstVisibleItemScrollOffset,columns,old,grid.visibleFocusIndex(old),(grid.layoutInfo.beforeContentPadding-12*homeView.resources.displayMetrics.density).toInt().coerceAtLeast(1))?:return null
-  return all.getOrNull(index)?.id?.let{focusers[it]}
+  return all.getOrNull(index)?.let{focusers[channelKey(it.id,index)]}
  }
  fun guardFirstGridFrame(){
   val generation=++gridInput.entryGeneration;gridInput.entering=true
@@ -292,7 +290,9 @@ import com.nexttv.observeGridDraws
   scope.launch{repeat(3){
    withFrameNanos{}
    if(selected!=tab||serial!=gridInput.serial||playing!=null||sources)return@launch
-   val target=when(selected){1->visibleCardEntry();2->settingsNavigation.rows["分类/订阅与节目单"];else->if(noSources)emptyAction else first}
+   // 频道页：下键要落到第一张频道卡，不是"分类"按钮。分类按钮是 `first`，
+ // 一旦焦点落在它身上，它的 down 是 Cancel，整页方向键就全部失灵（像是界面卡死）。
+ val target=when(selected){1->visibleCardEntry();2->settingsNavigation.rows["分类/${settingsNavigation.group}"]?:settingsNavigation.rows["分类/订阅"];else->if(noSources)emptyAction else all.firstOrNull()?.let{focusers[channelKey(it.id,0)]}?:first}
    if(target!=null&&runCatching{target.requestFocus();true}.getOrDefault(false))return@launch
   }}
  }
@@ -300,21 +300,23 @@ import com.nexttv.observeGridDraws
   val favoriteInputSerial=gridInput.serial
   val removing=tab==1&&app.prefs.isFavorite(c)
   val index=all.indexOfFirst{it.id==c.id}
-  val adjacent=all.getOrNull(index+1)?.takeIf{focusers.containsKey(it.id)}?:all.getOrNull(index-1)
-  if(removing)runCatching{(adjacent?.id?.let{focusers[it]}?:nav[1]).requestFocus()}
+  val pick=(all.getOrNull(index+1)?.takeIf{focusers.containsKey(channelKey(it.id,index+1))}?.let{it to (index+1)})?:all.getOrNull(index-1)?.let{it to (index-1)}
+  val adjacent=pick?.first
+  fun adjRequester():FocusRequester?=pick?.let{focusers[channelKey(it.first.id,it.second)]}
+  if(removing)runCatching{(adjRequester()?:nav[1]).requestFocus()}
   app.prefs.toggleFavorite(c);revision++;dialog=""
   if(removing){restoreId=adjacent?.id.orEmpty();scope.launch{
    while(!homeView.hasWindowFocus())withFrameNanos{}
    withFrameNanos{};withFrameNanos{}
-   if(favoriteInputSerial==gridInput.serial&&tab==1&&playing==null&&dialog.isBlank())runCatching{(adjacent?.id?.let{focusers[it]}?:nav[1]).requestFocus()}
+   if(favoriteInputSerial==gridInput.serial&&tab==1&&playing==null&&dialog.isBlank())runCatching{(adjRequester()?:nav[1]).requestFocus()}
   }}
  }
- fun moveGrid(action:InputAction)=moveHomeGrid(
-  action,all,columns,grid,focusers,gridInput,{restoreId},
+ fun moveGrid(action:InputAction):Boolean{InputTrace.log("moveGrid ${action} cardInput=$cardInput target=${gridInput.target} restore=$restoreId");val handled=moveHomeGrid(
+  action,all,columns,grid,focusers,gridInput,{focusKey.ifBlank{restoreId}},
   homeView.resources.displayMetrics.density,scope,{app.prefs.reduceMotion},
- )
+ );InputTrace.log("moveGrid ${action} -> handled=$handled target=${gridInput.target}");return handled}
  val activity=context as TvActivity
- val latestGridDiagnostics by rememberUpdatedState({val layout=grid.layoutInfo;val item=layout.visibleItemsInfo.firstOrNull{it.key==restoreId};org.json.JSONObject().put("group",group).put("count",all.size).put("firstId",all.firstOrNull()?.id.orEmpty()).put("first",grid.firstVisibleItemIndex).put("offset",grid.firstVisibleItemScrollOffset).put("selectedIndex",all.indexOfFirst{it.id==restoreId}).put("navigationIndex",all.indexOfFirst{it.id==gridInput.target}).put("targetIndex",(columns*8).coerceAtMost(all.lastIndex)).put("nav",navFocused).put("returning",returningToTop).put("itemTop",item?.offset?.y?:-9999).put("itemBottom",item?.let{it.offset.y+it.size.height}?:9999).put("viewportStart",layout.viewportStartOffset).put("viewportEnd",layout.viewportEndOffset)})
+ val latestGridDiagnostics by rememberUpdatedState({val layout=grid.layoutInfo;val item=layout.visibleItemsInfo.firstOrNull{it.index==all.indexOfFirst{c->c.id==restoreId}};org.json.JSONObject().put("group",group).put("count",all.size).put("firstId",all.firstOrNull()?.id.orEmpty()).put("first",grid.firstVisibleItemIndex).put("offset",grid.firstVisibleItemScrollOffset).put("selectedIndex",all.indexOfFirst{it.id==restoreId}).put("navigationIndex",all.indices.firstOrNull{i->channelKey(all[i].id,i)==gridInput.target}?:-1).put("targetIndex",(columns*8).coerceAtMost(all.lastIndex)).put("nav",navFocused).put("returning",returningToTop).put("itemTop",item?.offset?.y?:-9999).put("itemBottom",item?.let{it.offset.y+it.size.height}?:9999).put("viewportStart",layout.viewportStartOffset).put("viewportEnd",layout.viewportEndOffset)})
  DisposableEffect(activity){activity.gridDiagnostics={latestGridDiagnostics()};onDispose{activity.gridDiagnostics=null}}
 
  val latestHomeBack by rememberUpdatedState<()->Unit>({homeBack()})
@@ -340,8 +342,9 @@ import com.nexttv.observeGridDraws
   if(event.type==PointerEventType.Press&&event.changes.any{inlineBounds[0]?.contains(it.position)!=true}){event.changes.forEach{it.consume()};menuChannel=null}
  }}
  }.onPreviewKeyEvent{e->
- if(!cacheReady)return@onPreviewKeyEvent true
  val key=TvKey(e.nativeKeyEvent)
+ if(key.down&&key.action!=null)InputTrace.log("preview ${key.action} cache=$cacheReady card=$cardInput nav=$navFocused dlg='$dialog' src=$sources menu=${menuChannel!=null} play=${playing!=null} tab=$tab")
+ if(!cacheReady)return@onPreviewKeyEvent true
  // The focused menu action is a Compose focus node; its native BACK would first
  // move focus back to the card and swallow the press. Close the menu here instead.
  if(key.action==InputAction.BACK){
@@ -370,6 +373,7 @@ import com.nexttv.observeGridDraws
  if(playing==null&&!sources&&dialog.isBlank()&&menuChannel==null&&cardInput&&tab in 0..1&&!navFocused&&key.down){
   val direction=key.action
   if(direction in listOf(InputAction.UP,InputAction.DOWN,InputAction.LEFT,InputAction.RIGHT)&&moveGrid(direction!!))return@onPreviewKeyEvent true
+  InputTrace.log("grid-move-not-consumed action=${key.action}")
  }
  if(playing==null&&!sources&&dialog.isBlank()&&menuChannel==null&&tab in 0..1&&digit!=null){if(key.down&&!key.repeated)channelDigits=appendChannelDigit(channelDigits,digit,digitCapacity);return@onPreviewKeyEvent true}
  if(key.down&&key.action==InputAction.LEFT&&playing==null&&restoringHome){runCatching{nav[0].requestFocus()};true}else if(key.down&&key.action==InputAction.DOWN&&navFocused&&playing==null&&!sources&&dialog.isBlank()){enterContent();true}else false}.onGloballyPositioned{firstFrameReady=true}.focusRequester(returnAnchor).focusProperties{canFocus=returningToTop}.focusable().background(NextTvStyle.Home)){
@@ -399,13 +403,13 @@ import com.nexttv.observeGridDraws
 
      CompositionLocalProvider(androidx.compose.foundation.gestures.LocalBringIntoViewSpec provides MinimalFocusVisibility) {
      LazyVerticalGrid(GridCells.Fixed(columns),flingBehavior=appFlingBehavior(),state=grid,modifier=Modifier.fillMaxSize().continuousWheel(grid).observeGridDraws(grid),contentPadding=PaddingValues(start=homeHorizontal.dp,end=homeHorizontal.dp,top=14.dp,bottom=28.dp),horizontalArrangement=Arrangement.spacedBy(20.dp),verticalArrangement=Arrangement.spacedBy(16.dp)){
-      itemsIndexed(all,key={_,c->c.id}){index,c->
+      itemsIndexed(all,key={i,c->channelKey(c.id,i)}){index,c->
        HomeChannelTile(
         channel=c,index=index,count=all.size,columns=columns,tab=tab,focusers=focusers,
         topFocus=if(tab==1)nav[1]else first,caption=captions[c.id]?:"暂无节目信息",
         favorite=app.prefs.isFavorite(c),menuOpen=menuChannel?.id==c.id,
         previewSlot=previewSlots[c.id],previewRunning=previewRunning,
-        onFocus={if(menuChannel?.id!=c.id)menuChannel=null;cardInput=true;restoreId=c.id;contentFocus()},
+        onFocus={if(menuChannel?.id!=c.id)menuChannel=null;cardInput=true;restoreId=c.id;focusKey=channelKey(c.id,index);contentFocus()},
         onLongClick={channelDigits="";restoreId=c.id;menuChannel=c},
         onClick={if(menuChannel!=null)menuChannel=null else{restoreId=c.id;playing=c}},
         onMenuBounds={inlineBounds[0]=it},

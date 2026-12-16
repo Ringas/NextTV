@@ -55,7 +55,6 @@ private fun CardText(text: String, size: Int, color: Color, modifier: Modifier =
 
 @Composable
 private fun ChannelNumberBadge(channel: Channel) {
- if (channel.groupName == ChannelRepository.GROUP_HIDDEN) return
  val number = channel.number.toString().padStart(3, '0')
  val scale = LocalDensity.current.fontScale.coerceAtLeast(1f)
  Box(

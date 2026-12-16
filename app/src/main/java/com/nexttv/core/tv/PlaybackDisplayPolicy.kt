@@ -9,9 +9,44 @@ import kotlin.math.ceil
 
 internal data class VideoDisplayLimit(val width: Int, val height: Int, val maxFrameRate: Int)
 
+/**
+ * What HDR the panel actually declares. This decides whether HLG/HDR10 content
+ * can be shown as HDR or only as a tone-mapped SDR picture; it is recorded on
+ * every tune so a colour complaint can be answered from the log instead of
+ * guessed. A route cannot be classified by HDR on its own: the playlist carries
+ * no HDR flag, only a declared resolution.
+ */
+internal fun displayHdrLabel(context: Context): String {
+    val types = runCatching {
+        val display = (context.getSystemService(Context.DISPLAY_SERVICE) as? DisplayManager)
+            ?.getDisplay(Display.DEFAULT_DISPLAY)
+        display?.hdrCapabilities?.supportedHdrTypes?.toSet().orEmpty()
+    }.getOrDefault(emptySet())
+    val labels = buildList {
+        if (android.view.Display.HdrCapabilities.HDR_TYPE_HDR10 in types) add("hdr10")
+        if (android.view.Display.HdrCapabilities.HDR_TYPE_HLG in types) add("hlg")
+        if (android.view.Display.HdrCapabilities.HDR_TYPE_HDR10_PLUS in types) add("hdr10+")
+        if (android.view.Display.HdrCapabilities.HDR_TYPE_DOLBY_VISION in types) add("dv")
+    }
+    return labels.joinToString("/").ifEmpty { "none" }
+}
+
 /** 4K and above. Keep this definition in one place so probes/preload/surface agree. */
 internal fun isUhdVideo(width: Int, height: Int): Boolean =
     height >= 2160 || width >= 3840
+
+/**
+ * Matches the host actually chosen in [PlaybackVideoSurface] / [AspectRatioVideoLayout]:
+ * emulator or software decode → TextureView; 填充 without pinned UHD surface → TextureView;
+ * otherwise SurfaceView.
+ */
+internal fun playbackRenderHostLabel(aspect: Int, uhd: Boolean, softwareDecoder: Boolean): String {
+    val emulator = LaunchPolicy.isEmulator()
+    val forceSurface = uhd && !emulator && !softwareDecoder
+    val preferTexture = emulator
+    val wantTexture = !forceSurface && (preferTexture || aspect == ASPECT_FILL)
+    return if (wantTexture) "TextureView" else "SurfaceView"
+}
 
 /**
  * Highest display mode the TV advertises, not the UI's logical dp size.

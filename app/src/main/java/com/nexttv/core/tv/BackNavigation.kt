@@ -38,11 +38,11 @@ class ExitConfirmation(private val windowMs:Long=5000){
   if(key==row)return false
   return runCatching{rows[key]?.requestFocus()?:return false;true}.getOrDefault(false)
  }
- var group by mutableStateOf("订阅与节目单")
- var row by mutableStateOf("分类/订阅与节目单")
+ var group by mutableStateOf("订阅")
+ var row by mutableStateOf("分类/订阅")
  var onContentFocus:()->Unit={}
  var onRowFocus:(String,String?)->Unit={_,_->}
  fun focused(section:String,key:String?){group=section;if(key!=null)row=key;onContentFocus();onRowFocus(section,key)}
- fun resetEntry(){group="订阅与节目单";row="分类/订阅与节目单"}
+ fun resetEntry(){group="订阅";row="分类/订阅"}
  fun focusRow(){runCatching{rows[row]?.requestFocus()}}
 }

@@ -20,6 +20,8 @@ class HomeUiState(initialPlaying: Channel? = null) {
     val firstCardFocusPending = mutableStateOf(false)
     val addingSubscription = mutableStateOf(false)
     val cardInput = mutableStateOf(false)
+    /** Registry key (<id#index>) of the last focused card; ids can repeat across sources. */
+    val focusKey = mutableStateOf("")
     val menuChannel = mutableStateOf<Channel?>(null)
     val dialog = mutableStateOf("")
     val firstFrameReady = mutableStateOf(false)

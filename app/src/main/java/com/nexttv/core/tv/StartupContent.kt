@@ -205,7 +205,7 @@ private fun StartupWordmark(
     val context = LocalContext.current
     val density = LocalDensity.current
     val typeface = remember {
-        ResourcesCompat.getFont(context, R.font.next_tv_sans_medium) ?: Typeface.SANS_SERIF
+        ResourcesCompat.getFont(context, R.font.misans_semibold) ?: Typeface.SANS_SERIF
     }
     val paint = remember(typeface, wordSize, density) {
         TextPaint(Paint.ANTI_ALIAS_FLAG).apply {

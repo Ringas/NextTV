@@ -38,9 +38,10 @@ internal fun HomeChannelTile(
     onFavorite: () -> Unit,
 ) {
     val request = remember(channel.id) { FocusRequester() }
-    DisposableEffect(channel.id, request) {
-        focusers[channel.id] = request
-        onDispose { if (focusers[channel.id] === request) focusers.remove(channel.id) }
+    val registryKey = channelKey(channel.id, index)
+    DisposableEffect(registryKey, request) {
+        focusers[registryKey] = request
+        onDispose { if (focusers[registryKey] === request) focusers.remove(registryKey) }
     }
     val leftEdge = index % columns == 0
     val rightEdge = index % columns == columns - 1 || index == count - 1
@@ -102,14 +103,12 @@ internal fun HomeChannelDialogs(
         "添加订阅" -> AddressInputDialog("", epg = false, onDismiss = onDismissSubscription, onConfirm = onSubscription)
         "分类" -> {
             val channels = App.get().channels.displayChannels
-            val hiddenChannels = App.get().channels.hiddenGroupChannels
             CategoryDialog(
                 choices = listOf(CategoryChoice("", "全部频道", channels.size)) + groups.map { group ->
                     CategoryChoice(
                         group,
                         group,
-                        if (group == ChannelRepository.GROUP_HIDDEN) hiddenChannels.size
-                        else channels.count { it.groupName == group },
+                        channels.count { it.groupName == group },
                     )
                 },
                 selectedId = selectedGroup,

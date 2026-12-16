@@ -19,6 +19,13 @@ class Prefs(context: Context) {
 
     private val appContext = context.applicationContext
     private val sp = appContext.getSharedPreferences("nexttv", Context.MODE_PRIVATE)
+    /**
+     * Captured before any migration writes a marker: an install that already ran
+     * this app carries aspect_model_v2, a clean install does not. New defaults
+     * belong to the clean install only; an upgrade keeps the behaviour the user
+     * already had.
+     */
+    private val upgradedInstall = sp.contains("aspect_model_v2")
     private val secrets = SecretStore(context)
     private val secretCache = HashMap<String, Pair<String, String>>()
 
@@ -36,6 +43,12 @@ class Prefs(context: Context) {
     var reduceMotion:Boolean
         get(){motionRevision;return motionCache?:sp.getBoolean("reduce_motion",false).also{motionCache=it}}
         set(value){if(motionCache!=value){motionCache=value;motionRevision++};sp.edit { putBoolean("reduce_motion",value) }}
+    /** 界面字号百分比：只缩放 sp，不动 dp，避免卡片与焦点框跟着变形。 */
+    private var textScaleState by androidx.compose.runtime.mutableIntStateOf(sp.getInt("ui_text_scale", 100))
+    var uiTextScale: Int
+        get() = textScaleState
+        set(value) { val v = value.coerceIn(MIN_TEXT_SCALE, MAX_TEXT_SCALE); textScaleState = v; sp.edit { putInt("ui_text_scale", v) } }
+
     private var lightGlassState by androidx.compose.runtime.mutableStateOf(sp.getBoolean("light_glass", false))
     var lightGlass:Boolean
         get()=lightGlassState
@@ -64,6 +77,40 @@ class Prefs(context: Context) {
     }
 
     /**
+     * 预热默认值是「下一台」(1)。历史版本里出现过一批 `preload_mode=0` 的残留：
+     * 那时 0 既可能是用户手动关，也可能是旧构建写坏的默认值，无法区分。按用户
+     * 要求统一当作「没设置过」迁移一次，重新给成 1；迁移后再关就是显式关闭，
+     * 不会再被改回。
+     */
+    fun migratePreloadMode(){
+        if(sp.getBoolean("preload_mode_v2", false))return
+        val editor=sp.edit()
+        if(sp.getInt("preload_mode",1)==0)editor.putInt("preload_mode",1)
+        editor.putBoolean("preload_mode_v2",true).apply()
+    }
+
+    /**
+     * First-install defaults differ from what an upgrade should keep. A clean
+     * install starts with dead-route hiding and standard fuzzy merge, because the
+     * first subscription a user imports is exactly where half-dead lineups hurt.
+     * An upgrade writes the previous defaults for the keys it never stored, so a
+     * user who never touched the switch keeps the behaviour they are used to.
+     */
+    fun migrateDefaultSettings() {
+        if (sp.getBoolean("defaults_v2", false)) return
+        val legacy = legacyDefaultWrites(
+            upgraded = upgradedInstall,
+            hasMerge = sp.contains("merge_channels_similar"),
+            crossSource = mergeChannelsAcrossSources,
+        )
+        sp.edit {
+            legacy?.mergeSimilarMode?.let { putString("merge_channels_similar", it) }
+            if (legacy != null) putBoolean("route_probe_started", true)
+            putBoolean("defaults_v2", true)
+        }
+    }
+
+    /**
      * Android 12 reads the splash-screen palette from the system night resources,
      * while Next TV's light theme is an in-app preference. The v31 splash palette
      * deliberately uses the inverse qualifier (night = light app theme), so the
@@ -83,10 +130,8 @@ class Prefs(context: Context) {
     /** 启动时自动更新节目单 */
     var autoUpdateEpg by booleanSetting("auto_update_epg", true)
 
-    var keepLastFrame by booleanSetting("keep_last_frame", true)
-
-    /** 在线路选择中隐藏最近确认失效的线路；加载慢或暂时超时的线路不算失效。 */
-    var hideUnavailableRoutes by booleanSetting("hide_unavailable_routes", false)
+    /** Set once the first launch sweep has run, so a clean install gets a quiet minute. */
+    var routeProbeStarted by booleanSetting("route_probe_started", false)
 
     /** 开启后拒绝 http:// 订阅、节目单与播放地址；默认关闭以兼容局域网 IPTV。 */
     var httpsOnly by booleanSetting("https_only", false)
@@ -95,10 +140,12 @@ class Prefs(context: Context) {
     var hardwareFirst by booleanSetting("hw_first", true)
 
     /** 播放稳定后预热下一个频道，关闭可减少后台流量和解码开销 */
-    var preloadNext by booleanSetting("preload_next", true)
+    var preloadNext by booleanSetting("preload_next", false)
 
     var preloadMode:Int
-        get() = sp.getInt("preload_mode",if(preloadNext)1 else 0).coerceIn(0,3)
+        // 预热是压换台时延的唯一有效手段，默认开「下一台」；单槽 + 配额上限由
+        // PlaybackPreloader / DataPreloadPool 兜底，不会出现多路并发抢额度。
+        get() = sp.getInt("preload_mode",1).coerceIn(0,3)
         set(value) = sp.edit { putInt("preload_mode",value) }
     var startLive by booleanSetting("start_live", false)
 
@@ -188,7 +235,26 @@ class Prefs(context: Context) {
         if (ids.isNotEmpty()) editFavorites { removeAll(ids) }
     }
 
+    /** Legacy switch, kept only to migrate users into the new three-level mode. */
     var mergeChannelsAcrossSources by booleanSetting("merge_channels_across_sources", false)
+
+    /**
+     * Fuzzy merge level: standard (default) / off / loose. Exact identity is always
+     * merged. Standard also requires the same measured resolution, so a 4K feed is
+     * never folded into its 720p namesake.
+     */
+    var mergeSimilarModeRaw by textSetting("merge_channels_similar", "standard")
+
+    val mergeSimilarMode: SimilarMergeMode
+        get() = when (mergeSimilarModeRaw) {
+            "standard" -> SimilarMergeMode.STANDARD
+            "loose" -> SimilarMergeMode.LOOSE
+            "off" -> SimilarMergeMode.OFF
+            else -> if (mergeChannelsAcrossSources) SimilarMergeMode.STANDARD else SimilarMergeMode.OFF
+        }
+
+    /** healthKey -> "widthxheight" of the last decoded video track. */
+    var routeResolutionsJson by textSetting("route_resolutions", "")
 
     var channelNumbersJson by textSetting("channel_numbers", "{}")
 
@@ -285,9 +351,38 @@ class Prefs(context: Context) {
     }
 
     companion object {
+
+        // 界面字号：只缩放 sp。
+
+        const val MIN_TEXT_SCALE = 85
+
+        const val MAX_TEXT_SCALE = 130
+
+        val TEXT_SCALE_STEPS = listOf(85, 90, 100, 110, 120, 130)
+
         private val SENSITIVE_KEYS = listOf("sources", "manual_epg_url", "legacy_epg_url_backup", "epg_url", "referer")
 
         const val DEFAULT_UA =
             "Mozilla/5.0 (Linux; Android 9; TV) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0 Safari/537.36"
     }
 }
+
+/** Values a first-install-only default change writes for an install that already ran the app. */
+internal data class LegacyDefaultWrites(
+    val mergeSimilarMode: String?,
+)
+
+/**
+ * New defaults belong to a clean install. An upgrade that never stored the two
+ * switches must be pinned to the values it resolved to before this build, so
+ * enabling them by default never silently changes an existing library. Null
+ * means "clean install, keep the new defaults".
+ */
+internal fun legacyDefaultWrites(
+    upgraded: Boolean,
+    hasMerge: Boolean,
+    crossSource: Boolean,
+): LegacyDefaultWrites? = if (!upgraded) null else LegacyDefaultWrites(
+    // "" resolved to STANDARD only when the legacy cross-source switch was on.
+    mergeSimilarMode = if (hasMerge) null else if (crossSource) "standard" else "off",
+)

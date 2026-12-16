@@ -82,6 +82,8 @@ class App : Application() {
         com.nexttv.core.tv.AppMotionScale.refresh(this@App)
         prefs.migrateSensitiveSettings()
         prefs.migrateAspectModel()
+        prefs.migrateDefaultSettings()
+        prefs.migratePreloadMode()
         channels.loadCache()
         if(channels.sources.isEmpty()){
         val old=getSharedPreferences("iptv_prefs",0)
