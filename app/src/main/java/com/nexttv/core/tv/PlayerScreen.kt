@@ -256,8 +256,14 @@ val digitCapacity=remember(app.channels.revision,app.channels.displayRevision){c
   val videoPlaneBridge=remember(engine){VideoPlaneBridge()}
   DisposableEffect(engine,videoPlaneBridge){engine.videoPlaneRecovery={tier->videoPlaneBridge.recoverPlane(tier)};onDispose{engine.videoPlaneRecovery=null}}
   // A103 P1：4K 的 50fps 素材把显示模式对到 50Hz；离开播放页恢复默认。
+  // A215：判定改用「这条线路是/曾是超高清」的粘性信号（videoPinSize），不再跟
+  // engine.uhd 走。uhd 在换线路、原地重试时会瞬间回落 false，跟着它切模式就等于
+  // 在 4K 流重绑 surface 的同一刻把窗口从 50Hz 切回 60Hz——那一帧的显示模式切换会
+  // 让 SurfaceView 重建成黑/花屏一瞬，而且 4K 频道换线时会来回抖。只有换台到真正
+  // 1080p 的台（uhdPin 被清、prePin 为空）才恢复默认。
   val playerActivity=context as? TvActivity
-  LaunchedEffect(engine.uhd,playerActivity){DisplayModeAligner.align(playerActivity,engine.uhd)}
+  val uhdDisplay=engine.uhd||engine.videoPinSize!=null
+  LaunchedEffect(uhdDisplay,playerActivity){DisplayModeAligner.align(playerActivity,uhdDisplay)}
   DisposableEffect(playerActivity){onDispose{DisplayModeAligner.align(playerActivity,false)}}
   PlaybackVideoFrame(engine.aspect,engine.videoAspect){
    // True hardware UHD only: never pin Surface on emulator or when software is

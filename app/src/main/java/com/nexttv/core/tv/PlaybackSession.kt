@@ -195,6 +195,8 @@ class PlaybackSession(private val context:Context,initial:Channel,private val sc
  private var uhdStallRestarts=0
  /** A103：已确认的超高清尺寸。换线路不清，只有换台或新线路自己报出 <1440p 才清。 */
  private var uhdPin: Pair<Int,Int>? = null
+ /** A215：这一轮实际交给播放器的 PCM 强制结果，只用于诊断埋点。 */
+ private var pcmForced=false
  /** A103：视频层三档自愈的入口，由播放页挂载 SurfaceView 时注入。 */
  internal var videoPlaneRecovery: ((Int) -> String)? = null
 
@@ -402,7 +404,16 @@ class PlaybackSession(private val context:Context,initial:Channel,private val sc
   selector.setParameters(parameters)
   // 声道自适应：电视不能直通 AC3/EAC3、但本机有解码器时，直接本地解成 PCM，
   // 不再等第一次音频初始化失败再靠恢复流程去救（那条路会黑一下，也未必触发）。
-  val forcePcm=decoderPreferences.forcePcm||AudioOutputPolicy.shouldForcePcm(context)
+  // A215（对齐 A102「4K 期间禁用 AudioOutputPolicy.shouldForcePcm」）：超高清这条
+  // 线路不再无条件先把环绕声解成 PCM。PCM 要重采样到设备支持的采样率，重采样会带进
+  // 音频时钟漂移；4K 的视频时钟本来就紧，音画不同步最先出在这里。
+  // 关掉是安全的，两条既存兜底都还在：平台解码器仍会按需解 AC3/EAC3（只是不再事先
+  // 强制），真播放不出来时 tryAudioDecoder(output=true) 会自己 retryDecoder(forcePcm=true)。
+  // 只认「是否超高清」，不认当前是否已经出画：出画前 videoPinSize 由线路历史预判，
+  // 换线时也不会突然把 PCM 打开又关上。
+  val uhdTune=videoPinSize!=null
+  val forcePcm=decoderPreferences.forcePcm||(!uhdTune&&AudioOutputPolicy.shouldForcePcm(context))
+  pcmForced=forcePcm
   return ExoPlayer.Builder(context,DecoderCompatibility.renderers(context,decoderPreferences.copy(forcePcm=forcePcm,discouragedVideoNames=historyRoute?.let{decoderHistory.discouraged(it)}?:emptySet()),onEmulator=onEmulator){mime->historyRoute?.let{decoderHistory.preferred(it,mime)}}).setTrackSelector(selector)
    .setAudioAttributes(AudioAttributes.Builder().setUsage(C.USAGE_MEDIA).setContentType(C.AUDIO_CONTENT_TYPE_MOVIE).build(),true)
    .setHandleAudioBecomingNoisy(true).setPlaybackLooper(preloadPool.looper).setLoadControl(preloadPool.playbackLoadControl).build()
@@ -467,7 +478,7 @@ class PlaybackSession(private val context:Context,initial:Channel,private val sc
   /** 首帧只结算一次。三条独立信号（Player.Listener、AnalyticsListener、看门狗状态判定）
    *  都进来，任何一路送到就算已出画——实测过播放器已经在播、会话却收不到首帧回调，
    *  30 秒后被看门狗误判超时并自动跳台。 */
-  private fun markFirstFrame(target:ExoPlayer,serial:Int){if(closed||serial!=tuneSerial||rendered)return;manualPick=false;rendered=true;failureInfo=null;surfaceHasFrame=true;error="";uhdNote=null;uhdNoticeJob?.cancel();softNotice=null;recovering=false;quietRecovery=false;recordVideoAspect(target.videoSize.width,target.videoSize.height,target.videoSize.pixelWidthHeightRatio);quietRecovery=false;currentRoute?.let(RouteHealth::markPlaybackSuccess);RouteFailureJournal.clear(routeKey(current,routeIndex));recentFailures.clear();recoveryBudget.pause();lastVideoFormat=target.videoFormat;target.videoFormat?.let{decoderHistory.success(routeKey(current,routeIndex),it.sampleMimeType.orEmpty(),decoderName)};lastGoodRoutes[current.id]=routeKey(current,routeIndex);preloadPool.releaseBorrowed();val frameNow=android.os.SystemClock.elapsedRealtime();firstFrameAt=frameNow;firstFrameMs=frameNow-tuneStarted;RouteTiming.record(routeKey(current,routeIndex),(firstByteAt-tuneStarted).coerceAtLeast(0),firstFrameMs,true);runCatching{android.util.Log.w("ZapStat","ch=${current.number} ${current.name} ff=$firstFrameMs pull=$startupPullMillis dec=$startupDecodeMillis hit=${if(tuneWarmHit)1 else 0} ready=${if(tuneWarmReady)1 else 0} res=${videoWidth}x${videoHeight} route=$routeIndex routeN=${current.playbackRoutes.size} pl=${if(manifestAt>tuneStarted)manifestAt-tuneStarted else -1} seg=${if(firstSegmentAt>tuneStarted)firstSegmentAt-tuneStarted else -1} hdr=${displayHdrLabel(context)} pcm=${if(decoderPreferences.forcePcm||AudioOutputPolicy.shouldForcePcm(context))1 else 0}")};timeoutJob?.cancel();loadingJob?.cancel();loading=false;stableJob?.cancel();stableJob=scope.launch{delay(30000);if(!closed&&serial==tuneSerial&&target.isPlaying){exhausted.clear();recoveryBudget.reset();videoFailedRoutes.clear();resetAutoHopWindow();recovery.reset(routeIndex);replayRecovery.reset(replayRoutes().indexOf(routeIndex))}};warmJob?.cancel()
+  private fun markFirstFrame(target:ExoPlayer,serial:Int){if(closed||serial!=tuneSerial||rendered)return;manualPick=false;rendered=true;failureInfo=null;surfaceHasFrame=true;error="";uhdNote=null;uhdNoticeJob?.cancel();softNotice=null;recovering=false;quietRecovery=false;recordVideoAspect(target.videoSize.width,target.videoSize.height,target.videoSize.pixelWidthHeightRatio);quietRecovery=false;currentRoute?.let(RouteHealth::markPlaybackSuccess);RouteFailureJournal.clear(routeKey(current,routeIndex));recentFailures.clear();recoveryBudget.pause();lastVideoFormat=target.videoFormat;target.videoFormat?.let{decoderHistory.success(routeKey(current,routeIndex),it.sampleMimeType.orEmpty(),decoderName)};lastGoodRoutes[current.id]=routeKey(current,routeIndex);preloadPool.releaseBorrowed();val frameNow=android.os.SystemClock.elapsedRealtime();firstFrameAt=frameNow;firstFrameMs=frameNow-tuneStarted;RouteTiming.record(routeKey(current,routeIndex),(firstByteAt-tuneStarted).coerceAtLeast(0),firstFrameMs,true);runCatching{android.util.Log.w("ZapStat","ch=${current.number} ${current.name} ff=$firstFrameMs pull=$startupPullMillis dec=$startupDecodeMillis hit=${if(tuneWarmHit)1 else 0} ready=${if(tuneWarmReady)1 else 0} res=${videoWidth}x${videoHeight} route=$routeIndex routeN=${current.playbackRoutes.size} pl=${if(manifestAt>tuneStarted)manifestAt-tuneStarted else -1} seg=${if(firstSegmentAt>tuneStarted)firstSegmentAt-tuneStarted else -1} hdr=${displayHdrLabel(context)} pcm=${if(pcmForced)1 else 0} devpcm=${if(AudioOutputPolicy.shouldForcePcm(context))1 else 0} uhd=${if(videoPinSize!=null)1 else 0}")};timeoutJob?.cancel();loadingJob?.cancel();loading=false;stableJob?.cancel();stableJob=scope.launch{delay(30000);if(!closed&&serial==tuneSerial&&target.isPlaying){exhausted.clear();recoveryBudget.reset();videoFailedRoutes.clear();resetAutoHopWindow();recovery.reset(routeIndex);replayRecovery.reset(replayRoutes().indexOf(routeIndex))}};warmJob?.cancel()
   // 模拟器上的 4K/8K 会「报出画但屏幕全黑」：软解出了帧，Surface 却不显示。等 6 s
   // 确认还在播、也还没有别的提示，就给一句说明，别让黑屏变成无信息。
   if(uhd&&onEmulator){uhdNoticeJob?.cancel();uhdNoticeJob=scope.launch{delay(6_000);if(!closed&&serial==tuneSerial&&rendered&&foreground&&error.isBlank()&&uhdNote==null){uhdNote=UhdNotice.EMULATOR_NO_PICTURE;runCatching{android.util.Log.i("ZapRound","emulator uhd fake frame res=${videoWidth}x$videoHeight")}}}}
