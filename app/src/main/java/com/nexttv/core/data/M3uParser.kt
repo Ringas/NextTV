@@ -207,7 +207,6 @@ object M3uParser {
         }
     }
 
-    /** 4K 频道统一归到「4K专区」，保证 4K 单独一组 */
     /** Only presentation aliases; channel identity is decided later by ChannelMerge. */
     private val groupAliases = mapOf(
         "cctv" to "央视", "中央" to "央视", "中央电视台" to "央视", "央视台" to "央视",
@@ -215,10 +214,10 @@ object M3uParser {
         "体育台" to "体育", "影视台" to "影视", "新闻台" to "新闻", "少儿台" to "少儿",
     )
 
+    /** 分组只做别名归一，不再因为频道名带 4K/UHD 就搬进「4K专区」。 */
+    @Suppress("UNUSED_PARAMETER")
     private fun normalizeGroup(group: String, name: String): String {
         val g = group.trim()
-        val is4k = name.contains("4K", ignoreCase = true) || name.contains("UHD", ignoreCase = true)
-        if (is4k && g != GROUP_4K) return GROUP_4K
         if (g.isBlank()) return Channel.DEFAULT_GROUP
         groupAliases[g.lowercase()]?.let { return it }
         return g

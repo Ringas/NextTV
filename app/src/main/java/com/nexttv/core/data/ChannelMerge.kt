@@ -64,15 +64,6 @@ private class RouteUnit(
     val quality: ResolutionClass,
 ) {
     val name: String = route.channelName.ifBlank { channel.name }
-    /**
-     * 名字里的 4K/8K 到底是「台名的一部分」还是「画质后缀」：
-     * CCTV4K超高清、苏州4K 的 4K 紧贴在台名后面（没有分隔符），这是独立频道，
-     * 不能和 CCTV4中文国际、苏州新闻综合 并成一张卡；
-     * 「江苏卫视 4K」「CCTV5 高清」这类带分隔符的只是画质后缀，仍然是同一个台。
-     */
-    val uhdInName: Boolean = gluedUhdSuffix(name)
-    /** 合并键里的分界：台名自带 4K/8K 的独立频道不与普通台同组。 */
-    val classKey: String = if (uhdInName) "u" else "n"
     val tvgId: String = route.tvgId.ifBlank { channel.tvgId }
     val canonicalId: String = ChannelIdentity.canonicalTvgId(tvgId)
     val canonicalName: String = ChannelIdentity.canonicalName(name)
@@ -122,19 +113,19 @@ fun planChannelMerge(
     // Exact pass 1 — the identical stream (host+path, volatile query removed).
     units.indices
         .filter { units[it].urlKey.isNotEmpty() }
-        .groupBy { "${units[it].classKey}|url:${units[it].urlKey}" }
+        .groupBy { "url:${units[it].urlKey}" }
         .forEach { (key, members) -> unite(members, key, similar = false) }
 
     // Exact pass 2 — the same normalized tvg-id.
     units.indices
         .filter { units[it].canonicalId.isNotEmpty() }
-        .groupBy { "${units[it].classKey}|id:${units[it].canonicalId}" }
+        .groupBy { "id:${units[it].canonicalId}" }
         .forEach { (key, members) -> unite(members, key, similar = false) }
 
     // Exact pass 3 — the same normalized name, unless the ids contradict each other.
     units.indices
         .filter { units[it].canonicalName.isNotEmpty() }
-        .groupBy { "${units[it].classKey}|name:${units[it].canonicalName}" }
+        .groupBy { "name:${units[it].canonicalName}" }
         .forEach { (key, members) ->
             val ids = members.mapNotNull { units[it].canonicalId.ifBlank { null } }.distinct()
             if (ids.size > 1) {
@@ -158,8 +149,7 @@ fun planChannelMerge(
             if (name.isEmpty()) return@forEach
             val cluster = clusters.firstOrNull { members ->
                 val rep = members.first()
-                units[rep].uhdInName == units[index].uhdInName &&
-                    ChannelIdentity.nameSimilarity(units[rep].canonicalName, name) >= threshold &&
+                ChannelIdentity.nameSimilarity(units[rep].canonicalName, name) >= threshold &&
                     idsCompatible(units, ::root, members, index)
             }
             if (cluster != null) cluster += index else clusters += mutableListOf(index)
@@ -180,7 +170,6 @@ fun planChannelMerge(
             val a = units[heads[i]]
             val b = units[heads[j]]
             if (a.route.sourceId == b.route.sourceId) continue
-            if (a.uhdInName != b.uhdInName) continue
             if (a.canonicalName.isEmpty() || b.canonicalName.isEmpty()) continue
             if (!idsCompatible(units, ::root, listOf(heads[i]), heads[j])) continue
             if (ChannelIdentity.nameSimilarity(a.canonicalName, b.canonicalName) >= 0.75) similarCandidates++
@@ -234,28 +223,18 @@ fun planChannelMerge(
         // 分组口径：只有 4K/8K 线路的台（CCTV4K、CCTV8K 这种）单独留在 4K 专区；
         // 只要这张卡里还有一条普通画质线路（江苏卫视 1080p + 4K），就并回它本来所在的
         // 分组，一条 4K 线路不该把整台搬到 4K 专区，也不该让同一台出现在两个分组里。
-        // 只有「台本身就是超高清台」且「手里一条普通画质线路都没有」才进 4K 专区：
-        // CCTV4K/CCTV8K 这类靠名字认定；CCTV16、湖南卫视这种普通台就算源里只给了
-        // 一条 4K 线路，也仍然并回央视／卫视——4K 线路只是它的最高画质线路而已。
-        val uhdChannel = units[members.first()].uhdInName
-        val allUltra = members.all {
-            val quality = units[it].quality
-            quality == ResolutionClass.UHD4K || quality == ResolutionClass.UHD8K
-        }
-        val group = if (uhdChannel && allUltra) {
-            M3uParser.GROUP_4K
-        } else {
-            members
-                .sortedWith(
-                    compareBy(
-                        { sourceRank[units[it].route.sourceId] ?: Int.MAX_VALUE },
-                        { units[it].order },
-                    )
+        // 分组只看源里写的 group-title，按源优先级取第一个有名字的；
+        // 不再因为「是 4K」把频道搬进别的分组。
+        val group = members
+            .sortedWith(
+                compareBy(
+                    { sourceRank[units[it].route.sourceId] ?: Int.MAX_VALUE },
+                    { units[it].order },
                 )
-                .map { units[it].channel.groupName }
-                .firstOrNull { it.isNotBlank() && it != M3uParser.GROUP_4K }
-                ?: Channel.DEFAULT_GROUP
-        }
+            )
+            .map { units[it].channel.groupName }
+            .firstOrNull { it.isNotBlank() }
+            ?: Channel.DEFAULT_GROUP
         out += display.channel.copy(id = id, routes = sortedRoutes, group = group)
         inheritance[id] = members.map { units[it].channel.id }.distinct()
         if (members.size > 1) {
@@ -286,14 +265,6 @@ fun planChannelMerge(
         cards = cards,
     )
 }
-
-/**
- * `CCTV4K超高清` / `苏州4K` → true：4K/8K 紧贴台名，是台名的一部分。
- * `江苏卫视 4K` / `CCTV5-高清` → false：前面是空格或分隔符，只是画质后缀。
- */
-private val gluedUhd = Regex("(?i)(?<=[^\\s\\-_.·:：/])(?:4k|8k|uhd|2160p?|4320p?)")
-
-private fun gluedUhdSuffix(name: String): Boolean = gluedUhd.containsMatchIn(name)
 
 private fun idsCompatible(
     units: List<RouteUnit>,

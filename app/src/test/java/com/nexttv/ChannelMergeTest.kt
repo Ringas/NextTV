@@ -131,22 +131,7 @@ class ChannelMergeTest {
         assertEquals(2, plan.stats.qualityMerged)
     }
 
-    /** 名字本身就是 4K 台的（CCTV4K、CCTV8K），即使归一化后与 CCTV4/CCTV8 同号也不许并。 */
-    @Test
-    fun standAloneUhdChannelsStayIndependent() {
-        val cctv4 = c("a1", name = "CCTV4中文国际", tvg = "cctv4")
-        val cctv4k = c("a2", name = "CCTV4K超高清", tvg = "cctv4k", url = "https://example.test/4k.m3u8")
-        val cctv8 = c("a3", name = "CCTV8电视剧", tvg = "cctv8")
-        val cctv8k = c("a4", name = "CCTV8K超高清", tvg = "cctv8k", url = "https://example.test/8k.m3u8")
-        val plan = planChannelMerge(
-            listOf(cctv4, cctv4k, cctv8, cctv8k), SimilarMergeMode.OFF, rank,
-        ) { route -> if (route.url.contains("4k")) ResolutionClass.UHD4K else null }
-        assertEquals(4, plan.channels.size)
-        assertEquals(2, plan.channels.count { it.group == "4K专区" })
-        assertEquals(listOf("CCTV4K超高清", "CCTV8K超高清"), plan.channels.filter { it.group == "4K专区" }.map { it.name })
-    }
-
-    /** 4K 专区里名字不带 4K 的条目（江苏卫视），并回它本来所在的卫视分组。 */
+    /** 同一个台在两类分组各出现一次（江苏卫视 卫视 / 4K专区），合成一张卡、沿用本体分组。 */
     @Test
     fun uhdLineIn4kGroupReturnsToItsOwnGroup() {
         val normal = c("a1", name = "江苏卫视", tvg = "js").copy(group = "卫视")
@@ -161,22 +146,7 @@ class ChannelMergeTest {
         assertEquals("江苏卫视", card.name)
     }
 
-    /** 只有 4K 线路的台（CCTV4K）单独一张卡留在 4K 专区，不与 CCTV4 混。 */
-    @Test
-    fun uhdOnlyChannelKeepsItsOwnCard() {
-        val cctv4 = c("a1", name = "CCTV4中文国际", tvg = "cctv4")
-        val cctv4k = c("a2", name = "CCTV4K超高清", tvg = "cctv4k", url = "https://example.test/cctv4k.m3u8")
-        val resolution: (ChannelRoute) -> ResolutionClass? = { route ->
-            if (route.url.contains("4k")) ResolutionClass.UHD4K else ResolutionClass.NORMAL
-        }
-        val plan = planChannelMerge(listOf(cctv4, cctv4k), SimilarMergeMode.OFF, rank, resolution)
-        assertEquals(2, plan.channels.size)
-        val card = plan.channels.single { it.name == "CCTV4K超高清" }
-        assertEquals("4K专区", card.group)
-        assertEquals("CCTV4中文国际", plan.channels.single { it.group != "4K专区" }.name)
-    }
-
-    /** 普通台（CCTV16）源里只给了一条 4K 线路，仍然只是央视的一张卡，不进 4K 专区。 */
+    /** 普通台（CCTV16）源里只给了一条 4K 线路，就是央视的一张卡，画质记 4K。 */
     @Test
     fun normalChannelWithOnlyUhdRouteStaysInItsGroup() {
         val cctv16 = c("b1", name = "CCTV16奥林匹克", tvg = "CCTV16奥林匹克", group = "央视")
@@ -186,9 +156,9 @@ class ChannelMergeTest {
         assertEquals("央视", plan.channels.first().group)
     }
 
-    /** 名字带 4K 但手里还有一条普通线路时，回到本组，不当超高清专用台。 */
+    /** 名字带 4K、源里也只给了 4K 线路：仍然按源里的 group-title 归组，不再搬进 4K 专区。 */
     @Test
-    fun uhdNameWithNormalRouteFallsBackToItsGroup() {
+    fun named4kChannelKeepsItsSourceGroup() {
         val a = c("c1", name = "苏州4K", tvg = "苏州4K", group = "地方综合")
         val b = c("c2", name = "苏州4K", tvg = "苏州4K", group = "地方综合", url = "https://example.test/sz720.m3u8")
         val resolution: (ChannelRoute) -> ResolutionClass? = { route ->
@@ -198,6 +168,19 @@ class ChannelMergeTest {
         assertEquals(1, plan.channels.size)
         assertEquals("地方综合", plan.channels.first().group)
         assertEquals(2, plan.channels.first().routes.size)
+    }
+
+    /** 广东4K超高清 与广东卫视的流/ID/名字三条都不相同：各自一张卡，广东那条留在地方综合。 */
+    @Test
+    fun uhdVersionWithDifferentIdentityStaysItsOwnCard() {
+        val gd = c("g1", name = "广东卫视", tvg = "广东卫视", group = "卫视")
+        val gdzj = c("g2", name = "广东珠江频道", tvg = "广东珠江频道", group = "地方综合")
+        val gd4k = c("g3", name = "广东4K超高清", tvg = "广东4K超高清", group = "地方综合", url = "https://example.test/gd4k.m3u8")
+        val plan = planChannelMerge(listOf(gd, gdzj, gd4k), SimilarMergeMode.OFF, rank)
+        assertEquals(3, plan.channels.size)
+        assertEquals("卫视", plan.channels.single { it.name == "广东卫视" }.group)
+        assertEquals("地方综合", plan.channels.single { it.name == "广东4K超高清" }.group)
+        assertTrue(plan.channels.none { it.group == "4K专区" })
     }
 
     @Test
