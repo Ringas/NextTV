@@ -156,7 +156,7 @@ val digitCapacity=remember(app.channels.revision,app.channels.displayRevision){c
  var foregroundUi by remember{mutableStateOf(true)};var remainingDeadline by remember{mutableLongStateOf(0)}
  val lifecycle=LocalLifecycleOwner.current.lifecycle
  DisposableEffect(lifecycle){val observer=LifecycleEventObserver{_,event->when(event){Lifecycle.Event.ON_PAUSE->{cancelPendingDigits();remainingDeadline=(deadline-System.currentTimeMillis()).coerceAtLeast(0);foregroundUi=false;engine.setForeground(false)};Lifecycle.Event.ON_RESUME->{if(!foregroundUi)deadline=System.currentTimeMillis()+remainingDeadline;foregroundUi=true;engine.setForeground(true)};else->Unit}};lifecycle.addObserver(observer);onDispose{lifecycle.removeObserver(observer);engine.release()}}
- LaunchedEffect(Unit){root.requestFocus();var lastMinute=System.currentTimeMillis()/60000;var lastClockMode=app.prefs.playerClockMode
+ LaunchedEffect(Unit){root.requestFocus();var lastMinute=System.currentTimeMillis()/60000;var lastClockMode=app.prefs.playerClockMode;var wasPreviewing=false
   while(true){
    if(!foregroundUi){delay(500);continue}
    val now=System.currentTimeMillis();tick=now
@@ -166,9 +166,22 @@ val digitCapacity=remember(app.channels.revision,app.channels.displayRevision){c
    if(mode==PLAYER_CLOCK_ALWAYS){if(minute!=lastMinute)hudTick=now}
    else if(mode==PLAYER_CLOCK_HOURLY||mode==PLAYER_CLOCK_HALF_HOURLY)hudTick=now
    lastMinute=minute
-   if(infoHold){
-    if(engine.rendered||engine.error.isNotBlank()){infoHold=false;deadline=now+INFO_AFTER_FIRST_FRAME_MS}
-   }else if(bars&&tick>=deadline&&dialog.isBlank())hideBars()
+   // A227：长按滚台（A118）期间「还没落台」，谈不上出画——栏必须挂着；松手落台后
+   // 再按「出画 + 5 秒」的通用规则收起来。出画前一直显示。
+   val previewing=engine.zapPreview!=null
+   if(wasPreviewing&&!previewing){infoHold=true;deadline=Long.MAX_VALUE}
+   when(InfoBarAutoHidePolicy.phase(previewing,infoHold,engine.rendered,engine.error.isNotBlank())){
+    InfoBarPhase.PREVIEWING->{
+     // 首按也当一次「叫出信息栏」：按住时右下的台名/编号在滚，但栏本身得先显形。
+     if(!wasPreviewing&&!side&&!actionsVisible&&dialog.isBlank()){bars=true;actionsVisible=false}
+     deadline=Long.MAX_VALUE
+    }
+    InfoBarPhase.WAITING_FIRST_FRAME->deadline=Long.MAX_VALUE
+    InfoBarPhase.COUNTDOWN->{
+     if(infoHold){infoHold=false;deadline=now+INFO_AFTER_FIRST_FRAME_MS} else if(bars&&tick>=deadline&&dialog.isBlank())hideBars()
+    }
+   }
+   wasPreviewing=previewing
    // Progress needs 4 Hz only while controls are visible; idle HUD is minute/1 Hz.
    delay(if(bars||actionsVisible)250 else 1000)
   }
@@ -271,12 +284,16 @@ val digitCapacity=remember(app.channels.revision,app.channels.displayRevision){c
   PlaybackVideoFrame(engine.aspect,engine.videoAspect){
    // True hardware UHD only: never pin Surface on emulator or when software is
    // chosen/active. Emulator uses TextureView so frames actually composite.
+   // A227：判据从 `engine.uhd` 换成 `videoPinSize != null`。`uhd` 要等
+   // onVideoSizeChanged 才为真，那时解码器早已按 1080p 绑好 Surface——4K 的
+   // 钉尺寸必须发生在 attach 之前才有效，否则就是本轮日志里那条
+   // `pinned=none → 首帧 → pin learned → configure`（闪一下 + 开局掉帧）。
    val wantSoftware=engine.selectedDecoderId=="software"||engine.softwareVideoDecoder
    PlaybackVideoSurface(
     engine.player,engine.aspect,engine.videoAspect,
     generation=engine.tuneSerial,rendered=engine.rendered,
     videoWidth=engine.videoWidth,videoHeight=engine.videoHeight,
-    forceSurface=engine.uhd&&!emulator&&!wantSoftware,
+    forceSurface=engine.videoPinSize!=null&&!emulator&&!wantSoftware,
     preferTexture=emulator,
     pinSize=engine.videoPinSize,
     bridge=videoPlaneBridge,

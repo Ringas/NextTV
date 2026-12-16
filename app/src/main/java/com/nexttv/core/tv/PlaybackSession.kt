@@ -126,6 +126,11 @@ class PlaybackSession(private val context:Context,initial:Channel,private val sc
    }else if(uhdPin!=null){
     uhdPin=null;runCatching{android.util.Log.w("NextTvPlane","pin cleared ${width}x$height")}
    }
+   // A227：名字/清单猜错时，实际尺寸说了算——**但只在真的不是超高清时**撤掉，
+   // 免得一条 1080p 线路被永久钉在 4K buffer 上。
+   if(pinHint!=null&&height<1440&&width<2560){
+    pinHint=null;runCatching{android.util.Log.w("NextTvPlane","pin hint dropped ${width}x$height")}
+   }
    // 网关 cast 清单只留 4 片（约 16 s），4K 一片 4.48 s / 17.7 MB：12 s 判死
    // 意味着一次抖动就被直接判死，4K 上放宽到 15 s。
    if(uhd&&stallTimeoutMillis<15_000L)stallTimeoutMillis=15_000L
@@ -201,6 +206,14 @@ class PlaybackSession(private val context:Context,initial:Channel,private val sc
  private var uhdStallRestarts=0
  /** A103：已确认的超高清尺寸。换线路不清，只有换台或新线路自己报出 <1440p 才清。 */
  private var uhdPin: Pair<Int,Int>? = null
+ /**
+  * A227：**首帧之前**就能确定的超高清尺寸（清单声明 / 台名线路名里的 4K·8K·UHD）。
+  *
+  * A103 的预钉只认"这条线路历史解出过 4K"，新源第一次播 CCTV4K 时历史为空，
+  * 于是解码器先按 1080p 绑了 Surface，首帧后才 `pin learned → configure`：日志里
+  * 那 3.97s 首帧的最后一步和「闪一下」都出在这里。这条提示让首帧之前就能钉住。
+  */
+ private var pinHint: Pair<Int,Int>? = null
  /** A215：这一轮实际交给播放器的 PCM 强制结果，只用于诊断埋点。 */
  private var pcmForced=false
  /** A103：视频层三档自愈的入口，由播放页挂载 SurfaceView 时注入。 */
@@ -214,7 +227,7 @@ class PlaybackSession(private val context:Context,initial:Channel,private val sc
   * 不会留下 setPortMode … err -1010，也就不会掉进 9–10fps 的 GPU 合成路径。
   */
  val videoPinSize: Pair<Int,Int>?
-  get()=uhdPin ?: prePinFor(current.playbackRoutes.getOrNull(routeIndex))
+  get()=uhdPin ?: pinHint ?: prePinFor(current.playbackRoutes.getOrNull(routeIndex))
 
  private fun prePinFor(route: ChannelRoute?): Pair<Int,Int>?{
   if(route==null) return null
@@ -969,6 +982,11 @@ class PlaybackSession(private val context:Context,initial:Channel,private val sc
   firstFrameBudgetMs=FirstFrameWatchdogPolicy.budgetMillis(retained,slowDecoder,stallTimeoutMillis)
   current=channel;routeIndex=index;triedRoutes.add(index);aspect=app.prefs.routeAspect(aspectKey(channel,index));uhdSettleJob?.cancel();uhdSettled=false;noHopThisTune=false
   if(routeChanged){ready=false;rendered=false;videoWidth=0;videoHeight=0;videoAspect=0f;uhd=false}
+  // A227：换台/换线都在这里过一遍——首帧之前就把"这条线是不是超高清"定下来，
+  // 供视频层在 attach 之前钉 Surface。
+  val pinRoute=channel.playbackRoutes.getOrNull(index)
+  pinHint=UhdPinHint.resolve(channel.name,pinRoute?.channelName,pinRoute?.resolution)
+  if(pinHint!=null)runCatching{android.util.Log.w("NextTvPlane","pin hint ${pinHint?.first}x${pinHint?.second} from ${channel.name}")}
   tuneSerial++
   // 「全部线路都可疑」不再拦住起播（起播与预热方案 规则 1：可疑不算死）。
   // 旧逻辑在这里直接报错返回，一个上游请求都没发就告诉观众「没救了」——
@@ -1158,7 +1176,15 @@ class PlaybackSession(private val context:Context,initial:Channel,private val sc
   // 旧逻辑会一路落到「所有线路都暂时不可用」再 pause()，屏幕上是这一台冻住的画面，
   // 上面却盖一句整台没救——河南/吉林/CCTV17 实测都是这么来的。先原地重连。
   val hadFrame=rendered&&firstFrameAt>0L
-  if(hadFrame&&!definitive&&frameLossRetries<3){
+  // 403 只在「一次都没出过画」时才等于这条地址被判死（要鉴权、被拉黑）。
+  // 已经出过画的 403 通常是上游把某一个分片拒了：实测 1905 relay 的 4K 分片平均
+  // 六个里就有一个 403，裸 curl 也一样拿到 403，而清单本身是好的——这时按「播出
+  // 当中掉了一下」原地重连，别升格成「这条线路不能用」，否则观众看到的是画面闪
+  // 一下接着自动跳台。重连次数仍由 frameLossRetries 封顶，真坏掉的线路照样会走到
+  // 换线/跳台。
+  val renderedForbidden=hadFrame&&message.contains("403")
+  val fatal=definitive&&!renderedForbidden
+  if(hadFrame&&(!definitive||renderedForbidden)&&frameLossRetries<3){
    frameLossRetries++
    sameRouteJob?.cancel()
    runCatching{android.util.Log.i("ZapReconnect","ch=${current.number} ${current.name} route=${routeIndex+1}/${current.playbackRoutes.size} try=$frameLossRetries msg=${message.replace('\n',' ').take(80)}")}
@@ -1169,7 +1195,7 @@ class PlaybackSession(private val context:Context,initial:Channel,private val sc
   // 多线路频道不做原地重试：在原地址上重试和换一条地址都是一次网关请求，但换
   // 地址还能绕开单条线路的限额。原地退避只留给没有备线的台（那里换无可换）。
   val multi = current.playbackRoutes.size > 1
-  if(!definitive&&!multi&&retrySameRoute(message,serial))return
+  if(!fatal&&!multi&&retrySameRoute(message,serial))return
   // Both the player callback and the prepare/resolve exception path converge
   // here. Mark the route that actually failed before the retry job advances
   // current/routeIndex; otherwise the 404 card stays visible until the next
@@ -1459,34 +1485,21 @@ class PlaybackSession(private val context:Context,initial:Channel,private val sc
   runCatching{android.util.Log.w("ZapYield","reason=$reason ch=${current.number} ${current.name}")}
  }
  private suspend fun warm(){
-  // 方案三层：4K 当前台只做第 1 层（清单层），不进第 2 层真播；普通台两层都做。
+  // A227（回到 A92/A103 的结论）：超高清在播期间**零后台请求**。
+  // 4K 这条路本身要 37–84 Mbps，同一条 Wi-Fi 上哪怕只并发清单层，分片到手时间
+  // 也会抖一下，落到画面上就是"轻微卡顿"。普通分辨率照旧两层预热。
+  if(uhd){
+   runCatching{android.util.Log.w("ZapYield","reason=uhd-no-warm ch=${current.number} ${current.name}")}
+   return
+  }
   val serial=tuneSerial
   val direction=direction
-  preloader.warm(current.id,direction,shallowOnly=uhd&&!deepWarmAllowed()){
+  preloader.warm(current.id,direction,shallowOnly=false){
    serial==tuneSerial&&!closed&&foreground&&replay==null&&!offline()&&!loading&&!recovering
   }
  }
- /** 4K 深预热闸门：重缓冲后 10 分钟内一律只做浅预热，避免继续抢带宽。 */
- private fun deepWarmAllowed():Boolean{
-  if(!uhd)return true
-  val bitrate=peakVideoBitrate.takeIf{it>0}?:lastVideoFormat?.bitrate?.takeIf{it>0}?:0
-  val buffered=runCatching{player.totalBufferedDuration}.getOrDefault(0L)
-  return PreloadDeepPolicy.allowsDeep(
-   uhd=true,
-   throughputBps=bytesPerSecond*8,
-   videoBitrateBps=bitrate,
-   bufferedMs=buffered,
-   blockedUntil=deepWarmBlockedUntil,
-   now=android.os.SystemClock.elapsedRealtime(),
-  )
- }
- /** Why 4K is shallow right now, shown in the playback details panel. */
- internal val deepWarmLabel get():String=when{
-  !uhd->"deep"
-  deepWarmBlockedUntil>android.os.SystemClock.elapsedRealtime()->"backoff"
-  !deepWarmAllowed()->"shallow"
-  else->"deep"
- }
+ /** 诊断口径：4K 在播时后台预热整体关闭（A227）。 */
+ internal val deepWarmLabel get():String=if(uhd)"off" else "deep"
  data class DecoderChoice(val id:String,val label:String,val detail:String,val enabled:Boolean=true)
  val selectedDecoderId get()=manualDecoderMode
  /**
