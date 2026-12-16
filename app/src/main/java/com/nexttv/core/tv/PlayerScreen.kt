@@ -38,6 +38,7 @@ import com.nexttv.core.data.Channel
 import com.nexttv.core.data.programmeProgress
 import com.nexttv.core.data.playbackFraction
 import com.nexttv.core.ui.Ui
+import com.nexttv.core.ui.programmeCaption
 import kotlinx.coroutines.*
 import kotlinx.coroutines.flow.first
 import kotlin.math.roundToInt
@@ -297,6 +298,8 @@ val digitCapacity=remember(app.channels.revision,app.channels.displayRevision){c
   // A clock the viewer explicitly turned on is not an action overlay: information
   // panels (side rail, dialogs, channel digits) must not make it disappear.
   if(engine.error.isBlank())engine.uhdNote?.let{note->Column(Modifier.align(Alignment.Center).padding(horizontal=36.dp,vertical=24.dp),horizontalAlignment=Alignment.CenterHorizontally){AppText(note,textAlign=androidx.compose.ui.text.style.TextAlign.Center,shadow=androidx.compose.ui.graphics.Shadow(Color.Black,androidx.compose.ui.geometry.Offset(0f,1f),4f),fontSize=InteractionStyle.body,color=androidx.compose.ui.graphics.Color.White)}}
+  // A122：自动跳台的说明用常规字色、不加底板（不是错误卡）；跳到的那台一出画就撤下。
+  if(engine.error.isBlank())engine.autoHopNote?.let{note->Column(Modifier.align(Alignment.Center).padding(horizontal=36.dp,vertical=24.dp),horizontalAlignment=Alignment.CenterHorizontally){AppText(note,textAlign=androidx.compose.ui.text.style.TextAlign.Center,shadow=androidx.compose.ui.graphics.Shadow(Color.Black,androidx.compose.ui.geometry.Offset(0f,1f),4f),fontSize=InteractionStyle.body,color=androidx.compose.ui.graphics.Color.White)}}
   if(engine.error.isBlank()&&engine.ready&&playerClockVisible(clockMode,hudTick))PlayerPersistentHud(hudTick,Modifier.align(Alignment.TopEnd).padding(top=18.dp,end=26.dp))
   if(side)key(engine.current.sourceId,sideGeneration){ChannelSidePanel(engine.current,group,sideGeneration,onGroup={group=it},onSelect={if(it.id!=engine.current.id)engine.tune(it);side=false;root.requestFocus()},controller=browserController,onCloseAll={dismissOverlays()},playingReplay=engine.replay!=null,playingPaused=engine.ready&&!engine.player.playWhenReady,onProgram={c,p->if(engine.playReplay(c,p)){side=false;root.requestFocus()}else if(System.currentTimeMillis() in p.start until p.stop){engine.tune(c);side=false;root.requestFocus()}else if(p.desc.isNotBlank()){selectedProgram=p;dialog="节目详情"}else notice=if(p.start>System.currentTimeMillis())"节目尚未开始"else"该节目暂不支持回放"},modifier=Modifier.align(Alignment.CenterStart))}
   if(!actionsVisible)seekFeedback?.let{ReplaySeekOverlay(it,Modifier.align(Alignment.BottomCenter))}
@@ -316,9 +319,13 @@ val digitCapacity=remember(app.channels.revision,app.channels.displayRevision){c
    }
   }
   "播放详情"->PlaybackDetailsDialog(engine,onDismiss={dismissOverlays()})
-  "解码选择"->ChoiceDialog("解码方式",listOf(ChoiceOption("auto","自动",engine.decoderAutomaticDescription))+engine.decoderChoices().map{ChoiceOption(it.id,it.label,it.detail,it.enabled)},engine.selectedDecoderId,onDismiss={dismissOverlays()},uniformRows=true){id->val changed=engine.selectDecoder(id);dismissOverlays();if(changed)showBars(false)}
+  // A115：去掉「自动」。观众在这一层只关心一件事——这台现在到底在用哪个解码器，
+  // 所以焦点直接落在实际在用的那一项（软/硬），不再从一句「自动」开始猜。
+  "解码选择"->ChoiceDialog("解码方式",engine.decoderChoices().map{ChoiceOption(it.id,it.label,it.detail,it.enabled)},engine.actualDecoderId,onDismiss={dismissOverlays()},uniformRows=true){id->val changed=engine.selectDecoder(id);dismissOverlays();if(changed)showBars(false)}
   "线路选择"->RouteChoiceDialog(engine,onDismiss={dismissOverlays()}){id->val changed=engine.chooseRoute(id.toInt());dismissOverlays();if(changed){showBars(false);notice=engine.routeLabel}}
-  "音轨选择"->{val tracks=engine.audioChoices();ChoiceDialog("音轨选择",listOf(ChoiceOption("auto","自动","自动选择可用音轨"))+tracks.map{ChoiceOption(it.id,it.label,it.detail,it.supported)},if(engine.automaticAudio)"auto"else tracks.firstOrNull{it.selected}?.id,onDismiss={dismissOverlays()},uniformRows=true){id->if(id=="auto")engine.selectAutomaticAudio()else tracks.firstOrNull{it.id==id}?.let{engine.selectAudio(it.group,it.index)};dismissOverlays()}}
+  // A115：音轨同样去掉「自动」，焦点落在当前真正在播的那条；没有可用音轨时
+  // 退到第一条设备支持的，免得焦点落在「暂不支持」上。
+  "音轨选择"->{val tracks=engine.audioChoices();ChoiceDialog("音轨选择",tracks.map{ChoiceOption(it.id,it.label,it.detail,it.supported)},tracks.firstOrNull{it.selected}?.id?:tracks.firstOrNull{it.supported}?.id,onDismiss={dismissOverlays()},uniformRows=true){id->tracks.firstOrNull{it.id==id}?.let{engine.selectAudio(it.group,it.index)};dismissOverlays()}}
   "画幅"->ChoiceDialog("画幅模式",listOf(
    ChoiceOption("0","原始"),
    ChoiceOption("2","填充"),
@@ -333,7 +340,9 @@ val digitCapacity=remember(app.channels.revision,app.channels.displayRevision){c
 }
 
 @Composable private fun PlayerBottomBar(engine:PlaybackSession,now:Long,actionsVisible:Boolean,action:FocusRequester,onActionFocus:(Boolean)->Unit,onAction:(String)->Unit,modifier:Modifier=Modifier){
- val app=App.get();val c=engine.current;val pair=app.epg.nowNext(c);val current=engine.replay?:pair.first;val next=if(engine.replay!=null)null else pair.second
+ val app=App.get();val c=engine.current;val pair=app.epg.nowNext(c);val current=engine.replay?:pair.first
+ // 回放时主标题就是回放的那档节目，副标题不预报「接下来」（回放期间说直播的下一个节目只会让人误解）。
+ val caption=if(engine.replay!=null)com.nexttv.core.ui.ProgrammeCaption(current?.title?:com.nexttv.core.ui.ProgrammeCaption.EMPTY.title,null)else programmeCaption(app.epg.programsFor(c),System.currentTimeMillis())
  val scale=LocalDensity.current.fontScale
  val replaySeek=remember{FocusRequester()}
  val replayInput=remember(engine.replay?.start){ReplayTimelineInput()}
@@ -394,14 +403,18 @@ val digitCapacity=remember(app.channels.revision,app.channels.displayRevision){c
     }
     val programme:@Composable (Modifier)->Unit={m->
      Column(m){
-      AppText(current?.title?:"暂无节目信息",Modifier.fillMaxWidth().height(27.dp*scale),fontSize=InteractionStyle.heading,fontWeight=FontWeight.SemiBold,color=NextTvStyle.MediaText,maxLines=1,overflow=TextOverflow.Ellipsis,lineHeight=InteractionStyle.heading*1.1f)
+      // A128/A129：主标题只说现在，副标题说接下来——两句话分开渲染，不再用「·」拼成一行。
+      AppText(caption.title,Modifier.fillMaxWidth().height(27.dp*scale),fontSize=InteractionStyle.heading,fontWeight=FontWeight.SemiBold,color=NextTvStyle.MediaText,maxLines=1,overflow=TextOverflow.Ellipsis,lineHeight=InteractionStyle.heading*1.1f)
       Row(Modifier.fillMaxWidth().padding(top=3.dp*scale).height(20.dp*scale),verticalAlignment=Alignment.CenterVertically){
        if(current!=null){val liveNow=engine.replay==null&&!(engine.ready&&!engine.player.playWhenReady)
-       InfoBadge(if(engine.ready&&!engine.player.playWhenReady)"已暂停"else if(engine.replay!=null)"回放中"else"直播中",tone=if(liveNow)BadgeTone.Live else BadgeTone.Neutral,onMedia=true);AppText("${Ui.hhmm(current.start)}–${Ui.hhmm(current.stop)}"+(next?.let{" · 接下来 ${Ui.hhmm(it.start)} ${it.title}"}?:""),Modifier.weight(1f).padding(start=7.dp),fontSize=InteractionStyle.captionSmall,color=NextTvStyle.MediaMuted,maxLines=1,overflow=TextOverflow.Ellipsis)}
+       InfoBadge(if(engine.ready&&!engine.player.playWhenReady)"已暂停"else if(engine.replay!=null)"回放中"else"直播中",tone=if(liveNow)BadgeTone.Live else BadgeTone.Neutral,onMedia=true);AppText("${Ui.hhmm(current.start)}–${Ui.hhmm(current.stop)}",Modifier.padding(start=7.dp),fontSize=InteractionStyle.captionSmall,color=NextTvStyle.MediaMuted,maxLines=1)}
+       if(caption.hasNext)AppText(caption.next.orEmpty(),Modifier.weight(1f).padding(start=if(current!=null)7.dp else 0.dp),fontSize=InteractionStyle.captionSmall,color=NextTvStyle.MediaMuted,maxLines=1,overflow=TextOverflow.Ellipsis)
       }
       val progress=if(engine.replay!=null)playbackFraction(engine.player.currentPosition,timelineDuration)else programmeProgress(current,now)
       if(engine.replay!=null)ReplayTimeline(engine.player.currentPosition,timelineDuration,actionsVisible,replaySeek,replayInput,returnToAction={runCatching{replayActionReturn[0].requestFocus()}},onSeek={engine.seekReplay(it)},modifier=Modifier.fillMaxWidth().padding(top=5.dp).height(3.dp))
-      else Box(Modifier.fillMaxWidth().padding(top=5.dp).height(3.dp).background(if(current==null)Color.Transparent else NextTvStyle.MediaTrack,androidx.compose.foundation.shape.CircleShape)){if(current!=null)Box(Modifier.fillMaxWidth(progress).fillMaxHeight().background(NextTvStyle.MediaFill,androidx.compose.foundation.shape.CircleShape))}
+      // A124：轨和进度要等这一轮真的出画再出现。以前只要节目单算得出 percentage 就先
+ // 画一条走起来的进度条，观众看到「进度在跑、画面还是黑的」，像是卡住了。
+ else Box(Modifier.fillMaxWidth().padding(top=5.dp).height(3.dp).background(if(current==null||!engine.rendered)Color.Transparent else NextTvStyle.MediaTrack,androidx.compose.foundation.shape.CircleShape)){if(current!=null&&engine.rendered)Box(Modifier.fillMaxWidth(progress).fillMaxHeight().background(NextTvStyle.MediaFill,androidx.compose.foundation.shape.CircleShape))}
      }
     }
     val clock:@Composable (Modifier)->Unit={m->Column(m.height(identityHeight),horizontalAlignment=Alignment.End,verticalArrangement=Arrangement.Center){

@@ -27,8 +27,14 @@ internal object ZapBurstPolicy {
      */
     const val BURST_HOLD_MILLIS = 600L
 
-    /** A single press can only carry +/-1, but a merged delta is clamped here. */
-    const val MAX_STEPS = 8
+    /**
+     * A120：合并步数不再封 8 步。
+     *
+     * 原来「长按到底最多只跳 8 个」是写死的常量；现在真实上限跟着频道表走：
+     * 一次连按最多走完一整轮（[ordered].size - 1 步），既不会绕回起点，也不会
+     * 因为按住太久把整张表刷几遍。这里只留一个防溢出的绝对上限。
+     */
+    const val MAX_STEPS = 1000
 
     /**
      * Walks [steps] presses from [from] with the same rules a single press uses
@@ -44,8 +50,10 @@ internal object ZapBurstPolicy {
         blocked: (Channel) -> Boolean,
     ): Channel {
         if (ordered.isEmpty()) return from
+        // 一次连按最多走完一整轮（-1 步），避免绕回起点或反复刷整张表。
+        val limit = ordered.size.coerceAtLeast(1).minus(1).coerceAtLeast(1).coerceAtMost(MAX_STEPS)
         var at = from
-        repeat(steps.coerceIn(1, MAX_STEPS)) {
+        repeat(steps.coerceIn(1, limit)) {
             val directional = directionalFrom(at, direction, all, ordered)
             val next = zapCandidate(directional, ordered, at.id, blocked) ?: return at
             if (next.id == at.id) return at

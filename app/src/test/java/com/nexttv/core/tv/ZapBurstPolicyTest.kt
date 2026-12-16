@@ -54,9 +54,18 @@ class ZapBurstPolicyTest {
     }
 
     @Test
-    fun stepsAreClampedSoAHeldKeyCannotSpinTheWholeLineup() {
+    fun aHeldKeyCrossesMoreThanEightChannels() {
+        // A120：以前合并步数写死封 8，长按到底也只跳 8 个台；现在跟着频道表走。
+        val wide = (1..20).map(::ch)
+        assertEquals(ch(15), ZapBurstPolicy.target(ch(1), 1, 14, wide, wide, { false }))
+    }
+
+    @Test
+    fun aHeldKeyStopsBeforeOneFullLap() {
+        // 整表 6 台：连按 500 次最多走 5 步，落在最后一台，不会绕回起点也不会多刷几圈。
         val huge = ZapBurstPolicy.target(ch(15), 1, 500, lineup, lineup, { false })
-        assertEquals(ZapBurstPolicy.target(ch(15), 1, ZapBurstPolicy.MAX_STEPS, lineup, lineup, { false }), huge)
+        assertEquals(ch(20), huge)
+        assertEquals(ZapBurstPolicy.target(ch(15), 1, 5, lineup, lineup, { false }), huge)
     }
 
     @Test

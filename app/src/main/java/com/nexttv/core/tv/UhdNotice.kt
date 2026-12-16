@@ -39,3 +39,11 @@ internal object UhdNotice {
 
     fun deviceUnsupported(height: Int): String = DEVICE_UNSUPPORTED
 }
+
+/**
+ * A122：自动跳台时压屏的一句话。
+ *
+ * 这个台所有线路都废了、正在自动播放下一个时，观众需要知道画面为什么自己跳了。
+ * 用常规字色、不加底板（不是错误卡），跳到的那台一出画就撤下。
+ */
+internal const val AUTO_HOP_NOTE = "当前频道播放异常，自动播放下一个"
