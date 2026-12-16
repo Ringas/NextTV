@@ -537,12 +537,15 @@ private fun PlaybackSession.detailSnapshot(displayLabel: String): DetailSnapshot
         firstFrameAt = firstFrameAtMillis,
         decoderLabel = videoDecoderLabel,
     )
-    val failed = display.failed
+    // 屏幕正中已经压着「这台设备不支持超高清」时，面板不能还写着「在播 + 卡过 0 次」：
+    // 观众看到的是黑屏加一句换台提示，面板得同步进失败态，否则两个地方各说一套。
+    val uhdBlocked = uhdNote == UhdNotice.DEVICE_UNSUPPORTED
+    val failed = display.failed || uhdBlocked
     val deadNote = display.deadNote
     val summary = liveFailure?.let { failureSummary(it.code, it.message) }
     val reasonText = summary?.let { s ->
         listOfNotNull(s.category, s.status, deadNote.ifBlank { "未出画" }).joinToString(" · ")
-    } ?: "未出画"
+    } ?: if (uhdBlocked) "设备不支持超高清 · 未出画" else "未出画"
 
     val width = video?.width ?: 0
     val height = video?.height ?: 0
@@ -557,15 +560,16 @@ private fun PlaybackSession.detailSnapshot(displayLabel: String): DetailSnapshot
 
     val resolutionCard = MetricCard(
         "分辨率",
-        tier,
-        if (width > 0) "$width × $height" else "未出画",
+        if (uhdBlocked) "—" else tier,
+        if (uhdBlocked) "未出画" else if (width > 0) "$width × $height" else "未出画",
         NextTvStyle.SpecWarmText,
         GlyphKind.Screen,
     )
     val bitrateCard = MetricCard(
         "码率",
-        if (bitrate > 0) String.format(Locale.ROOT, "%.1f", bitrate / 1_000_000.0) else "—",
+        if (uhdBlocked) "—" else if (bitrate > 0) String.format(Locale.ROOT, "%.1f", bitrate / 1_000_000.0) else "—",
         when {
+            uhdBlocked -> "未出画"
             bitrate <= 0 -> "未出画"
             peak != null -> "Mbps · 峰值 ${String.format(Locale.ROOT, "%.1f", peak / 1_000_000.0)}"
             else -> "Mbps · 当前轨道"
