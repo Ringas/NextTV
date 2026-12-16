@@ -513,6 +513,8 @@ class PlaybackSession(private val context:Context,initial:Channel,private val sc
    if(GatewayCooldown.isGatewayBusyCode(http)){
     GatewayCooldown.mute()
     runCatching{android.util.Log.i("ZapCool","ch=${current.number} ${current.name} http=$http mute=${GatewayCooldown.DEFAULT_MUTE_MS}ms")}
+    // 方案第五节：看到 429/503 全局冻结，包括预热——在途的预热请求当场掐掉，不等它超时。
+    yieldWarm("gateway-busy")
    }
    recordFailure(e.errorCodeName+(http?.let{" HTTP $it"}?:""),message)
    val format=(e as? ExoPlaybackException)?.rendererFormat?:lastVideoFormat
@@ -717,6 +719,7 @@ class PlaybackSession(private val context:Context,initial:Channel,private val sc
   lastManualZapAt=android.os.SystemClock.elapsedRealtime();tuneChannel(channel)
  }
  private fun tuneChannel(channel:Channel){if(closed)return;tuneContacts=0;fallbackUsed=false;roundIndex=0;firstByteAt=0L;manualPick=false;sameRouteRetries=0;frameLossRetries=0;uhdStallRestarts=0;uhdStallGuardAt=0L;triedRoutes.clear();sameRouteJob?.cancel();blankChecks=0;softNotice=null;uhdNote=null;recoveryBudget.reset();videoFailedRoutes.clear();resetAutoHopWindow();error="";recovering=false;quietRecovery=false;if(channel.id!=current.id){manualDecoderMode="auto";manualDecoderMime=null;lastVideoFormat=null;deepWarmBlockedUntil=0L};recentFailures.clear();if(channel.id!=current.id){softwareAttempts.clear();audioRecoveryAttempts.clear()};replay=null;pendingPosition=null;resumePosition=0;exhausted.clear()
+  yieldWarm("tune")
   val index=preferredRoute(channel)
   recovery.reset(index);attempt(channel,index)
   startRouteRace(channel)
@@ -1336,6 +1339,22 @@ class PlaybackSession(private val context:Context,initial:Channel,private val sc
   recovery.reset(routeIndex);replayRecovery.reset(replayRoutes().indexOf(routeIndex))
   attempt(current,routeIndex,true)
  }
+ /**
+  * 让路：换台、离开前台、网关 429/503 时主动中止预热。
+  *
+  * 只靠循环里 tick 检查 stillCurrent 是被动退出——在途那一次接触会一直跑到超时
+  * 才撒手，而这几十毫秒到两秒恰好是换台起播最敏感的窗口。warm() 里的请求都跑在
+  * warmJob 的子协程里，取消 warmJob 就连带取消在途的 select/await，finally 把
+  * 占位的池条目丢掉，连接随即关闭。
+  */
+ private fun yieldWarm(reason:String){
+  val job=warmJob?:return
+  if(!job.isActive)return
+  job.cancel()
+  warmJob=null
+  // release 会按 proguard 规则剥掉 Log.i（-assumenosideeffects），这条诊断必须用 w 才能留到线上。
+  runCatching{android.util.Log.w("ZapYield","reason=$reason ch=${current.number} ${current.name}")}
+ }
  private suspend fun warm(){
   // 方案三层：4K 当前台只做第 1 层（清单层），不进第 2 层真播；普通台两层都做。
   val serial=tuneSerial
@@ -1384,7 +1403,7 @@ class PlaybackSession(private val context:Context,initial:Channel,private val sc
  fun selectAutomaticAudio(){player.trackSelectionParameters=player.trackSelectionParameters.buildUpon().clearOverridesOfType(C.TRACK_TYPE_AUDIO).build()}
  fun selectAudio(group:Tracks.Group,index:Int){player.trackSelectionParameters=player.trackSelectionParameters.buildUpon().setOverrideForType(TrackSelectionOverride(group.mediaTrackGroup,listOf(index))).build()}
  fun setForeground(value:Boolean){if(foreground==value||closed)return;foreground=value
-  if(!value){val pendingRetune=retuneJob?.isActive==true;retuneJob?.cancel();stableJob?.cancel();resumeMain=if(pendingRetune||waitingForNetwork)requestedAutoplay else player.playWhenReady;if(!pendingRetune&&replay!=null&&player.currentPosition>0)resumePosition=player.currentPosition;if(LaunchPolicy.resetOnReturn(context))player.stop()else player.pause();prepareJob?.cancel();retryJob?.cancel();recovering=false;clearWarm();preloader.clearFailures();warmJob?.cancel();timeoutJob?.cancel()}
+  if(!value){val pendingRetune=retuneJob?.isActive==true;retuneJob?.cancel();stableJob?.cancel();resumeMain=if(pendingRetune||waitingForNetwork)requestedAutoplay else player.playWhenReady;if(!pendingRetune&&replay!=null&&player.currentPosition>0)resumePosition=player.currentPosition;if(LaunchPolicy.resetOnReturn(context))player.stop()else player.pause();prepareJob?.cancel();retryJob?.cancel();recovering=false;clearWarm();preloader.clearFailures();yieldWarm("background");timeoutJob?.cancel()}
   else if(waitingForNetwork)resumeAfterNetworkWait()
   else{recoveryBudget.reset();if(player.playbackState==Player.STATE_IDLE||player.playerError!=null||(!ready&&!rendered)){pendingPosition=if(replay!=null)resumePosition else null;attempt(current,routeIndex,resumeMain)}else if(resumeMain){player.play();if(!ready)watch(tuneSerial);warmJob=scope.launch{delay(150);warm()}}}
  }
