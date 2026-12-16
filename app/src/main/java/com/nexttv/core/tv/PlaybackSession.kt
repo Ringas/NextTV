@@ -331,6 +331,9 @@ class PlaybackSession(private val context:Context,initial:Channel,private val sc
  // Merged zap burst: the destination the viewer asked for, plus the timer that
  // executes it once the presses stop.
  private var burstAnchor:Channel?=null;private var burstSteps=0;private var lastBurstPressAt=0L;private var lastBurstGapMs=-1L
+ /** 连按滚动模式下待落的台；不为空时界面只滚台名/编号，不换流（A118）。 */
+ var zapPreview by mutableStateOf<Channel?>(null);private set
+ private var burstSettleJob:Job?=null;private var burstPresses=0
  // A press that only retargets an in-flight tune reuses the player that is still
  // preparing, instead of releasing it and paying a fresh ExoPlayer/decoder init
  // on every press of a 4-key burst.
@@ -1346,10 +1349,19 @@ class PlaybackSession(private val context:Context,initial:Channel,private val sc
   lastBurstGapMs=if(sinceLast==Long.MAX_VALUE)-1L else sinceLast
   if(ZapBurstPolicy.startsNewBurst(burstAnchor!=null,rendered,sinceLast))beginBurst()
   lastBurstPressAt=now
+  burstPresses++
   // A120：不再只走到 8 步就停——上限按当前频道表的长度算，长按到底也能落到最后一个台。
   val reachable=channels.size.coerceAtLeast(1)
   burstSteps=(burstSteps+delta).coerceIn(-reachable,reachable)
-  applyBurst()
+  // A118 折中（三档）：
+  //  1) 串里的第一下：照旧立刻切，单按起播速度一点不变；
+  //  2) 第二下起：进入滚动模式——已经在起播的那一台不撤，后面的按键只改最终目标，
+  //     信息栏跟着滚台名/编号，不再为每一跳下发一次换台（以前会连续闪几个台）；
+  //  3) 静默 600 ms：把最后一次的目标真正落到播放器上。
+  if(burstPresses>=2&&burstAnchor!=null){
+   zapPreview=burstTarget()?:zapPreview
+   scheduleBurstSettle()
+  }else applyBurst()
  }
  /** 频道列表里点中某个频道：同样只保留最新目标，快速划过列表不会为每一行换台。 */
  fun zapTo(channel:Channel){
@@ -1357,25 +1369,20 @@ class PlaybackSession(private val context:Context,initial:Channel,private val sc
   direction=1
   intentionalPick=true
   lastManualZapAt=android.os.SystemClock.elapsedRealtime()
-  burstAnchor=null;burstSteps=0
+  cancelZapBurst()
   // A drawer row change that lands while the previous row is still preparing is
   // the same situation as a burst retarget: nothing of it is on screen yet, so
   // the in-flight player can just be handed the new source.
   retargetInFlight=!rendered
   if(channel.id!=current.id)tuneChannel(channel)
  }
- private fun beginBurst(){burstAnchor=current;burstSteps=0}
- private fun applyBurst(){
-  val anchor=burstAnchor?:return
-  // Net zero: the presses cancelled out. Tune back to the anchor instead of
-  // leaving the picture on the last intermediate hop, which is what made an
-  // even DOWN/UP sequence drift one channel away from where it started.
-  if(burstSteps==0){
-   if(current.id!=anchor.id){retargetInFlight=true;tuneChannel(anchor)}
-   return
-  }
+ private fun beginBurst(){burstAnchor=current;burstSteps=0;burstPresses=0}
+ /** 这一串连按此刻会落到哪一台（不改任何播放状态）。 */
+ private fun burstTarget():Channel?{
+  val anchor=burstAnchor?:return null
+  if(burstSteps==0)return anchor
   val dir=if(burstSteps>0)1 else -1
-  val target=ZapBurstPolicy.target(
+  return ZapBurstPolicy.target(
    from=anchor,
    direction=dir,
    steps=kotlin.math.abs(burstSteps),
@@ -1383,13 +1390,38 @@ class PlaybackSession(private val context:Context,initial:Channel,private val sc
    ordered=app.channels.displayChannels,
    blocked=preloader::confirmedUnavailable,
   )
+ }
+ /** 按键停了 [ZapBurstPolicy.BURST_HOLD_MILLIS] 才把最终目标真正下发。 */
+ private fun scheduleBurstSettle(){
+  burstSettleJob?.cancel()
+  burstSettleJob=scope.launch{
+   delay(ZapBurstPolicy.BURST_HOLD_MILLIS)
+   if(closed||!foreground){zapPreview=null;return@launch}
+   zapPreview=null
+   applyBurst()
+  }
+ }
+ private fun applyBurst(){
+  val anchor=burstAnchor?:return
+  zapPreview=null
+  // Net zero: the presses cancelled out. Tune back to the anchor instead of
+  // leaving the picture on the last intermediate hop, which is what made an
+  // even DOWN/UP sequence drift one channel away from where it started.
+  if(burstSteps==0){
+   if(current.id!=anchor.id){retargetInFlight=true;tuneChannel(anchor)}
+   return
+  }
+  val target=burstTarget()?:return
   if(target.id==current.id)return
   retargetInFlight=true
   tuneChannel(target)
  }
  private fun cancelZapBurst(){
+  burstSettleJob?.cancel()
   burstAnchor=null
   burstSteps=0
+  burstPresses=0
+  zapPreview=null
  }
  /** Retry the current channel/route without leaving the player. */
  fun retryCurrent(){

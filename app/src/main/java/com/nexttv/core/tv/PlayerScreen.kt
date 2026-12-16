@@ -341,6 +341,8 @@ val digitCapacity=remember(app.channels.revision,app.channels.displayRevision){c
 
 @Composable private fun PlayerBottomBar(engine:PlaybackSession,now:Long,actionsVisible:Boolean,action:FocusRequester,onActionFocus:(Boolean)->Unit,onAction:(String)->Unit,modifier:Modifier=Modifier){
  val app=App.get();val c=engine.current;val pair=app.epg.nowNext(c);val current=engine.replay?:pair.first
+ // A118：连按滚动期间只在信息栏滚目标台的编号+台名，播放器不动（第一下已经在起播，不撤）。
+ val preview=engine.zapPreview
  // 回放时主标题就是回放的那档节目，副标题不预报「接下来」（回放期间说直播的下一个节目只会让人误解）。
  val caption=if(engine.replay!=null)com.nexttv.core.ui.ProgrammeCaption(current?.title?:com.nexttv.core.ui.ProgrammeCaption.EMPTY.title,null)else programmeCaption(app.epg.programsFor(c),System.currentTimeMillis())
  val scale=LocalDensity.current.fontScale
@@ -391,9 +393,9 @@ val digitCapacity=remember(app.channels.revision,app.channels.displayRevision){c
     val programmeWidth=maxWidth-identityWidth-clockWidth-gap*2
     val identity:@Composable (Modifier)->Unit={m->
      Row(m.height(identityHeight),verticalAlignment=Alignment.CenterVertically){
-      PlayerLogo(c,Modifier.width(logoWidth).height(36.dp*scale))
+      PlayerLogo(preview?:c,Modifier.width(logoWidth).height(36.dp*scale))
       Column(Modifier.weight(1f).height(identityHeight).padding(start=8.dp),verticalArrangement=Arrangement.Center){
-       AppText(Ui.displayName(c.name),Modifier.fillMaxWidth().height(27.dp*scale),fontSize=InteractionStyle.subheading,fontWeight=FontWeight.SemiBold,color=NextTvStyle.MediaText,maxLines=1,overflow=TextOverflow.Ellipsis,lineHeight=InteractionStyle.subheading*1.2f)
+       AppText(preview?.let{"${it.number}  ${Ui.displayName(it.name)}"}?:Ui.displayName(c.name),Modifier.fillMaxWidth().height(27.dp*scale),fontSize=InteractionStyle.subheading,fontWeight=FontWeight.SemiBold,color=NextTvStyle.MediaText,maxLines=1,overflow=TextOverflow.Ellipsis,lineHeight=InteractionStyle.subheading*1.2f)
        Row(Modifier.padding(top=3.dp*scale).height(20.dp*scale),horizontalArrangement=Arrangement.spacedBy(4.dp),verticalAlignment=Alignment.CenterVertically){
         val descriptions=listOf("${engine.routeLabel}，共 ${engine.visibleRouteCount} 条","分辨率 ${facts[1]}","声道 ${facts[2]}","接收速率 ${facts[3]}")
         facts.forEachIndexed{i,value->Box(Modifier.width(factWidths[i]).fillMaxHeight().semantics(mergeDescendants=true){contentDescription=descriptions[i]},contentAlignment=Alignment.CenterStart){InfoBadge(value,tone=when{i==1&&(value.contains("4K")||value.contains("8K"))->BadgeTone.Warm;i==1->BadgeTone.Cool;i==2&&(engine.player.audioFormat?.channelCount?:0)>2->BadgeTone.Cool;else->BadgeTone.Neutral},modifier=Modifier.fillMaxWidth(),horizontalPadding=if(i==3)0.dp else badgePad,bordered=i<3,onMedia=true)}}
