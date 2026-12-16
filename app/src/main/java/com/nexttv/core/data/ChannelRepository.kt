@@ -43,6 +43,9 @@ class ChannelRepository(private val context: Context, private val prefs: Prefs) 
     private val resolutions = ResolutionLedger({ prefs.routeResolutionsJson }, { prefs.routeResolutionsJson = it })
 
     /** Playback reports the first decoded size; a class change rebuilds the table off the UI thread. */
+    /** A103：这条线路历史上解出过的分辨率等级。起播前用它决定要不要预钉 4K 尺寸。 */
+    fun decodedClass(route: ChannelRoute): ResolutionClass? = resolutions.classOf(route.healthKey)
+
     fun recordResolution(route: ChannelRoute, width: Int, height: Int) {
         if (!resolutions.record(route.healthKey, width, height)) return
         Thread {

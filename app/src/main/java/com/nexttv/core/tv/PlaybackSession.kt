@@ -112,6 +112,14 @@ class PlaybackSession(private val context:Context,initial:Channel,private val sc
    videoWidth=width;videoHeight=height
    videoAspect=width*ratio.coerceAtLeast(0f)/height
    uhd=isUhdVideo(width,height)
+   // 报出非超高清尺寸 = 这台设备这一路确实放出画了，之前那句「不支持超高清」作废。
+   if(!uhd&&uhdNote!=null)uhdNote=null
+   // A103：超高清尺寸一旦确认就钉住；这条线路明确报出 <1440p 才松手。
+   if(height>=1440||width>=2560){
+    if(uhdPin!=width to height){uhdPin=width to height;runCatching{android.util.Log.w("NextTvPlane","pin learned ${width}x$height")}}
+   }else if(uhdPin!=null){
+    uhdPin=null;runCatching{android.util.Log.w("NextTvPlane","pin cleared ${width}x$height")}
+   }
    // 网关 cast 清单只留 4 片（约 16 s），4K 一片 4.48 s / 17.7 MB：12 s 判死
    // 意味着一次抖动就被直接判死，4K 上放宽到 15 s。
    if(uhd&&stallTimeoutMillis<15_000L)stallTimeoutMillis=15_000L
@@ -185,6 +193,29 @@ class PlaybackSession(private val context:Context,initial:Channel,private val sc
  /** A100：4K 解码输出塌陷的自愈计数，见 guardUhdVideoStall()。 */
  private var uhdStallGuardAt=0L
  private var uhdStallRestarts=0
+ /** A103：已确认的超高清尺寸。换线路不清，只有换台或新线路自己报出 <1440p 才清。 */
+ private var uhdPin: Pair<Int,Int>? = null
+ /** A103：视频层三档自愈的入口，由播放页挂载 SurfaceView 时注入。 */
+ internal var videoPlaneRecovery: ((Int) -> String)? = null
+
+ /**
+  * A103：交给视频宿主的预钉尺寸。
+  *
+  * 已确认 4K 就用确认值；还没确认但线路历史里记着这条线解出过 4K，也先钉住。
+  * 这样冷启动第一次进 4K 也能命中——解码器第一次绑 surface 就是 4K buffer，
+  * 不会留下 setPortMode … err -1010，也就不会掉进 9–10fps 的 GPU 合成路径。
+  */
+ val videoPinSize: Pair<Int,Int>?
+  get()=uhdPin ?: prePinFor(current.playbackRoutes.getOrNull(routeIndex))
+
+ private fun prePinFor(route: ChannelRoute?): Pair<Int,Int>?{
+  if(route==null) return null
+  return when(runCatching{app.channels.decodedClass(route)}.getOrNull()){
+   ResolutionClass.UHD8K -> 7680 to 4320
+   ResolutionClass.UHD4K -> 3840 to 2160
+   else -> null
+  }
+ }
  // 观众自己按左右键（或在线路选择里点）选中的线路。为真时这条线路的命运由观众
  // 决定：它挂了就如实说「该线路暂时不可用」，不许自动换到别的线路，也不许被
  // 竞速结果顶掉。出画或换台后自动失效。
@@ -436,7 +467,7 @@ class PlaybackSession(private val context:Context,initial:Channel,private val sc
   /** 首帧只结算一次。三条独立信号（Player.Listener、AnalyticsListener、看门狗状态判定）
    *  都进来，任何一路送到就算已出画——实测过播放器已经在播、会话却收不到首帧回调，
    *  30 秒后被看门狗误判超时并自动跳台。 */
-  private fun markFirstFrame(target:ExoPlayer,serial:Int){if(closed||serial!=tuneSerial||rendered)return;manualPick=false;rendered=true;failureInfo=null;surfaceHasFrame=true;error="";softNotice=null;recovering=false;quietRecovery=false;recordVideoAspect(target.videoSize.width,target.videoSize.height,target.videoSize.pixelWidthHeightRatio);quietRecovery=false;currentRoute?.let(RouteHealth::markPlaybackSuccess);RouteFailureJournal.clear(routeKey(current,routeIndex));recentFailures.clear();recoveryBudget.pause();lastVideoFormat=target.videoFormat;target.videoFormat?.let{decoderHistory.success(routeKey(current,routeIndex),it.sampleMimeType.orEmpty(),decoderName)};lastGoodRoutes[current.id]=routeKey(current,routeIndex);preloadPool.releaseBorrowed();val frameNow=android.os.SystemClock.elapsedRealtime();firstFrameAt=frameNow;firstFrameMs=frameNow-tuneStarted;RouteTiming.record(routeKey(current,routeIndex),(firstByteAt-tuneStarted).coerceAtLeast(0),firstFrameMs,true);runCatching{android.util.Log.w("ZapStat","ch=${current.number} ${current.name} ff=$firstFrameMs pull=$startupPullMillis dec=$startupDecodeMillis hit=${if(tuneWarmHit)1 else 0} ready=${if(tuneWarmReady)1 else 0} res=${videoWidth}x${videoHeight} route=$routeIndex routeN=${current.playbackRoutes.size} pl=${if(manifestAt>tuneStarted)manifestAt-tuneStarted else -1} seg=${if(firstSegmentAt>tuneStarted)firstSegmentAt-tuneStarted else -1} hdr=${displayHdrLabel(context)} pcm=${if(decoderPreferences.forcePcm||AudioOutputPolicy.shouldForcePcm(context))1 else 0}")};timeoutJob?.cancel();loadingJob?.cancel();loading=false;stableJob?.cancel();stableJob=scope.launch{delay(30000);if(!closed&&serial==tuneSerial&&target.isPlaying){exhausted.clear();recoveryBudget.reset();videoFailedRoutes.clear();resetAutoHopWindow();recovery.reset(routeIndex);replayRecovery.reset(replayRoutes().indexOf(routeIndex))}};warmJob?.cancel()
+  private fun markFirstFrame(target:ExoPlayer,serial:Int){if(closed||serial!=tuneSerial||rendered)return;manualPick=false;rendered=true;failureInfo=null;surfaceHasFrame=true;error="";uhdNote=null;uhdNoticeJob?.cancel();softNotice=null;recovering=false;quietRecovery=false;recordVideoAspect(target.videoSize.width,target.videoSize.height,target.videoSize.pixelWidthHeightRatio);quietRecovery=false;currentRoute?.let(RouteHealth::markPlaybackSuccess);RouteFailureJournal.clear(routeKey(current,routeIndex));recentFailures.clear();recoveryBudget.pause();lastVideoFormat=target.videoFormat;target.videoFormat?.let{decoderHistory.success(routeKey(current,routeIndex),it.sampleMimeType.orEmpty(),decoderName)};lastGoodRoutes[current.id]=routeKey(current,routeIndex);preloadPool.releaseBorrowed();val frameNow=android.os.SystemClock.elapsedRealtime();firstFrameAt=frameNow;firstFrameMs=frameNow-tuneStarted;RouteTiming.record(routeKey(current,routeIndex),(firstByteAt-tuneStarted).coerceAtLeast(0),firstFrameMs,true);runCatching{android.util.Log.w("ZapStat","ch=${current.number} ${current.name} ff=$firstFrameMs pull=$startupPullMillis dec=$startupDecodeMillis hit=${if(tuneWarmHit)1 else 0} ready=${if(tuneWarmReady)1 else 0} res=${videoWidth}x${videoHeight} route=$routeIndex routeN=${current.playbackRoutes.size} pl=${if(manifestAt>tuneStarted)manifestAt-tuneStarted else -1} seg=${if(firstSegmentAt>tuneStarted)firstSegmentAt-tuneStarted else -1} hdr=${displayHdrLabel(context)} pcm=${if(decoderPreferences.forcePcm||AudioOutputPolicy.shouldForcePcm(context))1 else 0}")};timeoutJob?.cancel();loadingJob?.cancel();loading=false;stableJob?.cancel();stableJob=scope.launch{delay(30000);if(!closed&&serial==tuneSerial&&target.isPlaying){exhausted.clear();recoveryBudget.reset();videoFailedRoutes.clear();resetAutoHopWindow();recovery.reset(routeIndex);replayRecovery.reset(replayRoutes().indexOf(routeIndex))}};warmJob?.cancel()
   // 模拟器上的 4K/8K 会「报出画但屏幕全黑」：软解出了帧，Surface 却不显示。等 6 s
   // 确认还在播、也还没有别的提示，就给一句说明，别让黑屏变成无信息。
   if(uhd&&onEmulator){uhdNoticeJob?.cancel();uhdNoticeJob=scope.launch{delay(6_000);if(!closed&&serial==tuneSerial&&rendered&&foreground&&error.isBlank()&&uhdNote==null){uhdNote=UhdNotice.EMULATOR_NO_PICTURE;runCatching{android.util.Log.i("ZapRound","emulator uhd fake frame res=${videoWidth}x$videoHeight")}}}}
@@ -718,7 +749,7 @@ class PlaybackSession(private val context:Context,initial:Channel,private val sc
   intentionalPick=true
   lastManualZapAt=android.os.SystemClock.elapsedRealtime();tuneChannel(channel)
  }
- private fun tuneChannel(channel:Channel){if(closed)return;tuneContacts=0;fallbackUsed=false;roundIndex=0;firstByteAt=0L;manualPick=false;sameRouteRetries=0;frameLossRetries=0;uhdStallRestarts=0;uhdStallGuardAt=0L;triedRoutes.clear();sameRouteJob?.cancel();blankChecks=0;softNotice=null;uhdNote=null;recoveryBudget.reset();videoFailedRoutes.clear();resetAutoHopWindow();error="";recovering=false;quietRecovery=false;if(channel.id!=current.id){manualDecoderMode="auto";manualDecoderMime=null;lastVideoFormat=null;deepWarmBlockedUntil=0L};recentFailures.clear();if(channel.id!=current.id){softwareAttempts.clear();audioRecoveryAttempts.clear()};replay=null;pendingPosition=null;resumePosition=0;exhausted.clear()
+ private fun tuneChannel(channel:Channel){if(closed)return;tuneContacts=0;fallbackUsed=false;roundIndex=0;firstByteAt=0L;manualPick=false;sameRouteRetries=0;frameLossRetries=0;uhdStallRestarts=0;uhdStallGuardAt=0L;triedRoutes.clear();sameRouteJob?.cancel();blankChecks=0;softNotice=null;uhdNote=null;recoveryBudget.reset();videoFailedRoutes.clear();resetAutoHopWindow();error="";recovering=false;quietRecovery=false;if(channel.id!=current.id){manualDecoderMode="auto";manualDecoderMime=null;lastVideoFormat=null;deepWarmBlockedUntil=0L;uhdPin=null};recentFailures.clear();if(channel.id!=current.id){softwareAttempts.clear();audioRecoveryAttempts.clear()};replay=null;pendingPosition=null;resumePosition=0;exhausted.clear()
   yieldWarm("tune")
   val index=preferredRoute(channel)
   recovery.reset(index);attempt(channel,index)
@@ -894,6 +925,10 @@ class PlaybackSession(private val context:Context,initial:Channel,private val sc
   manualPick=userPicked
   retuneJob?.cancel();requestedAutoplay=autoplay
   timeoutJob?.cancel();retryJob?.cancel();prepareJob?.cancel();stableJob?.cancel();uhdNoticeJob?.cancel()
+  // 「这台设备不支持超高清」是上一路流的结论，不能跟着压到新画面上：换台、换线路、
+  // 原地重试一开始，先把这句撤下来。新的一路如果同样出不来，它会自己再报一次。
+  uhdNote=null
+  if(error==UhdNotice.DEVICE_UNSUPPORTED)error=""
   val routeChanged=current.id!=channel.id||routeIndex!=index
   // 接触预算按「这次换台碰了几条不同线路」计数：同一条线路原地重试不算新接触。
   if(current.id!=channel.id){tuneContacts=0;fallbackUsed=false;roundIndex=0}
@@ -1035,20 +1070,27 @@ class PlaybackSession(private val context:Context,initial:Channel,private val sc
   * 和 surface 都会重新挂一遍，等于把厂商通路重新打开。4K 仍然只走硬解，不会因为
   * 这次自愈降软解。每 20 秒最多一次、每次换台最多两次，避免自愈本身变成抖动。
   */
+ /**
+  * A103：4K 解码输出塌陷的**前置探测**，不再重建播放器。
+  *
+  * 旧实现（A100）一丢帧就 attempt() 重建：每重建一次就是一次新的上游请求、
+  * 一次解码器初始化、还会再关一次视频层，等于"自愈风暴"。现在这里只做统计与
+  * 判断，真正的动作交给 [videoPlaneRecovery] 的三档本地自愈：
+  *   1 重打尺寸 → 2 重绑 surface → 3 换一个 SurfaceView（同一个播放器）。
+  * 三档都不拉流，所以失败也不会多打一次上游。冷却 8 秒、每台最多 3 次。
+  */
  private fun guardUhdVideoStall(dropped:Int,elapsedMs:Long){
   if(!uhd||closed||!foreground||replay!=null)return
-  if(uhdStallRestarts>=2)return
+  if(uhdStallRestarts>=3)return
   val now=android.os.SystemClock.elapsedRealtime()
-  if(now-uhdStallGuardAt<20_000L)return
+  if(now-uhdStallGuardAt<8_000L)return
+  // 缓冲不足时的丢帧是上游/网络问题，重打 surface 没用，只会把画面再黑一次。
+  val buffered=player.totalBufferedDuration.coerceAtLeast(0)
+  if(buffered<3_000L)return
   uhdStallGuardAt=now;uhdStallRestarts++
-  runCatching{android.util.Log.w("NextTvDropGuard","ch=${current.number} ${current.name} route=${routeIndex+1}/${current.playbackRoutes.size} 解码输出塌陷 ${dropped}帧/${elapsedMs}ms，第${uhdStallRestarts}次重建播放器 ${videoWidth}x${videoHeight}")}
-  val serial=tuneSerial
-  stableJob?.cancel()
-  scope.launch{
-   delay(400)
-   if(closed||serial!=tuneSerial||!foreground)return@launch
-   attempt(current,routeIndex,autoplay=true)
-  }
+  val tier=uhdStallRestarts.coerceIn(1,3)
+  val result=videoPlaneRecovery?.invoke(tier) ?: "no-host"
+  runCatching{android.util.Log.w("NextTvPlane","recover ch=${current.number} ${current.name} route=${routeIndex+1}/${current.playbackRoutes.size} dropped=${dropped}/${elapsedMs}ms buf=${buffered}ms res=${videoWidth}x${videoHeight} $result")}
  }
  private fun retrySameRoute(message:String,serial:Int):Boolean{
   // 这条线路已经被证实「回的不是播放列表」（比如网关那句「30 秒内暂停向官方

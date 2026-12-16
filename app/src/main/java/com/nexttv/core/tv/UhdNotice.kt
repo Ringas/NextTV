@@ -28,12 +28,14 @@ internal object UhdNotice {
         if (isEightK(height)) "这条 8K 线路太慢，正在换一条" else "这条 4K 线路太慢，正在换一条"
 
     /**
-     * 模拟器上超高清「报出画但屏幕全黑」是渲染层的已知限制（软解出帧、Surface 不显示），
-     * 不是线路坏，也不是按键没生效。给一句说明，别让人对着黑屏猜。
+     * 「这台设备解不出这个超高清画质」。4K / 8K、真机 / 模拟器都用同一句：
+     * 观众只需要知道「这台放不出超高清」和「换台或换线路可以走」，不必分辨是
+     * 软解渲染不出画面（模拟器）还是根本没有 8K 解码器（电视）。
      */
-    const val EMULATOR_NO_PICTURE = "模拟器出不了超高清画面，换台或换清晰度"
+    const val DEVICE_UNSUPPORTED = "该设备不支持超高清，请换台或换线路"
 
-    /** 「这台设备解不出这个超高清画质」。 */
-    fun deviceUnsupported(height: Int): String =
-        if (isEightK(height)) "这台设备解不出 8K，换个台吧" else "这台设备解不出 4K，换个台或换清晰度"
+    /** 模拟器上超高清「报出画但屏幕全黑」用的也是同一句。 */
+    const val EMULATOR_NO_PICTURE = DEVICE_UNSUPPORTED
+
+    fun deviceUnsupported(height: Int): String = DEVICE_UNSUPPORTED
 }

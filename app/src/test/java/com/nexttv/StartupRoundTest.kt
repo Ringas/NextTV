@@ -93,8 +93,10 @@ class StartupRoundTest {
 
     @Test
     fun uhdNoticesSaySomethingAViewerCanActOn() {
-        assertEquals("这台设备解不出 4K，换个台或换清晰度", UhdNotice.deviceUnsupported(2160))
-        assertEquals("这台设备解不出 8K，换个台吧", UhdNotice.deviceUnsupported(4320))
+        // 4K / 8K / 模拟器共用一句：观众只需要知道放不出超高清、换台或换线路。
+        assertEquals("该设备不支持超高清，请换台或换线路", UhdNotice.deviceUnsupported(2160))
+        assertEquals("该设备不支持超高清，请换台或换线路", UhdNotice.deviceUnsupported(4320))
+        assertEquals("该设备不支持超高清，请换台或换线路", UhdNotice.EMULATOR_NO_PICTURE)
         assertEquals("4K 起播比较慢，正在等", UhdNotice.waiting(2160))
         assertEquals("8K 起播比较慢，正在等", UhdNotice.waiting(4320))
         assertEquals("这条 4K 线路太慢，正在换一条", UhdNotice.routeSlow(2160))

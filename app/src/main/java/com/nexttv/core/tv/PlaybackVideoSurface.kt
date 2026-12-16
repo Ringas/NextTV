@@ -52,6 +52,19 @@ internal const val ASPECT_2_35=5
 internal const val ASPECT_MAX=5
 
 /**
+ * A103：把"视频层自愈"接到播放会话上的一根线。
+ *
+ * 会话只负责判断"4K 塌了"，真正的重建动作必须在持有 SurfaceView 的这一层做，
+ * 而且三档代价从低到高，都不产生任何上游请求。[recover] 返回一行可直接进日志
+ * 的说明。
+ */
+internal class VideoPlaneBridge {
+ var recover: ((tier: Int) -> String)? = null
+
+ fun recoverPlane(tier: Int): String = recover?.invoke(tier) ?: "no-host"
+}
+
+/**
  * The actual picture frame inside the screen. 0 means "use the whole screen";
  * a positive value lets the player view itself become the source or preset
  * frame, so the black bars live outside the video surface instead of inside it.
@@ -132,6 +145,9 @@ internal fun playbackContentScale(aspect: Int): ContentScale = when (aspect.coer
  videoHeight: Int = 0,
  forceSurface: Boolean = false,
  preferTexture: Boolean = false,
+ /** A103：已确认的超高清尺寸，attach 之前就钉住 holder。 */
+ pinSize: Pair<Int, Int>? = null,
+ bridge: VideoPlaneBridge? = null,
  onBlankFrame: (() -> Unit)? = null,
 ) {
  val context = LocalContext.current
@@ -192,7 +208,7 @@ internal fun playbackContentScale(aspect: Int): ContentScale = when (aspect.coer
    previousIndex = plan.previousIndex
    activeIndex = plan.activeIndex
   }
-  if (activeIndex in layers.indices) layers[activeIndex].resetVideoSize()
+  if (activeIndex in layers.indices) layers[activeIndex].resetVideoSize(if (forceSurface) pinSize else null)
   activePlayer = player
  }
 
@@ -214,10 +230,10 @@ internal fun playbackContentScale(aspect: Int): ContentScale = when (aspect.coer
    layers[previous].bringToFront()
   }
   layers[activeIndex].prepareLayer(hideUntilFrame = false)
-  layers[activeIndex].resetVideoSize()
+  layers[activeIndex].resetVideoSize(if (forceSurface) pinSize else null)
   // Host policy first, attach second: attaching before the TextureView/SurfaceView
   // decision forced a mid-stream host swap on every tune.
-  layers[activeIndex].configure(forceSurface, preferTexture, playerResizeMode(aspect, forceSurface), sourceAspect)
+  layers[activeIndex].configure(forceSurface, preferTexture, playerResizeMode(aspect, forceSurface), sourceAspect, pin = pinSize)
   layers[activeIndex].attachPlayer(player)
  }
 
@@ -305,9 +321,28 @@ internal fun playbackContentScale(aspect: Int): ContentScale = when (aspect.coer
       index == activeIndex -> {
        // Always visible: the retained layer above is what hides an empty buffer.
        if (revealedGeneration == generation) target.revealLayer() else target.prepareLayer(hideUntilFrame = false)
-       target.configure(forceSurface, preferTexture, playerResizeMode(aspect, forceSurface), sourceAspect)
+       target.configure(forceSurface, preferTexture, playerResizeMode(aspect, forceSurface), sourceAspect, pin = pinSize)
        target.attachPlayer(activePlayer)
        if (rendered) target.setVideoSize(videoWidth, videoHeight)
+       // A103：把这一层的自愈能力交给会话，三档代价递增、全部本地动作。
+       bridge?.recover = { tier ->
+        // 自愈只对硬件 4K 通路有意义。模拟器/软解走 TextureView，重绑 SurfaceView
+        // 会把画面切到一个 GONE 的宿主上，等于把好画面弄黑。
+        if (!forceSurface) "skip texture-host"
+        else {
+         val pin = when {
+          pinSize != null -> pinSize
+          videoWidth > 0 && videoHeight > 0 -> videoWidth to videoHeight
+          else -> null
+         }
+         val ok = when (tier) {
+          1 -> target.rePinSize(pin)
+          2 -> target.reBindSurface(activePlayer)
+          else -> target.rebuildSurface(activePlayer)
+         }
+         "tier=$tier ok=$ok pin=${pin?.let { "${it.first}x${it.second}" } ?: "none"}"
+        }
+       }
       }
       index == previous -> Unit // already handled above
       else -> target.releaseLayer()

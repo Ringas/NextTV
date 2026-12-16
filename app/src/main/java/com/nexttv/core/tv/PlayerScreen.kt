@@ -251,6 +251,14 @@ val digitCapacity=remember(app.channels.revision,app.channels.displayRevision){c
    else->{val digit=key.digit;if(digit!=null){if(!key.repeated){digits=appendChannelDigit(digits,digit,digitCapacity);digitGeneration++};true}else false}
   }
  }.focusable()){
+  // A103：视频层三档自愈的桥——会话判断"塌了"，真正的重建动作留在持有
+  // SurfaceView 的这一层，全程不拉流、不重建播放器。
+  val videoPlaneBridge=remember(engine){VideoPlaneBridge()}
+  DisposableEffect(engine,videoPlaneBridge){engine.videoPlaneRecovery={tier->videoPlaneBridge.recoverPlane(tier)};onDispose{engine.videoPlaneRecovery=null}}
+  // A103 P1：4K 的 50fps 素材把显示模式对到 50Hz；离开播放页恢复默认。
+  val playerActivity=context as? TvActivity
+  LaunchedEffect(engine.uhd,playerActivity){DisplayModeAligner.align(playerActivity,engine.uhd)}
+  DisposableEffect(playerActivity){onDispose{DisplayModeAligner.align(playerActivity,false)}}
   PlaybackVideoFrame(engine.aspect,engine.videoAspect){
    // True hardware UHD only: never pin Surface on emulator or when software is
    // chosen/active. Emulator uses TextureView so frames actually composite.
@@ -261,6 +269,8 @@ val digitCapacity=remember(app.channels.revision,app.channels.displayRevision){c
     videoWidth=engine.videoWidth,videoHeight=engine.videoHeight,
     forceSurface=engine.uhd&&!emulator&&!wantSoftware,
     preferTexture=emulator,
+    pinSize=engine.videoPinSize,
+    bridge=videoPlaneBridge,
 
     onBlankFrame={engine.reportBlankFrame()},
    )

@@ -64,11 +64,33 @@ internal class AspectRatioVideoLayout(context: Context) : FrameLayout(context) {
         }
     }
 
-    private val surface = SurfaceView(context).apply {
+    private val surfaceCallback = object : SurfaceHolder.Callback {
+        override fun surfaceCreated(holder: SurfaceHolder) {
+            // A SurfaceView can be recreated (density/frame change) without
+            // Media3 knowing. Re-attach now that the surface is real; a player
+            // attached before recreation would otherwise never get a frame.
+            android.util.Log.w("NextTvPlane", "surfaceCreated pinned=${pinnedSize?.let { "${it.first}x${it.second}" } ?: "none"}")
+            // A103：解码器第一次 setOutputSurface 时 holder 必须已经是 4K。
+            // 等 onVideoSizeChanged 再改会留下 -1010，之后帧进不了厂商视频层。
+            if (forceSurface) pinnedSize?.let { runCatching { holder.setFixedSize(it.first, it.second) } }
+            if (hostMode == true) return
+            hostMode = null
+            syncHost()
+        }
+        override fun surfaceChanged(holder: SurfaceHolder, format: Int, width: Int, height: Int) {}
+        override fun surfaceDestroyed(holder: SurfaceHolder) {
+            android.util.Log.w("NextTvPlane", "surfaceDestroyed pinned=${pinnedSize?.let { "${it.first}x${it.second}" } ?: "none"}")
+        }
+    }
+
+    private fun createSurface() = SurfaceView(context).apply {
         holder.setFormat(PixelFormat.OPAQUE)
         isFocusable = false
         isFocusableInTouchMode = false
+        holder.addCallback(surfaceCallback)
     }
+
+    private var surface = createSurface()
     private val texture = TextureView(context).apply {
         isOpaque = true
         isFocusable = false
@@ -124,21 +146,12 @@ internal class AspectRatioVideoLayout(context: Context) : FrameLayout(context) {
             requestLayout()
         }
 
+    /** A103：本条线路已确认的超高清尺寸，钉住 holder，换线路也不松手。 */
+    private var pinnedSize: Pair<Int, Int>? = null
+
     init {
         setBackgroundColor(Color.BLACK)
         clipChildren = false
-        surface.holder.addCallback(object : SurfaceHolder.Callback {
-            override fun surfaceCreated(holder: SurfaceHolder) {
-                // A SurfaceView can be recreated (density/frame change) without
-                // Media3 knowing. Re-attach now that the surface is real; a player
-                // attached before recreation would otherwise never get a frame.
-                if (hostMode == true) return
-                hostMode = null
-                syncHost()
-            }
-            override fun surfaceChanged(holder: SurfaceHolder, format: Int, width: Int, height: Int) {}
-            override fun surfaceDestroyed(holder: SurfaceHolder) {}
-        })
         addView(surface, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.MATCH_PARENT))
         addView(texture, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.MATCH_PARENT))
     }
@@ -158,15 +171,25 @@ internal class AspectRatioVideoLayout(context: Context) : FrameLayout(context) {
      * TextureView) right at the moment the first frames arrive. On software and
      * emulator paths that swap is where the picture went black.
      */
-    fun configure(force: Boolean, preferTextureHost: Boolean, resize: Int, aspect: Float) {
+    fun configure(force: Boolean, preferTextureHost: Boolean, resize: Int, aspect: Float, pin: Pair<Int, Int>? = null) {
+        val nextPin = pin?.takeIf { force && it.first > 0 && it.second > 0 }
         // 幂等：AndroidView.update 每次重组都会调（时钟、OSD、焦点变化）。每次都
         // 重新应用宿主策略会强制 SurfaceView 栈 requestLayout，部分电视的合成器
         // 会因此掉层或黑屏（1.4.60 的修复）。
-        if (hostPolicyMatches(force, preferTextureHost, resize, aspect)) return
+        if (hostPolicyMatches(force, preferTextureHost, resize, aspect) && pinnedSize == nextPin) return
+        pinnedSize = nextPin
         forceSurface = force
         preferTexture = preferTextureHost
         resizeMode = resize
         videoAspect = aspect
+        // A103 主修：在播放器接手之前把 holder 钉成已确认的超高清尺寸。
+        // setVideoSize() 只在 onVideoSizeChanged 之后跑，那时解码器已经按
+        // 1080p 绑过一次 surface（setPortMode … err -1010），4K 帧从此只能走
+        // GPU 合成（9–10fps）。预钉之后解码器第一次绑 surface 就是 4K buffer。
+        if (nextPin != null) {
+            runCatching { surface.holder.setFixedSize(nextPin.first, nextPin.second) }
+            android.util.Log.w("NextTvPlane", "pin ${nextPin.first}x${nextPin.second} → configure")
+        }
         syncHost()
     }
 
@@ -187,7 +210,9 @@ internal class AspectRatioVideoLayout(context: Context) : FrameLayout(context) {
         // 1080p buffer，这条路径在 mt5879 上会持续丢帧。软解/模拟器不钉（x86 栈
         // 会报首帧但合成全黑）。1080p 及以下仍走布局尺寸，保持原行为。
         if (forceSurface) {
+            pinnedSize = width to height
             runCatching { surface.holder.setFixedSize(width, height) }
+            android.util.Log.w("NextTvPlane", "setVideoSize ${width}x$height pin")
         } else {
             runCatching { surface.holder.setSizeFromLayout() }
         }
@@ -211,11 +236,22 @@ internal class AspectRatioVideoLayout(context: Context) : FrameLayout(context) {
      * with no first frame on the phone. Reset to the layout size before the new
      * player attaches; the real videoSize is pinned only after it is known.
      */
-    fun resetVideoSize() {
-        if (videoWidth == 0 && videoHeight == 0) return
+    fun resetVideoSize(pin: Pair<Int, Int>? = null) {
+        val nextPin = pin?.takeIf { forceSurface && it.first > 0 && it.second > 0 }
         videoWidth = 0
         videoHeight = 0
-        runCatching { surface.holder.setSizeFromLayout() }
+        if (nextPin != null) {
+            // A103：已确认 4K 的频道换线路时不退回 1080p。旧逻辑在这里
+            // setSizeFromLayout()，holder 先被设回布局尺寸、随后才钉回 4K，
+            // 中间那一次错误配置就是 MS_OMX_HEVCDEC Error Code 的来源。
+            pinnedSize = nextPin
+            runCatching { surface.holder.setFixedSize(nextPin.first, nextPin.second) }
+            android.util.Log.w("NextTvPlane", "reset keep pin ${nextPin.first}x${nextPin.second}")
+        } else {
+            if (videoWidth == 0 && videoHeight == 0 && pinnedSize == null) { requestLayout(); return }
+            pinnedSize = null
+            runCatching { surface.holder.setSizeFromLayout() }
+        }
         requestLayout()
     }
 
@@ -331,6 +367,7 @@ internal class AspectRatioVideoLayout(context: Context) : FrameLayout(context) {
         texture.alpha = 1f
         videoWidth = 0
         videoHeight = 0
+        pinnedSize = null
         runCatching { surface.holder.setSizeFromLayout() }
     }
 
@@ -387,6 +424,12 @@ internal class AspectRatioVideoLayout(context: Context) : FrameLayout(context) {
         // A destroyed/recreated SurfaceView is not usable yet. Leave the player
         // attached and let surfaceCreated() call back into syncHost() when valid.
         if (!wantTexture && !surface.holder.surface.isValid) return
+        if (!wantTexture) {
+            // A103：bind 之前再把尺寸补一次。SurfaceView 重建（display 模式切换、
+            // 密度变化）会把 fixed size 丢掉，只靠 configure 那一次不够。
+            pinnedSize?.let { runCatching { surface.holder.setFixedSize(it.first, it.second) } }
+        }
+        android.util.Log.w("NextTvPlane", "syncHost texture=$wantTexture pinned=${pinnedSize?.let { "${it.first}x${it.second}" } ?: "none"}")
         if (hostMode == wantTexture) {
             applyHostVisibility()
             return
@@ -402,6 +445,58 @@ internal class AspectRatioVideoLayout(context: Context) : FrameLayout(context) {
         }
         applyHostVisibility()
         requestLayout()
+    }
+
+    /**
+     * A103 自愈第 1 档：重打一次尺寸，让视频层重新申请窗口。
+     * 只动 holder，不碰播放器、不重新拉流。
+     */
+    fun rePinSize(pin: Pair<Int, Int>? = null): Boolean {
+        val size = pin ?: pinnedSize ?: (videoWidth to videoHeight).takeIf { it.first > 0 && it.second > 0 }
+        if (size == null) return false
+        val ok = runCatching {
+            surface.holder.setSizeFromLayout()
+            surface.holder.setFixedSize(size.first, size.second)
+            requestLayout()
+        }.isSuccess
+        if (ok) pinnedSize = size
+        return ok
+    }
+
+    /**
+     * A103 自愈第 2 档：把 surface 从播放器上摘下来再挂回去。media3 内部只重配
+     * 渲染器，不产生任何新的 HTTP 请求，也不需要重建解码器。
+     */
+    fun reBindSurface(player: Player? = null): Boolean {
+        val target = player ?: attachedPlayer ?: return false
+        if (!surface.holder.surface.isValid) return false
+        return runCatching {
+            target.setVideoSurface(null)
+            target.setVideoSurfaceView(surface)
+            hostMode = false
+            applyHostVisibility()
+            true
+        }.getOrDefault(false)
+    }
+
+    /**
+     * A103 自愈第 3 档：换一个全新的 SurfaceView 交回同一个播放器。
+     * 这是最后一根保险丝——只有它会在本地重建窗口，仍然不动播放器、不拉流。
+     */
+    fun rebuildSurface(player: Player? = null): Boolean {
+        val target = player ?: attachedPlayer ?: return false
+        val old = surface
+        detachHost()
+        runCatching { removeView(old) }
+        val fresh = createSurface()
+        surface = fresh
+        addView(fresh, 0, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.MATCH_PARENT))
+        pinnedSize?.let { runCatching { fresh.holder.setFixedSize(it.first, it.second) } }
+        hostMode = null
+        attachedPlayer = target
+        syncHost()
+        android.util.Log.w("NextTvPlane", "rebuildSurface new view pinned=${pinnedSize?.let { "${it.first}x${it.second}" } ?: "none"}")
+        return true
     }
 
     override fun onMeasure(widthMeasureSpec: Int, heightMeasureSpec: Int) {
