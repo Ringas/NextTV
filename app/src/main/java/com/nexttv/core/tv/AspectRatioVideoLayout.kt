@@ -210,9 +210,16 @@ internal class AspectRatioVideoLayout(context: Context) : FrameLayout(context) {
         // 1080p buffer，这条路径在 mt5879 上会持续丢帧。软解/模拟器不钉（x86 栈
         // 会报首帧但合成全黑）。1080p 及以下仍走布局尺寸，保持原行为。
         if (forceSurface) {
-            pinnedSize = width to height
-            runCatching { surface.holder.setFixedSize(width, height) }
-            android.util.Log.w("NextTvPlane", "setVideoSize ${width}x$height pin")
+            // A227：尺寸已经在 configure() 里预钉成同一个值时，这里再调一次
+            // setFixedSize 是多余的几何请求——它正好落在首帧刚出来、厂商视频层
+            // 刚打开的那几十毫秒里（电视日志：53.805 打开厂商窗口，53.851 又打一次
+            // setFixedSize）。同一尺寸重复下发不改变 buffer，但会让 SurfaceView 栈
+            // 走一遍几何变更，在 4K 起播最敏感的窗口里完全不值得。
+            if (pinnedSize != (width to height)) {
+                pinnedSize = width to height
+                runCatching { surface.holder.setFixedSize(width, height) }
+                android.util.Log.w("NextTvPlane", "setVideoSize ${width}x$height pin")
+            }
         } else {
             runCatching { surface.holder.setSizeFromLayout() }
         }
