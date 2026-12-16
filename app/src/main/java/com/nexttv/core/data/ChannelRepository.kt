@@ -274,25 +274,10 @@ class ChannelRepository(private val context: Context, private val prefs: Prefs) 
             if (favourite && !prefs.isFavorite(cardId)) prefs.toggleFavorite(cardId)
             if (prefs.lastChannelId in others) prefs.lastChannelId = cardId
         }
-        val numbering=runCatching{org.json.JSONObject(prefs.channelNumbersJson.ifBlank{"{}"})}.getOrElse{org.json.JSONObject()}
-        // Merged cards inherit the smallest number of any member so numbers do not jump.
-        val assigned=mutableMapOf<String,Int>()
-        val taken=mutableMapOf<Int,String>()
-        plan.channels.forEach{c->
-            val explicit=numbering.optInt(c.id).takeIf{n->n>0}
-            val inherited=plan.inheritance[c.id].orEmpty().mapNotNull{numbering.optInt(it).takeIf{n->n>0}}.minOrNull()
-            val candidate=explicit ?: inherited
-            if(candidate!=null&&candidate !in taken){
-                numbering.put(c.id,candidate);assigned[c.id]=candidate;taken[candidate]=c.id
-            }
-        }
-        var nextNumber=(numbering.keys().asSequence().map{numbering.optInt(it)}.maxOrNull()?:0)+1
-        plan.channels.filter{it.id !in assigned}.forEach{c->
-            while(nextNumber in taken)nextNumber++
-            numbering.put(c.id,nextNumber);assigned[c.id]=nextNumber;taken[nextNumber]=c.id;nextNumber++
-        }
-        val numberingJson=numbering.toString();if(numberingJson!=prefs.channelNumbersJson)prefs.channelNumbersJson=numberingJson
-        val filtered = plan.channels.map { c -> c.copy(number = assigned.getValue(c.id)) }
+        // 编号每次按当前列表顺序重排 001…N：不再持久化继承，避免被停用/删除的订阅占号，
+        // 也避免合并后两张卡抢同一个号（旧实现会出现 004 缺号、005 重号）。
+        if (prefs.channelNumbersJson != "{}") prefs.channelNumbersJson = "{}"
+        val filtered = plan.channels.mapIndexed { i, c -> c.copy(number = i + 1) }
 
         channels = filtered
         val ordered = LinkedHashSet<String>()

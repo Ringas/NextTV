@@ -17,6 +17,7 @@ internal class PlaybackPreloader(
  private val sourceFactory: PlaybackSourceFactory,
  private val preferredRoute: (Channel) -> Int,
 ) {
+ private val budget=PreheatBudget()
  private val unavailableWarmChannels=mutableMapOf<String,WarmFailure>()
  /** 串行通道（cast/proxy）排队超过 2 s 时置位，本轮不再加码。 */
  @Volatile private var serialBacklog=false
@@ -37,24 +38,31 @@ internal class PlaybackPreloader(
   if(!RollbackFlags.PRELOAD)return
   val mode=app.prefs.preloadMode
   if(mode==0||!stillCurrent())return
+  budget.onTune()
+  val tunedAt=android.os.SystemClock.elapsedRealtime()
+  var manifestAt=0L
+  var deepPrimaryAt=0L
+  var deepSecondaryAt=0L
   while(currentCoroutineContext().isActive&&stillCurrent()&&app.prefs.preloadMode==mode){
-   val channels=app.channels.displayChannels
-   val index=channels.indexOfFirst{it.id==channelId}
-   if(channels.size<2||index<0)return
+   // 网关刚 429/503 过：先安静等冷却结束，并在预算里记账（真播并发减半）。
+   if(GatewayCooldown.cooling()){
+    budget.noteThrottle()
+    delay(GatewayCooldown.remainingMs().coerceAtLeast(300L));continue
+   }
    // A route recovers asynchronously. Recompute the plan after a short settle so
    // the old next-channel preload (e.g. C) is not started in the same instant the
    // recovered route (e.g. B) becomes the new primary/backup target.
    delay(PreloadPolicy.PLAN_SETTLE_MS)
    if(!stillCurrent()||app.prefs.preloadMode!=mode)return
-   // 网关刚 429/503 过：先安静等冷却结束，别在这个窗口里继续建预热会话。
-   if(GatewayCooldown.cooling()){delay(GatewayCooldown.remainingMs().coerceAtLeast(300L));continue}
    val settledChannels=app.channels.displayChannels
    val settledIndex=settledChannels.indexOfFirst{it.id==channelId}
    if(settledChannels.size<2||settledIndex<0)return
    val now=android.os.SystemClock.elapsedRealtime()
+   val dwell=now-tunedAt
+   // 停不满触发时长：什么都不做，只等下一个边界（不忙等）。
+   if(!PreheatPolicy.manifestDue(dwell)){delay(PreheatPolicy.untilNextBoundary(dwell));continue}
    unavailableWarmChannels.entries.removeAll{it.value.expiresAt<=now}
-   val plan=effectiveTargets(settledChannels,PreloadPolicy.plan(settledChannels.size,settledIndex,direction,mode))
-    .let{list->if(shallowOnly)list.map{it.copy(deep=false)}else list}
+   val plan=PreloadPolicy.plan(settledChannels.size,settledIndex,direction,mode)
    if(plan.isEmpty())return
    val keepIds=plan.mapTo(hashSetOf()){settledChannels[it.index].id}
    preloadPool.retain(keepIds)
@@ -63,41 +71,67 @@ internal class PlaybackPreloader(
     PreloadPolicy.deepTtlMillis(resources.memoryClass,resources.isLowRamDevice),
     PreloadPolicy.shallowTtlMillis(resources.memoryClass,resources.isLowRamDevice),
    )
-   val primary=plan.firstOrNull{it.deep}
-   val backups=plan.filter{it!==primary}
-   var primaryReady=false
-   coroutineScope {
-    val primaryJob=primary?.let{target->async{warmTarget(settledChannels[target.index],target.slot,true,stillCurrent)}}
-    val backupJobs=backups.map{target->async{warmTarget(settledChannels[target.index],target.slot,false,stillCurrent)}}
-    primaryReady=primaryJob?.await()?:false
-    if(serialBacklog){serialBacklog=false;backupJobs.forEach{it.cancel()}}else backupJobs.awaitAll()
-    if(primary!=null&&!primaryReady&&confirmedUnavailable(settledChannels[primary.index])){
-     val promote=backups.firstOrNull{it.slot==0}
-     if(promote!=null){
-      preloadPool.remove(settledChannels[promote.index].id)
-      withTimeoutOrNull(PreloadPolicy.DIRECTION_TIMEOUT_MS){
-       warmChannel(settledChannels[promote.index],promote.slot,true,stillCurrent)
-      }
-     }
+   val primary=plan.firstOrNull{it.slot==0}
+   val opposite=plan.firstOrNull{it.slot==1}
+   // 第 1 层永远双向：设置只固定"主方向"，反方向那一条也取一次清单（只清单、不深播）。
+   val oppositeIndex=run{
+    val size=settledChannels.size
+    if(opposite!=null)opposite.index else {
+     val forward=(settledIndex+1)%size
+     if(primary?.index==forward)(settledIndex-1+size)%size else forward
     }
    }
-   delay(PreloadPolicy.refreshIntervalMillis(resources.memoryClass,resources.isLowRamDevice))
+   val manifestOpposite=oppositeIndex.takeIf{it!=primary?.index&&it!=settledIndex}
+   val refreshMs=PreloadPolicy.refreshIntervalMillis(resources.memoryClass,resources.isLowRamDevice)
+   // 第 1 层：上、下各取一次清单，不建会话、不占解码器。
+   if(manifestAt==0L||now-manifestAt>=refreshMs){
+    manifestAt=now
+    runCatching{android.util.Log.i("ZapPreheat","layer=manifest dwell=${dwell}ms primary=${primary?.let{settledChannels[it.index].name}} opposite=${manifestOpposite?.let{settledChannels[it].name}} used=${budget.contactsLastMinute(now)}")}
+    coroutineScope {
+     val jobs=buildList{
+      primary?.let{t->add(async{warmOne(settledChannels[t.index],t.slot,false,stillCurrent)})}
+      if(manifestOpposite!=null)add(async{warmOne(settledChannels[manifestOpposite],1,false,stillCurrent)})
+     }
+     jobs.forEach{it.await()}
+    }
+   }
+   // 第 2 层：错峰真播。4K 当前台只做清单层，永不进这里。
+   if(!shallowOnly&&budget.canStartDeep()){
+    val primaryChannel=primary?.let{settledChannels[it.index]}
+    if(primaryChannel!=null&&deepPrimaryAt==0L&&PreheatPolicy.deepPrimaryDue(dwell)){
+     deepPrimaryAt=now
+     runCatching{android.util.Log.i("ZapPreheat","layer=deep-primary dwell=${dwell}ms ch=${primaryChannel.name} deep=${budget.deepLimit}")}
+     if(!confirmedUnavailable(primaryChannel)&&warmOne(primaryChannel,primary.slot,true,stillCurrent))budget.noteDeepSuccess()
+    }
+    val secondaryChannel=opposite?.let{settledChannels[it.index]}
+    if(secondaryChannel!=null&&deepSecondaryAt==0L&&PreheatPolicy.deepSecondaryDue(dwell)&&
+      secondaryChannel.id!=primaryChannel?.id&&budget.deepLimit>1){
+     deepSecondaryAt=now
+     preloadPool.remove(secondaryChannel.id)
+     runCatching{android.util.Log.i("ZapPreheat","layer=deep-secondary dwell=${dwell}ms ch=${secondaryChannel.name} deep=${budget.deepLimit}")}
+     if(!confirmedUnavailable(secondaryChannel)&&warmOne(secondaryChannel,opposite.slot,true,stillCurrent))budget.noteDeepSuccess()
+    }
+   }
+   if(serialBacklog){serialBacklog=false}
+   delay(PreheatPolicy.untilNextBoundary(android.os.SystemClock.elapsedRealtime()-tunedAt))
   }
  }
- /**
-  * 已确认不可用的台不再反复深预热；它的下一个候选会自动接替深预热位。
-  * 另一方向仍只保留一个浅候选，避免「上下台」模式把线路放大成 6 路。
-  */
- private fun effectiveTargets(channels:List<Channel>,plan:List<PreloadPolicy.Target>):List<PreloadPolicy.Target> {
-  val primary=plan.filter{it.slot==0}
-  val available=primary.filterNot{confirmedUnavailable(channels[it.index])}
-  val chosen=(available.firstOrNull()?:primary.firstOrNull())?.copy(deep=true)?:return emptyList()
-  val rest=primary.filter{
-   it.index!=chosen.index&&!confirmedUnavailable(channels[it.index])
-  }.map{it.copy(deep=false)}
-  val opposite=plan.filter{it.slot!=0}.map{it.copy(deep=false)}
-  return listOf(chosen)+rest+opposite
+
+ /** 一次预热接触：先过预算闸门，再走原有的线路尝试链。 */
+ private suspend fun warmOne(channel:Channel,slot:Int,deep:Boolean,stillCurrent:()->Boolean):Boolean {
+  val now=android.os.SystemClock.elapsedRealtime()
+  if(!budget.acquire(channel.id,now))return false
+  try {
+   return warmTarget(channel,slot,deep,stillCurrent)
+  } finally {
+   budget.release()
+  }
  }
+
+ /** 诊断与详情页用：当前预算与分层状态。 */
+ fun budgetSnapshot():String=
+  "contacts6=${PreheatBudget.PER_CHANNEL_CAP} used=${budget.contactsLastMinute()} deep=${budget.deepLimit} inflight=${budget.inFlightCount()}"
+
  /**
   * 4K 频道不做深预热。
   *
