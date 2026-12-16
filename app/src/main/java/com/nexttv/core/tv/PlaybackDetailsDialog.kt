@@ -138,8 +138,12 @@ internal fun PlaybackDetailsDialog(engine: PlaybackSession, onDismiss: () -> Uni
     val screen = LocalConfiguration.current
     val dialogWidth = 660.dp
     val panelWidth = (screen.screenWidthDp - 48).coerceIn(240, dialogWidth.value.toInt())
+    // TvDialog 的高度上限固定是 480dp（含 22dp 上下留白、标题与 10dp 间距），
+    // 扣掉这些之后默认层三块刚好占满 368dp，所以缩放要同时受高度约束，不然
+    // 「播放」块最后一行会被底栏切掉半个字。
     val panelHeight = (screen.screenHeightDp - 48).coerceIn(160, 480)
-    val scale = minOf(panelWidth / 620f, panelHeight / 430f).coerceIn(.78f, 1.08f)
+    val contentBudget = panelHeight - 26f - 10f - 44f
+    val scale = minOf(panelWidth / 620f, contentBudget / 368f).coerceIn(.72f, 1.08f)
     val detailScroll = rememberScrollState()
     val detailFocus = remember { FocusRequester() }
     val step = with(LocalDensity.current) { (44.dp * scale).toPx() }
@@ -219,14 +223,14 @@ internal fun PlaybackDetailsDialog(engine: PlaybackSession, onDismiss: () -> Uni
             )
             Spacer(Modifier.height(6.dp * scale))
             Row(
-                Modifier.fillMaxWidth().height((78.dp * scale).coerceAtLeast(64.dp)),
+                Modifier.fillMaxWidth().height((68.dp * scale).coerceAtLeast(58.dp)),
                 horizontalArrangement = Arrangement.spacedBy(8.dp * scale),
             ) {
                 SummaryCard(snapshot.resolution, Modifier.weight(1f).fillMaxHeight(), scale)
                 SummaryCard(snapshot.bitrate, Modifier.weight(1f).fillMaxHeight(), scale)
                 SummaryCard(snapshot.decode, Modifier.weight(1f).fillMaxHeight(), scale)
             }
-            Spacer(Modifier.height(8.dp * scale))
+            Spacer(Modifier.height(7.dp * scale))
             Box(
                 Modifier.weight(1f).fillMaxWidth()
                     .focusRequester(detailFocus)
@@ -355,7 +359,7 @@ private fun DetailBlock(block: Block, scale: Float) {
         Modifier.fillMaxWidth()
             .clip(shape)
             .background(Color.White.copy(alpha = .04f))
-            .padding(horizontal = 14.dp, vertical = 9.dp * scale),
+            .padding(horizontal = 14.dp, vertical = 8.dp * scale),
     ) {
         AppText(
             block.title,
@@ -366,7 +370,7 @@ private fun DetailBlock(block: Block, scale: Float) {
         )
         Spacer(Modifier.height(4.dp * scale))
         block.rows.forEach { row ->
-            Row(Modifier.fillMaxWidth().height((19.dp * scale).coerceAtLeast(16.dp)), verticalAlignment = Alignment.CenterVertically) {
+            Row(Modifier.fillMaxWidth().height((18.dp * scale).coerceAtLeast(15.dp)), verticalAlignment = Alignment.CenterVertically) {
                 FactCell(row.left, Modifier.weight(1f), scale)
                 if (row.right != null) FactCell(row.right, Modifier.weight(1f), scale) else Spacer(Modifier.weight(1f))
             }
@@ -474,7 +478,7 @@ private fun DiagnosticsBar(
     val toggle by rememberUpdatedState(onToggle)
     val copy by rememberUpdatedState(onCopy)
     Row(
-        Modifier.fillMaxWidth().height((30.dp * scale).coerceAtLeast(26.dp))
+        Modifier.fillMaxWidth().height((28.dp * scale).coerceAtLeast(24.dp))
             .clip(shape)
             .background(Color.White.copy(alpha = .04f))
             .border(1.dp, Color.White.copy(alpha = .06f), shape)
@@ -619,7 +623,7 @@ private fun PlaybackSession.detailSnapshot(displayLabel: String): DetailSnapshot
             listOf(
                 FactRow(
                     Fact("缓冲", "${secondsValue(player.totalBufferedDuration.coerceAtLeast(0))} / ${secondsValue(bufferTargetMillis)}"),
-                    Fact("卡过几次", "$rebufferCount 次 · ${secondsValue(rebufferTimeMs)}"),
+                    Fact("卡过几次", stallLabel(rebufferCount, rebufferTimeMs)),
                 ),
                 FactRow(
                     Fact("落后直播", notedText(liveOffset, deadNote)),
@@ -654,7 +658,7 @@ private fun PlaybackSession.detailSnapshot(displayLabel: String): DetailSnapshot
         listOf(
             FactRow(
                 Fact("卡顿率", notedText(percentLabel(stallRatioPct), deadNote)),
-                Fact("重缓冲", "$rebufferCount 次 · ${secondsValue(rebufferTimeMs)}"),
+                Fact("重缓冲", stallLabel(rebufferCount, rebufferTimeMs)),
             ),
             FactRow(
                 Fact("最近重缓冲", agoLabel(lastRebufferAtMillis)),
@@ -778,6 +782,10 @@ private fun transferName(info: ColorInfo?): String = when (info?.colorTransfer) 
     C.COLOR_TRANSFER_SDR -> "SDR"
     else -> if (info == null) "" else "SDR"
 }
+
+/** 「3 次 · 4.2 秒」；一次都没卡过的时候不挂一个空的时长尾巴。 */
+private fun stallLabel(count: Int, timeMs: Long): String =
+    if (count <= 0 || timeMs < 50) "$count 次" else "$count 次 · ${secondsValue(timeMs)}"
 
 private fun percentLabel(pct: Double): String =
     if (pct < 0) "—" else String.format(Locale.ROOT, "%.1f%%", pct)
