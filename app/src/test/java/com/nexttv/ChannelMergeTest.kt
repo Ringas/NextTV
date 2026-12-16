@@ -67,16 +67,65 @@ class ChannelMergeTest {
         assertEquals(1, planChannelMerge(listOf(hd, sd), SimilarMergeMode.OFF, rank).channels.size)
     }
 
+    /** A141 画质合卡：同一个台的 4K 和普通线路合成一张卡，4K 那条排在前面。 */
     @Test
-    fun realUhdStaysOnItsOwnCard() {
+    fun uhdAndNormalQualityShareOneCard() {
         val sd = c("a1", name = "CCTV4K", tvg = "cctv4k")
         val uhd = c("a2", name = "CCTV4K", tvg = "cctv4k", url = "https://example.test/4k.m3u8")
         val resolution: (ChannelRoute) -> ResolutionClass? = { route ->
             if (route.url.contains("4k")) ResolutionClass.UHD4K else ResolutionClass.NORMAL
         }
         val plan = planChannelMerge(listOf(sd, uhd), SimilarMergeMode.OFF, rank, resolution)
+        val card = plan.channels.single()
+        assertEquals(2, card.playbackRoutes.size)
+        assertTrue(card.playbackRoutes.first().url.contains("4k"))
+        assertEquals(1, plan.stats.qualityMerged)
+        assertEquals(1, plan.stats.multiRoute)
+    }
+
+    /** 同名但分属「央视」与「4K专区」的两条线路也只留一张卡，编号不会再跳号。 */
+    @Test
+    fun sameChannelInTwoGroupsCollapsesIntoOneCard() {
+        val cctv = c("a1", name = "CCTV16奥林匹克", tvg = "cctv16").copy(group = "央视")
+        val ultra = c("a2", name = "CCTV16奥林匹克", tvg = "cctv16", url = "https://example.test/uhd.m3u8")
+            .copy(group = "4K专区")
+        val resolution: (ChannelRoute) -> ResolutionClass? = { route ->
+            if (route.url.contains("uhd")) ResolutionClass.UHD4K else ResolutionClass.NORMAL
+        }
+        val plan = planChannelMerge(listOf(cctv, ultra), SimilarMergeMode.OFF, rank, resolution)
+        val card = plan.channels.single()
+        assertEquals(2, card.playbackRoutes.size)
+        // 有了 4K 线路，这张卡归到 4K 专区，列表里不会出现同一台两张卡。
+        assertEquals("4K专区", card.group)
+    }
+
+    /** 真播放列表形状：同一台在「央视」和「4K专区」各一条，合卡后只剩一张、线路按画质排。 */
+    @Test
+    fun crossGroupQualityDuplicatesBecomeOneCardEach() {
+        val raw = """
+            #EXTM3U
+            #EXTINF:-1 tvg-id="cctv1" group-title="央视",CCTV1综合
+            http://s.test/cctv1.m3u8
+            #EXTINF:-1 tvg-id="cctv1" group-title="央视",CCTV1综合 4K
+            http://s.test/cctv1-4k.m3u8
+            #EXTINF:-1 tvg-id="cctv16" group-title="央视",CCTV16奥林匹克
+            http://s.test/cctv16.m3u8
+            #EXTINF:-1 tvg-id="cctv16" group-title="4K专区",CCTV16奥林匹克 4K
+            http://s.test/cctv16-4k.m3u8
+        """.trimIndent()
+        val parsed = M3uParser.parse(raw, "a").channels
+        assertEquals(4, parsed.size)
+        val resolution: (ChannelRoute) -> ResolutionClass? = { route ->
+            if (route.url.contains("-4k")) ResolutionClass.UHD4K else ResolutionClass.NORMAL
+        }
+        val plan = planChannelMerge(parsed, SimilarMergeMode.OFF, rank, resolution)
         assertEquals(2, plan.channels.size)
-        assertEquals(1, plan.channels.count { it.playbackRoutes.single().url.contains("4k") })
+        plan.channels.forEach { card ->
+            assertEquals(2, card.playbackRoutes.size)
+            assertTrue(card.playbackRoutes.first().url.contains("-4k"))
+            assertEquals("4K专区", card.group)
+        }
+        assertEquals(2, plan.stats.qualityMerged)
     }
 
     @Test

@@ -39,11 +39,12 @@ data class MergeStats(
     val exactGroups: Int = 0,
     val similarGroups: Int = 0,
     val conflicts: Int = 0,
-    val qualitySplit: Int = 0,
+    /** 一张卡里同时收了 720p / 1080p / 4K 几种画质的数量（画质合卡）。 */
+    val qualityMerged: Int = 0,
     val similarCandidates: Int = 0,
 ) {
     fun summary(): String =
-        "跨源 $candidates 条线路 → $cards 张卡（合并 $folded，多线路 $multiRoute，冲突拒绝 $conflicts，画质分卡 $qualitySplit）"
+        "跨源 $candidates 条线路 → $cards 张卡（合并 $folded，多线路 $multiRoute，冲突拒绝 $conflicts，画质合卡 $qualityMerged）"
 }
 
 data class MergeCard(val label: String, val sources: Int, val routes: Int, val evidence: String, val quality: ResolutionClass)
@@ -112,19 +113,19 @@ fun planChannelMerge(
     // Exact pass 1 — the identical stream (host+path, volatile query removed).
     units.indices
         .filter { units[it].urlKey.isNotEmpty() }
-        .groupBy { "${units[it].quality.rank}|url:${units[it].urlKey}" }
+        .groupBy { "url:${units[it].urlKey}" }
         .forEach { (key, members) -> unite(members, key, similar = false) }
 
     // Exact pass 2 — the same normalized tvg-id.
     units.indices
         .filter { units[it].canonicalId.isNotEmpty() }
-        .groupBy { "${units[it].quality.rank}|id:${units[it].canonicalId}" }
+        .groupBy { "id:${units[it].canonicalId}" }
         .forEach { (key, members) -> unite(members, key, similar = false) }
 
     // Exact pass 3 — the same normalized name, unless the ids contradict each other.
     units.indices
         .filter { units[it].canonicalName.isNotEmpty() }
-        .groupBy { "${units[it].quality.rank}|name:${units[it].canonicalName}" }
+        .groupBy { "name:${units[it].canonicalName}" }
         .forEach { (key, members) ->
             val ids = members.mapNotNull { units[it].canonicalId.ifBlank { null } }.distinct()
             if (ids.size > 1) {
@@ -148,8 +149,7 @@ fun planChannelMerge(
             if (name.isEmpty()) return@forEach
             val cluster = clusters.firstOrNull { members ->
                 val rep = members.first()
-                units[rep].quality == units[index].quality &&
-                    ChannelIdentity.nameSimilarity(units[rep].canonicalName, name) >= threshold &&
+                ChannelIdentity.nameSimilarity(units[rep].canonicalName, name) >= threshold &&
                     idsCompatible(units, ::root, members, index)
             }
             if (cluster != null) cluster += index else clusters += mutableListOf(index)
@@ -170,16 +170,15 @@ fun planChannelMerge(
             val a = units[heads[i]]
             val b = units[heads[j]]
             if (a.route.sourceId == b.route.sourceId) continue
-            if (a.quality != b.quality) continue
             if (a.canonicalName.isEmpty() || b.canonicalName.isEmpty()) continue
             if (!idsCompatible(units, ::root, listOf(heads[i]), heads[j])) continue
             if (ChannelIdentity.nameSimilarity(a.canonicalName, b.canonicalName) >= 0.75) similarCandidates++
         }
     }
 
-    val rootByHealth = units.associate { it.route.healthKey to root(units.indexOf(it)) }
-    val qualitySplit = channels.count { channel ->
-        channel.playbackRoutes.mapNotNull { rootByHealth[it.healthKey] }.distinct().size > 1
+    // 合卡之后同一个台剩下一张卡，这里统计的是「这一张卡里装了几种画质」。
+    val qualityMerged = groups.values.count { members ->
+        members.map { units[it].quality.rank }.distinct().size > 1
     }
 
     val out = ArrayList<Channel>(groups.size)
@@ -192,7 +191,11 @@ fun planChannelMerge(
             .sortedBy { sourceRank[it.route.sourceId] ?: Int.MAX_VALUE }
             .distinctBy { (it.urlKey.ifEmpty { it.route.url }) + "|" + headersKey(it.route) }
             .map { it.route }
-        val quality = units[members.first()].quality
+        // 合卡后一张卡可能同时含 720p / 1080p / 4K：卡面按其中最高一档算，
+        // 播放仍从最清晰的那条线路起（sortedRoutes 已按真实像素排）。
+        val quality = units[members.first()].quality.let { first ->
+            members.map { units[it].quality }.maxByOrNull { it.rank } ?: first
+        }
         val display = members.minWithOrNull(
             compareBy(
                 { sourceRank[units[it].route.sourceId] ?: Int.MAX_VALUE },
@@ -247,7 +250,7 @@ fun planChannelMerge(
             exactGroups = exactGroups,
             similarGroups = similarGroups,
             conflicts = conflicts,
-            qualitySplit = qualitySplit,
+            qualityMerged = qualityMerged,
             similarCandidates = similarCandidates,
         ),
         cards = cards,
