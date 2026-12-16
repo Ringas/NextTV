@@ -639,7 +639,7 @@ class PlaybackSession(private val context:Context,initial:Channel,private val sc
     }
     if(runCatching{target.bufferedPosition>0}.getOrDefault(false))lastDataAt=now
     tick++
-    if(!rendered&&tick%2==0)runCatching{android.util.Log.i("ZapDiag","ch=${current.number} st=${target.playbackState} pwr=${target.playWhenReady} ready=$ready rendered=$rendered vs=${videoWidth}x$videoHeight dec=$decoderName sw=$softwareDecoder buf=${target.bufferedPosition} pos=${target.currentPosition} bytes=$bytes")}
+    if(!rendered&&tick%2==0)runCatching{android.util.Log.w("ZapDiag","ch=${current.number} st=${target.playbackState} pwr=${target.playWhenReady} ready=$ready rendered=$rendered vs=${videoWidth}x$videoHeight dec=$decoderName sw=$softwareDecoder buf=${target.bufferedPosition} pos=${target.currentPosition} bytes=$bytes")}
     // 状态兜底：直接问播放器要画面尺寸，而不是等回调。实测过播放器已经在播、
     // 界面也能看到画面，会话却始终 rendered=false，于是 30 秒后被误判超时、
     // 自动跳台。READY + 已知视频尺寸 + 正在播 就当作已出画；真假由探黑检测把关。
@@ -647,7 +647,7 @@ class PlaybackSession(private val context:Context,initial:Channel,private val sc
      val vsNow=runCatching{target.videoSize}.getOrNull()
      if(vsNow!=null&&vsNow.width>0&&vsNow.height>0){
       recordVideoAspect(vsNow.width,vsNow.height,vsNow.pixelWidthHeightRatio)
-      runCatching{android.util.Log.i("ZapDiag","ch=${current.number} ${current.name} settle by state vs=${vsNow.width}x${vsNow.height} dec=$decoderName st=${target.playbackState} pos=${target.currentPosition}")}
+      runCatching{android.util.Log.w("ZapDiag","ch=${current.number} ${current.name} settle by state vs=${vsNow.width}x${vsNow.height} dec=$decoderName st=${target.playbackState} pos=${target.currentPosition}")}
       markFirstFrame(target,serial)
       return@launch
      }

@@ -30,22 +30,37 @@ internal fun CategoryDialog(
     onChoose: (String) -> Unit,
 ) {
     val selected = choices.indexOfFirst { it.id == selectedId }.takeIf { it >= 0 } ?: 0
-    val requests = remember(choices) { choices.associate { it.id to FocusRequester() } }
+    // The caller rebuilds `choices` on every recomposition, so the list identity can never
+    // be a remember key: it would rebuild the requesters and the list state each pass and
+    // leave the pending requestFocus() pointing at a node that is not attached yet.
+    val shape = remember(choices) { choices.map { it.id to it.count } }
+    val requests = remember(shape) { choices.associate { it.id to FocusRequester() } }
     // Start the list already at the remembered group: no first-frame jump from the
     // top of the sheet to a bottom selection when the dialog is reopened.
-    val listState: LazyListState = remember(choices, selectedId) {
+    val listState: LazyListState = remember(shape, selectedId) {
         LazyListState((selected - 1).coerceAtLeast(0))
     }
     // While the dialog window is picking its initial focus, only the remembered row is
     // focusable. Otherwise Android focuses the first row, the list snaps to the top and
     // the later requestFocus drags it back down — the visible up/down shake.
-    var focusReady by remember(choices, selectedId) { mutableStateOf(false) }
+    var focusReady by remember(shape, selectedId) { mutableStateOf(false) }
     val view = LocalView.current
     val inWindowModal = LocalInWindowModal.current
-    LaunchedEffect(choices, selectedId) {
+    LaunchedEffect(shape, selectedId) {
         awaitModalFocusWindow(view, inWindowModal)
         withFrameNanos {}
-        requests[choices.getOrNull(selected)?.id]?.requestFocus()
+        val target = choices.getOrNull(selected)?.id
+        if (target != null) {
+            // The sheet is height-capped, so the remembered row may still be outside the
+            // composed window on this frame. requestFocus() on an unattached requester
+            // throws IllegalStateException, so retry a few frames instead of crashing.
+            runCatching { listState.scrollToItem(selected.coerceIn(0, choices.lastIndex)) }
+            var tries = 0
+            while (tries < 12 && runCatching { requests.getValue(target).requestFocus() }.isFailure) {
+                withFrameNanos {}
+                tries++
+            }
+        }
         focusReady = true
     }
     TvDialog(
@@ -66,7 +81,7 @@ internal fun CategoryDialog(
             state = listState,
         ) {
             itemsIndexed(choices, key = { _, choice -> choice.id }) { index, choice ->
-                val request = requests.getValue(choice.id)
+                val request = requests[choice.id] ?: remember(choice.id) { FocusRequester() }
                 TvSurface(
                     Modifier.fillMaxWidth()
                         .focusRequester(request)
