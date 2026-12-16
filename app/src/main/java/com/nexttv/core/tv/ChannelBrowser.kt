@@ -39,6 +39,15 @@ import com.nexttv.core.ui.Ui
 import kotlinx.coroutines.*
 import kotlinx.coroutines.flow.first
 
+/**
+ * LazyColumn row identity. A playlist may declare the same channel twice (identical
+ * stableChannelId, different address, sometimes a different group) and that is legal
+ * data — but a Lazy list key must be unique or the whole screen dies with
+ * "Key ... was already used". Identity plus position is the only key that is always
+ * unique; lookups by channel id keep working through the `requests` map.
+ */
+private fun channelRowKey(channel:Channel,index:Int)=channel.id+"@"+index
+
 @Stable internal class BrowserController{var pending by mutableIntStateOf(0);var move:((Int)->Unit)?=null;var resumeVisible:(()->Boolean)?=null;var back:(()->Boolean)?=null
  fun navigate(delta:Int){val action=move;if(action==null)pending=delta else action(delta)}}
 
@@ -101,9 +110,10 @@ import kotlinx.coroutines.flow.first
    }
    Spacer(Modifier.height(8.dp))
    LazyColumn(flingBehavior=appFlingBehavior(),state=list,modifier=Modifier.fillMaxWidth().heightIn(max=156.dp).continuousWheel(list),contentPadding=PaddingValues(bottom=2.dp),verticalArrangement=Arrangement.spacedBy(2.dp)){
-    itemsIndexed(channels,key={_,it->it.id}){index,c->
-     val request=remember(c.id){FocusRequester()}
-     DisposableEffect(c.id){requests[c.id]=request;onDispose{if(requests[c.id]===request)requests.remove(c.id)}}
+    itemsIndexed(channels,key={i,it->channelRowKey(it,i)}){index,c->
+     val rowKey=channelRowKey(c,index)
+     val request=remember(rowKey){FocusRequester()}
+     DisposableEffect(rowKey){requests[c.id]=request;onDispose{if(requests[c.id]===request)requests.remove(c.id)}}
      TvSurface(Modifier.fillMaxWidth().heightIn(min=44.dp).focusRequester(request).focusEdges(up=index==0,down=index==channels.lastIndex).focusProperties{canFocus=enabled&&region==BrowserRegion.CHANNELS;if(index==0)up=FocusRequester.Cancel;if(index==channels.lastIndex)down=FocusRequester.Cancel},kind="categoryRow",selected=c.id==candidate.id&&!InteractionStyle.pointer,onFocus={onChannelFocus(c)},onClick={onChannelClick(c)}){
       Row(Modifier.fillMaxWidth().padding(horizontal=12.dp,vertical=6.dp),verticalAlignment=Alignment.CenterVertically){
        val slot=Modifier.width(logoWidth).height(38.dp)
@@ -247,7 +257,7 @@ private suspend fun LazyListState.revealFocusRow(index: Int, animated: Boolean =
   candidateId=target.id
   snapshotFlow{list.layoutInfo.totalItemsCount>0}.first{it}
   list.revealFocusRow(index,animated=!reducedMotion)
-  snapshotFlow{list.layoutInfo.visibleItemsInfo.any{it.key==target.id}&&requests.containsKey(target.id)}.first{it}
+  snapshotFlow{list.layoutInfo.visibleItemsInfo.any{it.index==index}&&requests.containsKey(target.id)}.first{it}
   withFrameNanos{};if(navigation.region.wire=="channels")requests[target.id]?.requestFocus()
  }}
  fun openGroups(){focusJob?.cancel();navigation=BrowserNavigation.Groups;focusJob=scope.launch{val at=categories.indexOf(activeGroup).coerceAtLeast(0);snapshotFlow{groupList.layoutInfo.totalItemsCount>0}.first{it};groupList.revealFocusRow(at);withFrameNanos{};withFrameNanos{};if(navigation.region.wire=="groups")groupRequests[at].requestFocus()}}
@@ -391,7 +401,7 @@ private suspend fun LazyListState.revealFocusRow(index: Int, animated: Boolean =
   Column(Modifier.offset{IntOffset(with(browserDensity){anchorPosition.value.dp.roundToPx()},0)}.width(channelWidth).fillMaxHeight().padding(start=12.dp,top=12.dp,end=hintWidth+2.dp,bottom=12.dp)){
    BrowserHeading(activeGroup?:if(app.channels.sources.count{it.enabled}>1)"本订阅全部频道"else"全部频道")
    LazyColumn(flingBehavior=appFlingBehavior(),state=list,modifier=Modifier.continuousWheel(list),contentPadding=PaddingValues(start=12.dp,end=2.dp,top=12.dp,bottom=12.dp),verticalArrangement=Arrangement.spacedBy(4.dp)){
-    itemsIndexed(channels,key={_,it->it.id}){index,c->val request=remember(c.id){FocusRequester()}
+    itemsIndexed(channels,key={i,it->channelRowKey(it,i)}){index,c->val request=remember(c.id){FocusRequester()}
      DisposableEffect(c.id){requests[c.id]=request;onDispose{if(requests[c.id]===request)requests.remove(c.id)}}
      TvSurface(Modifier.fillMaxWidth().semantics{stateDescription=if(c.id==current.id)if(playingPaused)"已暂停"else if(playingReplay)"正在播放回放"else"正在播放直播"else if(c.id==candidate.id)"正在浏览"else""}.heightIn(min=64.dp).focusEdges(up=index==0,down=index==channels.lastIndex).focusProperties{canFocus=navigation.region.wire=="channels";if(index==0)up=FocusRequester.Cancel;if(index==channels.lastIndex)down=FocusRequester.Cancel}.onPreviewKeyEvent{e->if(e.nativeKeyEvent.action==android.view.KeyEvent.ACTION_DOWN&&e.nativeKeyEvent.keyCode==android.view.KeyEvent.KEYCODE_DPAD_RIGHT){candidateId=c.id;openEpg();true}else false}.focusRequester(request),kind="channelRow",selected=c.id==candidate.id&&!InteractionStyle.pointer,onFocus={if(navigation.region.wire=="channels")candidateId=c.id},onClick={onSelect(c)}){
       Row(Modifier.fillMaxWidth().padding(horizontal=10.dp,vertical=8.dp),verticalAlignment=Alignment.CenterVertically){
