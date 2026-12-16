@@ -242,4 +242,98 @@ class ChannelMergeTest {
         val second = planChannelMerge(listOf(b, a), SimilarMergeMode.OFF, rank).channels.single()
         assertEquals(first.id, second.id)
     }
+
+    // ---- 统一身份规则：台号 + 落款，画质只是画质 ----
+
+    /** CCTV-4K / CCTV-8K 是独立频道：与 CCTV4中文国际、CCTV8电视剧 各自一张卡。 */
+    @Test
+    fun ultraHdCctvChannelsNeverJoinTheirNormalNeighbour() {
+        val list = listOf(
+            c("n1", name = "CCTV4中文国际", tvg = "CCTV4中文国际", group = "央视"),
+            c("n2", name = "CCTV8电视剧", tvg = "CCTV8电视剧", group = "央视"),
+            c("u1", name = "CCTV4K超高清", tvg = "CCTV4K超高清", group = "央视", url = "https://s.test/ysp-cctv4k.m3u8"),
+            c("u2", name = "CCTV8K超高清", tvg = "CCTV8K超高清", group = "央视", url = "https://s.test/ysp-cctv8k.m3u8"),
+        )
+        val plan = planChannelMerge(list, SimilarMergeMode.OFF, rank)
+        assertEquals(4, plan.channels.size)
+        assertEquals(0, plan.stats.conflicts)
+        assertTrue(plan.channels.any { it.name == "CCTV4K超高清" })
+        assertTrue(plan.channels.any { it.name == "CCTV8K超高清" })
+    }
+
+    /** 台号相同、落款不同：CCTV4 的三个地区版本不是一个台。 */
+    @Test
+    fun cctvRegionalVariantsStayApart() {
+        val list = listOf(
+            c("a1", name = "CCTV4中文国际", tvg = "CCTV4中文国际", group = "央视"),
+            c("a2", name = "CCTV4欧洲", tvg = "CCTV4欧洲", group = "央视", url = "https://s.test/eu.m3u8"),
+            c("a3", name = "CCTV4美洲", tvg = "CCTV4美洲", group = "央视", url = "https://s.test/am.m3u8"),
+        )
+        assertEquals(3, planChannelMerge(list, SimilarMergeMode.OFF, rank).channels.size)
+    }
+
+    /** 同一台既有 4K 线路又有普通线路：合一张卡，4K 线路排前面。 */
+    @Test
+    fun sameChannelWith4kFeedIsOneCard() {
+        val plain = c("a1", name = "CCTV16奥林匹克", tvg = "CCTV16奥林匹克", group = "央视")
+        val ultra = c(
+            "a2", name = "CCTV16奥林匹克4K", tvg = "CCTV16奥林匹克4K", group = "央视",
+            url = "https://s.test/cctv16-4k.m3u8",
+        )
+        val resolution: (ChannelRoute) -> ResolutionClass? = { route ->
+            if (route.url.contains("-4k")) ResolutionClass.UHD4K else ResolutionClass.NORMAL
+        }
+        val card = planChannelMerge(listOf(plain, ultra), SimilarMergeMode.OFF, rank, resolution).channels.single()
+        assertEquals(2, card.playbackRoutes.size)
+        assertTrue(card.playbackRoutes.first().url.contains("-4k"))
+        assertEquals("央视", card.group)
+    }
+
+    /** 地方台的 4K 线路同理：江苏卫视 + 江苏卫视4K 一张卡。 */
+    @Test
+    fun provincialChannelWith4kFeedIsOneCard() {
+        val plain = c("a1", name = "江苏卫视", tvg = "江苏卫视", group = "卫视")
+        val ultra = c(
+            "a2", name = "江苏卫视4K", tvg = "江苏卫视4K", group = "卫视",
+            url = "https://s.test/js-4k.m3u8",
+        )
+        val card = planChannelMerge(listOf(plain, ultra), SimilarMergeMode.OFF, rank).channels.single()
+        assertEquals(2, card.routes.size)
+    }
+
+    /** 括号里的「海外版」不是一个装饰词：大湾区卫视 与 海外版 各自一张卡。 */
+    @Test
+    fun parenthesisedEditionIsItsOwnCard() {
+        val main = c("a1", name = "大湾区卫视", tvg = "大湾区卫视", group = "广东")
+        val oversea = c(
+            "a2", name = "大湾区卫视（海外版）", tvg = "大湾区卫视（海外版）", group = "广东",
+            url = "https://s.test/gba-oversea.m3u8",
+        )
+        assertEquals(2, planChannelMerge(listOf(main, oversea), SimilarMergeMode.OFF, rank).channels.size)
+    }
+
+    /** 合集组（央视频）不参与归属：整套台被抄进合集组时，卡仍回到「央视」「卫视」。 */
+    @Test
+    fun containerGroupDoesNotOwnTheCard() {
+        val raw = """
+            #EXTM3U
+            #EXTINF:-1 tvg-id="CCTV1综合" group-title="央视频",CCTV1综合
+            http://s.test/mirror-cctv1.m3u8
+            #EXTINF:-1 tvg-id="CCTV1综合" group-title="央视",CCTV1综合
+            http://s.test/cctv1.m3u8
+            #EXTINF:-1 tvg-id="北京卫视" group-title="央视频",北京卫视
+            http://s.test/mirror-bj.m3u8
+            #EXTINF:-1 tvg-id="北京卫视" group-title="卫视",北京卫视
+            http://s.test/bj.m3u8
+            #EXTINF:-1 tvg-id="CCTV风云剧场" group-title="央视频",CCTV风云剧场
+            http://s.test/fy.m3u8
+        """.trimIndent()
+        val parsed = M3uParser.parse(raw, "a").channels
+        val plan = planChannelMerge(parsed, SimilarMergeMode.OFF, rank)
+        assertEquals(3, plan.channels.size)
+        assertEquals("央视", plan.channels.single { it.name == "CCTV1综合" }.group)
+        assertEquals("卫视", plan.channels.single { it.name == "北京卫视" }.group)
+        // 只出现在合集组里的台，仍然留在合集组，不会掉进未分组
+        assertEquals("央视频", plan.channels.single { it.name == "CCTV风云剧场" }.group)
+    }
 }

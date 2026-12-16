@@ -65,8 +65,9 @@ private class RouteUnit(
 ) {
     val name: String = route.channelName.ifBlank { channel.name }
     val tvgId: String = route.tvgId.ifBlank { channel.tvgId }
-    val canonicalId: String = ChannelIdentity.canonicalTvgId(tvgId)
-    val canonicalName: String = ChannelIdentity.canonicalName(name)
+    // tvg-id 和台名走同一套身份规则：台号 + 落款，画质词丢掉。
+    val canonicalId: String = ChannelIdentity.identityKey(tvgId)
+    val canonicalName: String = ChannelIdentity.identityKey(name)
     val urlKey: String = ChannelIdentity.urlFingerprint(route.url)
 }
 
@@ -220,9 +221,10 @@ fun planChannelMerge(
                 .thenBy { sourceRank[it.sourceId] ?: Int.MAX_VALUE }
                 .thenBy { it.url }
         )
-        // 分组只看源里写的 group-title，按源优先级取第一个有名字的；
-        // 画质不参与分组，也不会因为「是 4K」把频道搬进别的分组。
-        val group = members
+        // 分组只看源里写的 group-title，按源优先级取第一个有名字的；画质不参与分组。
+        // 「央视频 / 全部频道 / 推荐」这类合集组把整套台又抄了一遍，同一个台的普通分组
+        // 跟在后面，所以合集组不参与归属：取卡内第一条非合集组，全部都是合集组时才留在原组。
+        val groups = members
             .sortedWith(
                 compareBy(
                     { sourceRank[units[it].route.sourceId] ?: Int.MAX_VALUE },
@@ -230,7 +232,9 @@ fun planChannelMerge(
                 )
             )
             .map { units[it].channel.groupName }
-            .firstOrNull { it.isNotBlank() }
+            .filter { it.isNotBlank() }
+        val group = groups.firstOrNull { !M3uParser.isContainerGroup(it) }
+            ?: groups.firstOrNull()
             ?: Channel.DEFAULT_GROUP
         out += display.channel.copy(id = id, routes = sortedRoutes, group = group)
         inheritance[id] = members.map { units[it].channel.id }.distinct()

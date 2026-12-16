@@ -14,19 +14,41 @@ enum class ChannelQuality(val rank: Int) { SD(0), HD(1), FHD(2), UHD(3) }
 
 object ChannelIdentity {
 
-    private val whitespace = Regex("\\s+")
     private val punctuation = Regex("[\\s\\-_.·•:：\\[\\]【】\"'`/\\\\]")
     private val parens = Regex("\\([^)]*\\)")
-    private val cctv = Regex("(?i)(?:cctv|中央(?:电视台)?)[\\s-]*(\\d{1,2})\\s*(\\+|plus|加)?")
-    private val numericQuality = Regex("(?i)(2160|1080|720)[pP]?")
+
+    /**
+     * 台号 + 落款。`CCTV4K` / `CCTV8K` 的 K **紧贴台号**，属于台号本身：CCTV-4K、CCTV-8K 是
+     * 独立的超高清频道，不是 CCTV4、CCTV8 的画质版，所以台号不同、天然分成两张卡。
+     * 台号之后的文字是「落款」，CCTV4中文国际 / CCTV4欧洲 / CCTV4美洲 靠落款区分。
+     */
+    private val cctv = Regex("(?i)(?:cctv|中央(?:电视台)?)[\\s-]*(\\d{1,2})\\s*(k)?\\s*(\\+|plus|加)?")
+
     private val chineseDigits = mapOf(
         '一' to '1', '二' to '2', '三' to '3', '四' to '4', '五' to '5', '六' to '6',
         '七' to '7', '八' to '8', '九' to '9',
     )
 
-    /** Tokens that only describe presentation, never the channel itself. */
+    /**
+     * Tokens that only describe presentation, never the channel itself.
+     *
+     * 4K/8K/UHD 在这里是"画质词"：写在落款之后（江苏卫视4K、CCTV16奥林匹克4K、广东4K超高清）
+     * 只说明这是同一台的高清/超高清线路，合卡时才不会把一台拆成两张。
+     * 唯一例外是紧贴 CCTV 台号的那种写法，见 [cctv]。
+     */
     private val decoration = Regex(
-        "(?i)(高清|超清|标清|蓝光|原画|4K|8K|UHD|FHD|HD|1080P?|720P?|2160P?|频道|电视台|台|测试|备用|线路\\d*)"
+        "(?i)(超高清|超清|高清|标清|蓝光|原画|4K|8K|UHD|FHD|HD|2160P?|1080P?|720P?|频道|电视台|套|台|测试|备用|线路\\d*)"
+    )
+
+    /**
+     * 央视各台号的官方频道名。落款等于官方名（或干脆没写落款）时视为"不带变体"，
+     * 这样有的源写 `CCTV4`、有的写 `CCTV4中文国际` 不会被拆成两张卡；
+     * 官方名之外的落款（欧洲 / 美洲 / 海外版 …）算独立频道，各自成卡。
+     */
+    private val cctvOfficial = mapOf(
+        1 to "综合", 2 to "财经", 3 to "综艺", 4 to "中文国际", 5 to "体育", 6 to "电影",
+        7 to "国防军事", 8 to "电视剧", 9 to "纪录", 10 to "科教", 11 to "戏曲",
+        12 to "社会与法", 13 to "新闻", 14 to "少儿", 15 to "音乐", 16 to "奥林匹克", 17 to "农业农村",
     )
 
     /** Query parameters that rotate per session and carry no channel identity. */
@@ -35,7 +57,6 @@ object ChannelIdentity {
         "timestamp", "t", "nonce", "st", "e",
     )
 
-    /** 4K / 8K / UHD / 2160P stay independent cards (user decision, 2026-12-03). */
     fun isUltraHighDefinition(name: String): Boolean {
         val lower = name.lowercase(Locale.ROOT)
         return "4k" in lower || "8k" in lower || "uhd" in lower ||
@@ -50,48 +71,65 @@ object ChannelIdentity {
         return ChannelQuality.SD
     }
 
-    /** `CCTV1 / cctv-1 / cctv1.cn / CCTV-1` collapse to one key; unknown ids keep their shape. */
-    fun canonicalTvgId(raw: String): String {
-        var id = raw.trim().lowercase(Locale.ROOT)
-        if (id.isEmpty()) return ""
-        id = id.replace(whitespace, "")
-        id = id.removeSuffix(".cn").removeSuffix(".tv").removeSuffix(".com")
-        id = punctuation.replace(id, "")
-        cctv.find(id)?.let { match ->
-            val plus = if (match.groupValues[2].isNotEmpty()) "plus" else ""
-            return "cctv${match.groupValues[1]}$plus"
+    /**
+     * 一个台的身份键，`tvg-id` 和台名走**同一套**规则，两个信号看到的是同一个台。
+     *
+     * 规则只有三段：
+     * 1. 台号：CCTV/中央N台；`CCTV4K` 的 K 算台号（→ `cctv4k`），与 `cctv4` 天生不同。
+     * 2. 落款：台号之后、去掉画质词后剩下的文字；官方名或空 → 不带变体，其余原样保留。
+     * 3. 非央视的台：名字去掉画质词就是身份键，括号内容保留（`（海外版）` 是另一个台）。
+     *
+     * 同一台的 4K / 1080p / 720p 线路因此得到同一个键（画质词被丢掉），
+     * 而编号里带 4K/8K 的独立频道得到不同的键。
+     */
+    fun identityKey(raw: String): String {
+        var text = normalizeWidth(raw).trim()
+        if (text.isEmpty()) return ""
+        text = text.map { ch -> chineseDigits[ch] ?: ch }.joinToString("")
+        text = text.lowercase(Locale.ROOT)
+        text = text.removeSuffix(".cn").removeSuffix(".tv").removeSuffix(".com")
+
+        // 括号里的内容可能是重要落款（（海外版）、（欧洲版）），先摘出来再一起归一。
+        val inner = parens.findAll(text)
+            .map { it.value.substring(1, it.value.length - 1) }
+            .joinToString(" ")
+        text = parens.replace(text, " ")
+
+        val match = cctv.find(text)
+        if (match != null) {
+            val number = match.groupValues[1]
+            val gluedK = match.groupValues[2].isNotEmpty()
+            val plus = match.groupValues[3].isNotEmpty()
+            if (gluedK) return "cctv${number}k"
+            val rest = clean(text.substring(match.range.last + 1) + " " + inner)
+            val official = if (plus) "体育赛事" else cctvOfficial[number.toIntOrNull() ?: -1].orEmpty()
+            val suffix = when {
+                rest.isEmpty() -> ""
+                rest == official -> ""
+                official == "中文国际" && rest == "国际" -> ""
+                else -> "#$rest"
+            }
+            return "cctv$number${if (plus) "plus" else ""}$suffix"
         }
-        return id
+        return clean(text + " " + inner)
     }
 
-    /**
-     * Name normalisation used only for matching: presentation words and台标
-     * punctuation are dropped, Chinese numerals folded, CCTV forms unified.
-     */
-    fun canonicalName(raw: String): String {
-        var name = raw.trim()
-        if (name.isEmpty()) return ""
-        name = buildString(name.length) {
-            name.forEach { ch ->
-                append(
-                    when {
-                        ch == '\u3000' -> ' '
-                        ch.code in 0xFF01..0xFF5E -> (ch.code - 0xFEE0).toChar()
-                        else -> ch
-                    }
-                )
-            }
+    /** Presentation-only words and punctuation are dropped; what is left is the channel itself. */
+    private fun clean(value: String): String {
+        val stripped = decoration.replace(value, "")
+        return punctuation.replace(stripped, "").lowercase(Locale.ROOT)
+    }
+
+    private fun normalizeWidth(value: String): String = buildString(value.length) {
+        value.forEach { ch ->
+            append(
+                when {
+                    ch == '\u3000' -> ' '
+                    ch.code in 0xFF01..0xFF5E -> (ch.code - 0xFEE0).toChar()
+                    else -> ch
+                }
+            )
         }
-        name = name.map { ch -> chineseDigits[ch] ?: ch }.joinToString("")
-        cctv.find(name)?.let { match ->
-            val plus = if (match.groupValues[2].isNotEmpty()) "plus" else ""
-            return "cctv${match.groupValues[1]}$plus"
-        }
-        name = name.lowercase(Locale.ROOT)
-        name = decoration.replace(name, "")
-        name = parens.replace(name, "")
-        name = punctuation.replace(name, "")
-        return name
     }
 
     /**

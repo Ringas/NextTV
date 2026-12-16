@@ -214,6 +214,17 @@ object M3uParser {
         "体育台" to "体育", "影视台" to "影视", "新闻台" to "新闻", "少儿台" to "少儿",
     )
 
+    /**
+     * 合集组：一个源把整套台又抄一遍塞进这种组（央视频、全部频道、推荐…）。
+     * 它们不代表频道归属，合卡时优先让位给卡里真正的分组。
+     */
+    private val containerGroups = setOf(
+        "央视频", "全部频道", "全部", "全部台", "所有频道", "推荐", "热门", "其他", "未分组",
+    )
+
+    fun isContainerGroup(group: String): Boolean =
+        group.trim().lowercase(Locale.ROOT) in containerGroups
+
     /** 分组只做别名归一，不再因为频道名带 4K/UHD 就搬进「4K专区」。 */
     @Suppress("UNUSED_PARAMETER")
     private fun normalizeGroup(group: String, name: String): String {
