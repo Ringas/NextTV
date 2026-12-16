@@ -95,7 +95,7 @@ internal class PlaybackPreloader(
      jobs.forEach{it.await()}
     }
    }
-   // 第 2 层：错峰真播。4K 当前台只做清单层，永不进这里。
+   // 第 2 层：错峰真播。4K 当前台只做清单层，永不进这里；主方向跑完后，20 秒再给次方向。
    if(!shallowOnly&&budget.canStartDeep()){
     val primaryChannel=primary?.let{settledChannels[it.index]}
     if(primaryChannel!=null&&deepPrimaryAt==0L&&PreheatPolicy.deepPrimaryDue(dwell)){
@@ -103,13 +103,14 @@ internal class PlaybackPreloader(
      runCatching{android.util.Log.i("ZapPreheat","layer=deep-primary dwell=${dwell}ms ch=${primaryChannel.name} deep=${budget.deepLimit}")}
      if(!confirmedUnavailable(primaryChannel)&&warmOne(primaryChannel,primary.slot,true,stillCurrent))budget.noteDeepSuccess()
     }
-    val secondaryChannel=opposite?.let{settledChannels[it.index]}
+    // 次方向 = 清单层里那个反方向邻居（设置只固定主方向时也要给它 20 秒真播）。
+    val secondaryChannel=manifestOpposite?.let{settledChannels[it]}
     if(secondaryChannel!=null&&deepSecondaryAt==0L&&PreheatPolicy.deepSecondaryDue(dwell)&&
-      secondaryChannel.id!=primaryChannel?.id&&budget.deepLimit>1){
+      secondaryChannel.id!=primaryChannel?.id&&budget.canStartDeep()){
      deepSecondaryAt=now
      preloadPool.remove(secondaryChannel.id)
      runCatching{android.util.Log.i("ZapPreheat","layer=deep-secondary dwell=${dwell}ms ch=${secondaryChannel.name} deep=${budget.deepLimit}")}
-     if(!confirmedUnavailable(secondaryChannel)&&warmOne(secondaryChannel,opposite.slot,true,stillCurrent))budget.noteDeepSuccess()
+     if(!confirmedUnavailable(secondaryChannel)&&warmOne(secondaryChannel,1,true,stillCurrent))budget.noteDeepSuccess()
     }
    }
    if(serialBacklog){serialBacklog=false}

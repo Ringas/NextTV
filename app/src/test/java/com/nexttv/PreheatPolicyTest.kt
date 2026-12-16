@@ -12,12 +12,12 @@ import org.junit.Test
 class PreheatPolicyTest {
  @Test fun `停留不足 3 秒不预热`() {
   assertEquals(PreheatPolicy.Layer.NONE,PreheatPolicy.layerFor(0))
-  assertEquals(PreheatPolicy.Layer.NONE,PreheatPolicy.layerFor(2_999))
-  assertFalse(PreheatPolicy.manifestDue(2_999))
+  assertEquals(PreheatPolicy.Layer.NONE,PreheatPolicy.layerFor(1_999))
+  assertFalse(PreheatPolicy.manifestDue(1_999))
  }
 
  @Test fun `3 秒进清单层 8 秒进主方向真播 20 秒进次方向真播`() {
-  assertEquals(PreheatPolicy.Layer.MANIFEST,PreheatPolicy.layerFor(3_000))
+  assertEquals(PreheatPolicy.Layer.MANIFEST,PreheatPolicy.layerFor(2_000))
   assertEquals(PreheatPolicy.Layer.MANIFEST,PreheatPolicy.layerFor(7_999))
   assertEquals(PreheatPolicy.Layer.DEEP_PRIMARY,PreheatPolicy.layerFor(8_000))
   assertEquals(PreheatPolicy.Layer.DEEP_PRIMARY,PreheatPolicy.layerFor(19_999))

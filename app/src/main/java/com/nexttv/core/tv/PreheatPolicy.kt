@@ -12,9 +12,9 @@ import android.os.SystemClock
  */
 internal object PreheatPolicy {
  /** 停满这么久才算"停在这台"，低于它不做任何预热。 */
- const val TRIGGER_DWELL_MS=3_000L
+ const val TRIGGER_DWELL_MS=2_000L
  /** 第 1 层：双向清单层。 */
- const val MANIFEST_AT_MS=3_000L
+ const val MANIFEST_AT_MS=2_000L
  /** 第 2 层主方向：真播到首帧。 */
  const val DEEP_PRIMARY_AT_MS=8_000L
  /** 第 2 层次方向：真播到首帧。 */

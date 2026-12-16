@@ -1337,9 +1337,7 @@ class PlaybackSession(private val context:Context,initial:Channel,private val sc
   attempt(current,routeIndex,true)
  }
  private suspend fun warm(){
-  // 4K 播放期间完全不预热：这条流本身要 37 Mbps，任何并发拉清单/分片都在
-  // 抢同一条链路和上游额度，观感就是持续丢帧。离开 4K 台后自动恢复预热。
-  if(uhd)return
+  // 方案三层：4K 当前台只做第 1 层（清单层），不进第 2 层真播；普通台两层都做。
   val serial=tuneSerial
   val direction=direction
   preloader.warm(current.id,direction,shallowOnly=uhd&&!deepWarmAllowed()){
