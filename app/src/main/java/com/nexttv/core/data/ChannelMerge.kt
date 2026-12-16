@@ -220,11 +220,8 @@ fun planChannelMerge(
                 .thenBy { sourceRank[it.sourceId] ?: Int.MAX_VALUE }
                 .thenBy { it.url }
         )
-        // 分组口径：只有 4K/8K 线路的台（CCTV4K、CCTV8K 这种）单独留在 4K 专区；
-        // 只要这张卡里还有一条普通画质线路（江苏卫视 1080p + 4K），就并回它本来所在的
-        // 分组，一条 4K 线路不该把整台搬到 4K 专区，也不该让同一台出现在两个分组里。
         // 分组只看源里写的 group-title，按源优先级取第一个有名字的；
-        // 不再因为「是 4K」把频道搬进别的分组。
+        // 画质不参与分组，也不会因为「是 4K」把频道搬进别的分组。
         val group = members
             .sortedWith(
                 compareBy(
