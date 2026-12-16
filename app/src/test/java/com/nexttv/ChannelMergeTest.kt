@@ -12,7 +12,8 @@ class ChannelMergeTest {
         url: String = "https://example.test/$id.m3u8",
         source: String = "a",
         headers: Map<String, String> = emptyMap(),
-    ) = Channel(id, name, tvg, "", "新闻", url, source, headers = headers)
+        group: String = "新闻",
+    ) = Channel(id, name, tvg, "", group, url, source, headers = headers)
 
     private val rank = mapOf("a" to 0, "b" to 1, "c" to 2)
 
@@ -173,6 +174,30 @@ class ChannelMergeTest {
         val card = plan.channels.single { it.name == "CCTV4K超高清" }
         assertEquals("4K专区", card.group)
         assertEquals("CCTV4中文国际", plan.channels.single { it.group != "4K专区" }.name)
+    }
+
+    /** 普通台（CCTV16）源里只给了一条 4K 线路，仍然只是央视的一张卡，不进 4K 专区。 */
+    @Test
+    fun normalChannelWithOnlyUhdRouteStaysInItsGroup() {
+        val cctv16 = c("b1", name = "CCTV16奥林匹克", tvg = "CCTV16奥林匹克", group = "央视")
+        val resolution: (ChannelRoute) -> ResolutionClass? = { ResolutionClass.UHD4K }
+        val plan = planChannelMerge(listOf(cctv16), SimilarMergeMode.OFF, rank, resolution)
+        assertEquals(1, plan.channels.size)
+        assertEquals("央视", plan.channels.first().group)
+    }
+
+    /** 名字带 4K 但手里还有一条普通线路时，回到本组，不当超高清专用台。 */
+    @Test
+    fun uhdNameWithNormalRouteFallsBackToItsGroup() {
+        val a = c("c1", name = "苏州4K", tvg = "苏州4K", group = "地方综合")
+        val b = c("c2", name = "苏州4K", tvg = "苏州4K", group = "地方综合", url = "https://example.test/sz720.m3u8")
+        val resolution: (ChannelRoute) -> ResolutionClass? = { route ->
+            if (route.url.contains("720")) ResolutionClass.NORMAL else ResolutionClass.UHD4K
+        }
+        val plan = planChannelMerge(listOf(a, b), SimilarMergeMode.OFF, rank, resolution)
+        assertEquals(1, plan.channels.size)
+        assertEquals("地方综合", plan.channels.first().group)
+        assertEquals(2, plan.channels.first().routes.size)
     }
 
     @Test

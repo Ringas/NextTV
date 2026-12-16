@@ -234,9 +234,15 @@ fun planChannelMerge(
         // 分组口径：只有 4K/8K 线路的台（CCTV4K、CCTV8K 这种）单独留在 4K 专区；
         // 只要这张卡里还有一条普通画质线路（江苏卫视 1080p + 4K），就并回它本来所在的
         // 分组，一条 4K 线路不该把整台搬到 4K 专区，也不该让同一台出现在两个分组里。
-        val allUltra = members.all { units[it].quality != ResolutionClass.NORMAL }
-        val onlyIn4kGroup = members.all { units[it].channel.groupName == M3uParser.GROUP_4K }
-        val group = if (allUltra || onlyIn4kGroup) {
+        // 只有「台本身就是超高清台」且「手里一条普通画质线路都没有」才进 4K 专区：
+        // CCTV4K/CCTV8K 这类靠名字认定；CCTV16、湖南卫视这种普通台就算源里只给了
+        // 一条 4K 线路，也仍然并回央视／卫视——4K 线路只是它的最高画质线路而已。
+        val uhdChannel = units[members.first()].uhdInName
+        val allUltra = members.all {
+            val quality = units[it].quality
+            quality == ResolutionClass.UHD4K || quality == ResolutionClass.UHD8K
+        }
+        val group = if (uhdChannel && allUltra) {
             M3uParser.GROUP_4K
         } else {
             members
