@@ -1332,7 +1332,18 @@ class PlaybackSession(private val context:Context,initial:Channel,private val sc
    ordered.filter{it.id!=channel.id && it.number<channel.number}.asReversed()
   }
  }
+ /** 立即落台的老语义：触摸手势、外部回调等没有「按住/松手」概念的入口。 */
  fun zap(delta:Int) {
+  zapScroll(delta)
+  zapCommit()
+ }
+ /**
+  * A118：按住方向键只滚信息栏的台名/编号，不换流。
+  *
+  * 起播由松手时的 [zapCommit] 负责——按住一路滚到目标台，中间不闪台；
+  * 单按的延迟等于手指按下的那几十毫秒，等于照旧即时起播。
+  */
+ fun zapScroll(delta:Int){
   if(closed||delta==0)return
   val channels=app.channels.displayChannels
   if(channels.isEmpty())return
@@ -1340,28 +1351,25 @@ class PlaybackSession(private val context:Context,initial:Channel,private val sc
   intentionalPick=false
   val now=android.os.SystemClock.elapsedRealtime()
   lastManualZapAt=now
-  // 连按只保留“最终目的地”：锚点钉在这次连按的起点，步数在锚点上累加。
-  // 上一跳还没出画时直接改跳最终目标，而不是把每次按键都排成一次换台
-  // （4K 一跳 4~6 s，排队会让整串按键滞后十几秒）。
-  // 锚点只在“真的停了 600ms”之后才落定：中途某一跳碰巧出画不再重置锚点，
-  // 否则 DOWN/UP 交替连按会从“出画那一台”重新计步，净 0 步却漂到隔壁台。
+  // 锚点只在“真的停了 600ms”之后才落定：按住期间不断累加，不会因为中途某一跳
+  // 碰巧出画就把锚点挪到那一台。
   val sinceLast=if(lastBurstPressAt==0L)Long.MAX_VALUE else now-lastBurstPressAt
   lastBurstGapMs=if(sinceLast==Long.MAX_VALUE)-1L else sinceLast
   if(ZapBurstPolicy.startsNewBurst(burstAnchor!=null,rendered,sinceLast))beginBurst()
   lastBurstPressAt=now
   burstPresses++
-  // A120：不再只走到 8 步就停——上限按当前频道表的长度算，长按到底也能落到最后一个台。
+  // A120：不再只走到 8 步就停——上限按当前频道表的长度算。
   val reachable=channels.size.coerceAtLeast(1)
   burstSteps=(burstSteps+delta).coerceIn(-reachable,reachable)
-  // A118 折中（三档）：
-  //  1) 串里的第一下：照旧立刻切，单按起播速度一点不变；
-  //  2) 第二下起：进入滚动模式——已经在起播的那一台不撤，后面的按键只改最终目标，
-  //     信息栏跟着滚台名/编号，不再为每一跳下发一次换台（以前会连续闪几个台）；
-  //  3) 静默 600 ms：把最后一次的目标真正落到播放器上。
-  if(burstPresses>=2&&burstAnchor!=null){
-   zapPreview=burstTarget()?:zapPreview
-   scheduleBurstSettle()
-  }else applyBurst()
+  zapPreview=burstTarget()?:zapPreview
+  scheduleBurstSafety()
+ }
+ /** 松手：把按住期间滚到的最终目标真正下发给播放器。 */
+ fun zapCommit(){
+  if(zapPreview==null)return
+  burstSettleJob?.cancel()
+  if(closed||!foreground){zapPreview=null;return}
+  applyBurst()
  }
  /** 频道列表里点中某个频道：同样只保留最新目标，快速划过列表不会为每一行换台。 */
  fun zapTo(channel:Channel){
@@ -1391,14 +1399,13 @@ class PlaybackSession(private val context:Context,initial:Channel,private val sc
    blocked=preloader::confirmedUnavailable,
   )
  }
- /** 按键停了 [ZapBurstPolicy.BURST_HOLD_MILLIS] 才把最终目标真正下发。 */
- private fun scheduleBurstSettle(){
+ /** 松手兜底：一直没有 UP 事件时，静默 [ZapBurstPolicy.HOLD_SAFETY_MILLIS] 后自己落台。 */
+ private fun scheduleBurstSafety(){
   burstSettleJob?.cancel()
   burstSettleJob=scope.launch{
-   delay(ZapBurstPolicy.BURST_HOLD_MILLIS)
+   delay(ZapBurstPolicy.HOLD_SAFETY_MILLIS)
    if(closed||!foreground){zapPreview=null;return@launch}
-   zapPreview=null
-   applyBurst()
+   if(zapPreview!=null)applyBurst()
   }
  }
  private fun applyBurst(){

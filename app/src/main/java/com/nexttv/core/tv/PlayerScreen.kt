@@ -226,6 +226,8 @@ val digitCapacity=remember(app.channels.revision,app.channels.displayRevision){c
   // fallback would swallow every action press.
   if(actionsVisible&&key.action==InputAction.CONFIRM)return@onPreviewKeyEvent false
   if(key.up&&consumeOkUp&&key.action==InputAction.CONFIRM){consumeOkUp=false;if(!longOk){if(engine.replay==null){openSide()}else{val now=android.os.SystemClock.uptimeMillis();if(now-okTapAt<=350L){okTapAt=0L;engine.player.togglePlaybackIntent();notice="";openSide()}else{okTapAt=now;notice=if(engine.player.togglePlaybackIntent())"继续播放"else"已暂停"}}};longOk=false;return@onPreviewKeyEvent true}
+  // A118：换台键松手才真正落台；按住期间只在信息栏滚台名/编号。
+  if(!key.down&&zapDirection(key.action)!=null){engine.zapCommit();return@onPreviewKeyEvent true}
   if(!key.down){if(key.action==InputAction.LEFT||key.action==InputAction.RIGHT||key.action==InputAction.SEEK_FORWARD||key.action==InputAction.SEEK_BACKWARD)replayHold[0]=0;return@onPreviewKeyEvent false}
   if(key.down&&key.action!=InputAction.CONFIRM)okTapAt=0L
   if(key.action==InputAction.BACK){back();return@onPreviewKeyEvent true}
@@ -242,8 +244,8 @@ val digitCapacity=remember(app.channels.revision,app.channels.displayRevision){c
   if(key.space&&engine.replay!=null){if(!key.repeated)notice=if(engine.player.togglePlaybackIntent())"继续播放"else"已暂停";return@onPreviewKeyEvent true}
   if(key.digit==null)cancelPendingDigits()
   when(key.action){
-   InputAction.UP,InputAction.PREVIOUS_CHANNEL->{engine.zap(-1);true}
-   InputAction.DOWN,InputAction.NEXT_CHANNEL->{engine.zap(1);true}
+   InputAction.UP,InputAction.PREVIOUS_CHANNEL->{engine.zapScroll(-1);true}
+   InputAction.DOWN,InputAction.NEXT_CHANNEL->{engine.zapScroll(1);true}
    InputAction.LEFT,InputAction.RIGHT->{val direction=key.horizontal!!;if(engine.replay!=null){seekStep((if ((context as TvActivity).pointerNavigation) -direction else direction),key.repeated)}else if(engine.switchRoute(direction))notice=engine.routeLabel;true}
    InputAction.CONFIRM->{consumeOkUp=true;longOk=false;true}
    InputAction.PLAY_PAUSE->{notice=if(engine.player.togglePlaybackIntent())"继续播放"else"已暂停";true}
@@ -488,4 +490,17 @@ internal enum class BadgeTone{Neutral,Warm,Cool,Live}
  }else Box(modifier.height(height).then(if(bordered)Modifier.background(fill,shape).border(.75.dp,stroke,shape)else Modifier).padding(horizontal=horizontalPadding),contentAlignment=Alignment.Center){
   AppText(value,fontSize=fontSize,fontWeight=FontWeight.Bold,color=if(bordered)ink else if(onMedia)NextTvStyle.MediaMuted else NextTvStyle.Muted,maxLines=1,overflow=androidx.compose.ui.text.style.TextOverflow.Visible)
  }
+}
+
+/**
+ * A118：这几个按键是「按住连续切台」的入口。
+ *
+ * 换成 [PlaybackSession.zapScroll] 之后语义变成：按下（含重复）只滚信息栏的
+ * 台名与编号，松手（ACTION_UP）才调 [PlaybackSession.zapCommit] 真正落台，
+ * 所以按住一路滚到目标台时中间不会闪台。返回 null 表示不是换台键。
+ */
+private fun zapDirection(action:InputAction?):Int?=when(action){
+ InputAction.UP,InputAction.PREVIOUS_CHANNEL->-1
+ InputAction.DOWN,InputAction.NEXT_CHANNEL->1
+ else->null
 }

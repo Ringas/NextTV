@@ -28,6 +28,12 @@ internal object ZapBurstPolicy {
     const val BURST_HOLD_MILLIS = 600L
 
     /**
+     * 松手兜底：部分遥控/焦点切换会吞掉 ACTION_UP，按住期间一直没有松手事件时，
+     * 静默这么久就把当前滚到的台自己落下，绝不留在永远不播的滚动态。
+     */
+    const val HOLD_SAFETY_MILLIS = 1000L
+
+    /**
      * A120：合并步数不再封 8 步。
      *
      * 原来「长按到底最多只跳 8 个」是写死的常量；现在真实上限跟着频道表走：
