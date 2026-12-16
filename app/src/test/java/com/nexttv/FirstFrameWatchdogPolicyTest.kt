@@ -29,9 +29,12 @@ class FirstFrameWatchdogPolicyTest {
         // 短预算由硬上限兜底，零数据守卫保底 7 s。
         assertEquals(7_000L, FirstFrameWatchdogPolicy.zeroDataWaitMillis(4_000L))
         assertNull(FirstFrameWatchdogPolicy.failure(1_500L, 1_500L, 4_000L))
+        // 有字节在进来时硬等待放宽到 1.6 倍（4 s → 6.4 s），所以 4.2 s 还不算超时；
+        // 到 6.4 s 才是「一直在下数据但首帧没出来」。
+        assertNull(FirstFrameWatchdogPolicy.failure(4_200L, 900L, 4_000L))
         assertEquals(
             "FIRST_FRAME_OR_BUFFER_TIMEOUT",
-            FirstFrameWatchdogPolicy.failure(4_200L, 900L, 4_000L)?.code,
+            FirstFrameWatchdogPolicy.failure(6_400L, 900L, 4_000L)?.code,
         )
     }
 }

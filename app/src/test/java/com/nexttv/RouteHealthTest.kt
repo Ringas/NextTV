@@ -6,6 +6,7 @@ import com.nexttv.core.data.RouteHealth
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
+import org.junit.After
 import org.junit.Before
 import org.junit.Test
 
@@ -28,7 +29,12 @@ class RouteHealthTest {
     )
 
     @Before fun reset() {
+        RouteHealth.clock = { 0L }
         RouteHealth.clear()
+    }
+
+    @After fun tearDown() {
+        RouteHealth.clock = null
     }
 
     @Test fun singleRouteChannelDisappearsWhenItsOnlyRouteIsDead() {
@@ -51,15 +57,17 @@ class RouteHealthTest {
         assertEquals(listOf(ch), RouteHealth.displayChannels(listOf(ch), hideUnavailable = true))
     }
 
-    @Test fun temporaryFailureNeedsTwoProbesButRecoveryRestoresImmediately() {
+    @Test fun softFailureNeverHidesNoMatterHowOftenItRepeats() {
         val only = route(1)
         val ch = channel("slow", only)
-        RouteHealth.markProbeFailure(only, definitive = false, now = 1_000L)
-        assertTrue(RouteHealth.isChannelAvailable(ch))
-        RouteHealth.markProbeFailure(only, definitive = false, now = 2_000L)
-        assertFalse(RouteHealth.isChannelAvailable(ch))
-        RouteHealth.markProbeSuccess(only, now = 3_000L)
-        assertTrue(RouteHealth.isChannelAvailable(ch))
+        // 网关忙、超时、连不上：一律只算「这一次没成」，连打三次也不许藏台。
+        repeat(3) { i ->
+            RouteHealth.markProbeFailure(only, definitive = false, now = 1_000L + i * 1_000L)
+            assertEquals(RouteHealth.Status.SUSPECT, RouteHealth.status(only))
+            assertTrue(RouteHealth.isChannelAvailable(ch))
+        }
+        RouteHealth.markProbeSuccess(only, now = 9_000L)
+        assertEquals(RouteHealth.Status.AVAILABLE, RouteHealth.status(only))
     }
 
     @Test fun unknownRoutesStayVisibleUntilAProbeHidesThem() {
@@ -122,12 +130,35 @@ class RouteHealthTest {
         assertEquals(RouteHealth.Status.SUSPECT, RouteHealth.status(only))
         assertTrue(RouteHealth.isChannelAvailable(ch))
 
-        // A normal probe with a 5s budget is the first real confirmation. One
-        // timeout there keeps it visible; the second consecutive one hides it.
+        // 正常探测里的超时同样只是「这一次没成」：连超两次也不许藏台。
         RouteHealth.markProbeFailure(only, definitive = false, now = 8_000L)
-        assertTrue(RouteHealth.isChannelAvailable(ch))
         RouteHealth.markProbeFailure(only, definitive = false, now = 20_000L)
+        assertTrue(RouteHealth.isChannelAvailable(ch))
+        assertEquals(RouteHealth.Status.SUSPECT, RouteHealth.status(only))
+    }
+
+    @Test fun deadRouteComesBackAfterTenMinutes() {
+        val only = route(1)
+        val ch = channel("expire", only)
+        RouteHealth.markProbeFailure(only, definitive = true, now = 1_000L)
         assertFalse(RouteHealth.isChannelAvailable(ch))
+        // 判死只记 10 分钟：差 1 毫秒还是死的，到点立刻回「待定」。
+        val almost = 1_000L + RouteHealth.DEAD_TTL_MS - 1
+        assertEquals(RouteHealth.Status.UNAVAILABLE, RouteHealth.status(only, now = almost))
+        assertFalse(RouteHealth.isChannelAvailable(ch))
+        val expired = 1_000L + RouteHealth.DEAD_TTL_MS
+        assertEquals(RouteHealth.Status.UNKNOWN, RouteHealth.status(only, now = expired))
+        assertTrue(RouteHealth.isChannelAvailable(ch))
+        assertTrue(RouteHealth.displayChannels(listOf(ch), hideUnavailable = true).isNotEmpty())
+    }
+
+    @Test fun uhdRouteStaysVisibleEvenAfterHardError() {
+        val uhd = route(1).copy(resolution = "3840x2160")
+        val ch = channel("cctv4k", uhd)
+        RouteHealth.markProbeFailure(uhd, definitive = true, now = 1_000L)
+        // 4K/8K 单线路台不许因为一次判死就从频道表里消失。
+        assertTrue(RouteHealth.isChannelAvailable(ch))
+        assertEquals(RouteHealth.Status.SUSPECT, RouteHealth.status(uhd))
     }
 
     @Test fun lateProbeCannotOverridePlaybackSuccess() {
@@ -151,7 +182,7 @@ class RouteHealthTest {
         assertFalse(RouteHealth.isChannelAvailable(channel("clear", only)))
     }
 
-    @Test fun definitiveFailureHidesAtOnceButTimeoutsNeedTwoProbes() {
+    @Test fun onlyHardErrorsHideAndTimeoutsNeverDo() {
         val hard = route(1)
         val slow = route(2)
         val channel = channel("mix", hard, slow)
@@ -163,9 +194,11 @@ class RouteHealthTest {
         assertEquals(listOf(slow), RouteHealth.availableRoutes(channel.playbackRoutes))
         assertTrue(RouteHealth.isChannelAvailable(channel))
 
+        // 再多的软失败也不会把 slow 变成死线路。
         RouteHealth.markProbeFailure(slow, definitive = false, now = 2_000L)
-        assertEquals(RouteHealth.Status.UNAVAILABLE, RouteHealth.status(slow))
-        assertFalse(RouteHealth.isChannelAvailable(channel))
+        RouteHealth.markProbeFailure(slow, definitive = false, now = 3_000L)
+        assertEquals(RouteHealth.Status.SUSPECT, RouteHealth.status(slow))
+        assertTrue(RouteHealth.isChannelAvailable(channel))
     }
 
 }
