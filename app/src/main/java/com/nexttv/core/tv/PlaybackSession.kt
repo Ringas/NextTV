@@ -313,6 +313,9 @@ class PlaybackSession(private val context:Context,initial:Channel,private val sc
  internal val videoDecoderLabel get()=decoderName
  internal val audioDecoderLabel get()=audioDecoderName
  private var audioSoftwareDecoder=false
+ /** 音频是否被强制转成 PCM（诊断面板「输出方式」用）；4K 期间按 A215 不强制。 */
+ internal val audioPcmForced get()=pcmForced
+ internal val audioUsesSoftwareDecoder get()=audioSoftwareDecoder
  private var warmHits=0
  private var warmReadyHits=0
  private var warmMisses=0

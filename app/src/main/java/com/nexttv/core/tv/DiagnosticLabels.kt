@@ -84,3 +84,51 @@ internal fun failureDisplay(
         },
     )
 }
+
+/** 秒值按中文写：设计稿里是「1.2 秒」，不是「1.2 s」。 */
+internal fun secondsValue(ms: Long): String =
+    if (ms <= 0L) "—" else String.format(Locale.ROOT, "%.1f 秒", ms / 1000.0)
+
+/** 毫秒值：设计稿里是「180 ms」。 */
+internal fun millisValue(ms: Long): String =
+    if (ms <= 0L) "—" else "$ms ms"
+
+/** 画面比例：3840×2160 → 16:9。整数比不常见时退回一位小数的近似值。 */
+internal fun ratioLabel(width: Int, height: Int): String {
+    if (width <= 0 || height <= 0) return "—"
+    var a = width
+    var b = height
+    while (b != 0) {
+        val t = a % b
+        a = b
+        b = t
+    }
+    val g = if (a == 0) 1 else a
+    val w = width / g
+    val h = height / g
+    return if (w <= 32 && h <= 32) "$w:$h" else String.format(Locale.ROOT, "%.2f:1", width.toDouble() / height)
+}
+
+/**
+ * 失败原因归类的短说法：设计稿要求「源站故障 · 503 · 未出画」这种一眼能读的三段。
+ *
+ * 归类只做“观众该看的那一层”，不重复英文原文——原文留在长按复制的诊断文本里。
+ */
+internal data class FailureSummary(val category: String, val status: String?)
+
+internal fun failureSummary(code: String, message: String): FailureSummary {
+    val status = Regex("(?i)http\\s*(\\d{3})").find(message)?.groupValues?.get(1)
+        ?: Regex("\\b([45]\\d{2})\\b").find(code)?.groupValues?.get(1)
+    val category = when {
+        message.contains("解码") || code.startsWith("UNSUPPORTED_") || code.startsWith("UHD_") -> "设备不支持"
+        message.contains("超时") -> "连接超时"
+        message.contains("源站") -> "源站故障"
+        message.contains("失效") -> "地址失效"
+        message.contains("拒绝") || message.contains("登录") -> "线路受限"
+        message.contains("不是直播清单") || message.contains("不是可播放") -> "源返回异常"
+        message.contains("无法连接") -> "连不上源"
+        code.startsWith("BLANK_FRAME") -> "未出画"
+        else -> "播放失败"
+    }
+    return FailureSummary(category, status)
+}
