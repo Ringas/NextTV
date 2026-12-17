@@ -97,9 +97,10 @@ class StartupRoundTest {
         assertEquals("该设备不支持超高清，请换台或换线路", UhdNotice.deviceUnsupported(2160))
         assertEquals("该设备不支持超高清，请换台或换线路", UhdNotice.deviceUnsupported(4320))
         assertEquals("该设备不支持超高清，请换台或换线路", UhdNotice.EMULATOR_NO_PICTURE)
-        assertEquals("4K 起播比较慢，正在等", UhdNotice.waiting(2160))
-        assertEquals("8K 起播比较慢，正在等", UhdNotice.waiting(4320))
-        assertEquals("这条 4K 线路太慢，正在换一条", UhdNotice.routeSlow(2160))
+        assertEquals("4K 起播较慢，请稍候", UhdNotice.waiting(2160))
+        assertEquals("8K 起播较慢，请稍候", UhdNotice.waiting(4320))
+        assertEquals("4K 线路较慢，正在切换", UhdNotice.routeSlow(2160))
+        assertEquals("8K 线路较慢，正在切换", UhdNotice.routeSlow(4320))
         assertTrue(UhdNotice.isEightK(4320))
         assertFalse(UhdNotice.isEightK(2160))
     }

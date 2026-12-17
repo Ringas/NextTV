@@ -41,7 +41,7 @@ internal object FirstFrameWatchdogPolicy {
         if (sinceDataMillis >= zeroDataWait) {
             return Failure(
                 "FIRST_FRAME_NO_DATA",
-                "等待首帧或缓冲超时（上游 ${zeroDataWait / 1000} 秒无数据）",
+                "等待首帧超时（上游 ${zeroDataWait / 1000} 秒无数据）",
             )
         }
         // 字节一直在进来，说明这条路是活的，只是首帧还没出来。网关的
@@ -57,7 +57,7 @@ internal object FirstFrameWatchdogPolicy {
         if (elapsedMillis >= effective) {
             return Failure(
                 "FIRST_FRAME_OR_BUFFER_TIMEOUT",
-                "等待首帧或缓冲超时（已等待 ${effective / 1000} 秒）",
+                "等待首帧超时（已等待 ${effective / 1000} 秒）",
             )
         }
         return null

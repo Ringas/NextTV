@@ -13,6 +13,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusProperties
 import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.unit.dp
 
@@ -29,24 +30,25 @@ internal fun CategoryDialog(
     onDismiss: () -> Unit,
     onChoose: (String) -> Unit,
 ) {
+    val fontScale = LocalDensity.current.fontScale.coerceAtLeast(1f)
     val selected = choices.indexOfFirst { it.id == selectedId }.takeIf { it >= 0 } ?: 0
-    // The caller rebuilds `choices` on every recomposition, so the list identity can never
-    // be a remember key: it would rebuild the requesters and the list state each pass and
-    // leave the pending requestFocus() pointing at a node that is not attached yet.
-    val shape = remember(choices) { choices.map { it.id to it.count } }
-    val requests = remember(shape) { choices.associate { it.id to FocusRequester() } }
-    // Start the list already at the remembered group: no first-frame jump from the
-    // top of the sheet to a bottom selection when the dialog is reopened.
-    val listState: LazyListState = remember(shape, selectedId) {
-        LazyListState((selected - 1).coerceAtLeast(0))
+    // Only ids (not counts) define the row/focus identity. Channel counts can refresh while
+    // the sheet is open; rebuilding requesters/list state for that would reset focus and
+    // visibly bounce the list.
+    val ids = choices.map { it.id }
+    val requests = remember(ids) { choices.associate { it.id to FocusRequester() } }
+    // Start already at the remembered row: no first-frame jump from the top to a bottom
+    // selection, and no extra scrollToItem when the row is already visible.
+    val listState: LazyListState = remember(ids, selectedId) {
+        LazyListState(selected.coerceIn(0, choices.lastIndex.coerceAtLeast(0)))
     }
     // While the dialog window is picking its initial focus, only the remembered row is
     // focusable. Otherwise Android focuses the first row, the list snaps to the top and
     // the later requestFocus drags it back down — the visible up/down shake.
-    var focusReady by remember(shape, selectedId) { mutableStateOf(false) }
+    var focusReady by remember(ids, selectedId) { mutableStateOf(false) }
     val view = LocalView.current
     val inWindowModal = LocalInWindowModal.current
-    LaunchedEffect(shape, selectedId) {
+    LaunchedEffect(ids, selectedId) {
         awaitModalFocusWindow(view, inWindowModal)
         withFrameNanos {}
         val target = choices.getOrNull(selected)?.id
@@ -54,7 +56,9 @@ internal fun CategoryDialog(
             // The sheet is height-capped, so the remembered row may still be outside the
             // composed window on this frame. requestFocus() on an unattached requester
             // throws IllegalStateException, so retry a few frames instead of crashing.
-            runCatching { listState.scrollToItem(selected.coerceIn(0, choices.lastIndex)) }
+            if (listState.layoutInfo.visibleItemsInfo.none { it.index == selected }) {
+                runCatching { listState.scrollToItem(selected.coerceIn(0, choices.lastIndex)) }
+            }
             var tries = 0
             while (tries < 12 && runCatching { requests.getValue(target).requestFocus() }.isFailure) {
                 withFrameNanos {}
@@ -77,7 +81,7 @@ internal fun CategoryDialog(
             )
         }
         LazyColumn(
-            Modifier.fillMaxWidth().heightIn(max = 320.dp),
+            Modifier.fillMaxWidth().heightIn(max = (320f * fontScale).dp),
             state = listState,
         ) {
             itemsIndexed(choices, key = { _, choice -> choice.id }) { index, choice ->
@@ -98,7 +102,7 @@ internal fun CategoryDialog(
                     onClick = { onChoose(choice.id) },
                 ) {
                     Row(
-                        Modifier.fillMaxWidth().heightIn(min = 36.dp).padding(horizontal = 12.dp, vertical = 6.dp),
+                        Modifier.fillMaxWidth().heightIn(min = 36.dp * fontScale).padding(horizontal = 12.dp, vertical = 6.dp),
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
                         AppText(
@@ -122,7 +126,7 @@ internal fun CategoryDialog(
             Modifier.fillMaxWidth().padding(top = 10.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
-            AppText("确认进入分类", fontSize = InteractionStyle.captionSmall, color = NextTvStyle.Muted)
+            AppText("按 OK 进入分类", fontSize = InteractionStyle.captionSmall, color = NextTvStyle.Muted)
             Spacer(Modifier.weight(1f))
             AppText("长按无操作 · 返回关闭", fontSize = InteractionStyle.captionSmall, color = NextTvStyle.Muted)
         }

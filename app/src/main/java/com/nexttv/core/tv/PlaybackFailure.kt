@@ -65,45 +65,45 @@ internal fun playbackFailureMessage(error: Throwable, playerErrorCode: Int? = nu
     }
     if (status != null) {
         val reason = when (status) {
-            401 -> "这条线路需要登录验证"
-            403 -> "这条线路被拒绝访问"
-            404, 410 -> "这条线路的地址已失效"
-            429 -> "请求太频繁，稍后重试"
-            in 500..599 -> "源站异常，稍后重试"
+            401 -> "线路需要登录验证"
+            403 -> "线路拒绝访问"
+            404, 410 -> "线路地址已失效"
+            429 -> "请求过于频繁，请稍后重试"
+            in 500..599 -> "源站异常，请稍后重试"
             else -> "线路返回异常状态"
         }
         return "$reason（HTTP $status）"
     }
     return when {
-        causes.any { it is SourceTextError } -> "这条线路返回的不是直播清单"
-        causes.any { it is HttpsRequired } -> "已开启仅 HTTPS，请更换为加密线路或在设置中关闭该限制"
-        causes.any { it is UnsupportedPlaybackProtocol } -> "当前播放引擎仅支持 HTTP/HTTPS，暂不支持该线路协议"
+        causes.any { it is SourceTextError } -> "线路返回的不是直播清单"
+        causes.any { it is HttpsRequired } -> "已开启“仅 HTTPS”，请切换加密线路或关闭该限制"
+        causes.any { it is UnsupportedPlaybackProtocol } -> "播放引擎仅支持 HTTP/HTTPS，不支持此线路协议"
         causes.any { it is MalformedURLException } -> "播放地址格式无效"
         causes.any { it is UnknownHostException } -> "无法解析播放源域名"
         causes.any { it is SocketTimeoutException } -> "连接或读取播放源超时"
-        causes.any { it is SSLException } -> "播放源安全连接失败"
+        causes.any { it is SSLException } -> "播放源 HTTPS 连接失败"
         causes.any { it is ConnectException || it is NoRouteToHostException } -> "无法连接到播放源"
         else -> when (playerErrorCode) {
             PlaybackException.ERROR_CODE_TIMEOUT,
             PlaybackException.ERROR_CODE_IO_NETWORK_CONNECTION_TIMEOUT -> "连接或读取播放源超时"
             PlaybackException.ERROR_CODE_IO_NETWORK_CONNECTION_FAILED -> "无法连接到播放源"
             PlaybackException.ERROR_CODE_IO_BAD_HTTP_STATUS -> "播放源返回异常状态"
-            PlaybackException.ERROR_CODE_IO_INVALID_HTTP_CONTENT_TYPE -> "播放源返回的内容不是可播放的媒体"
+            PlaybackException.ERROR_CODE_IO_INVALID_HTTP_CONTENT_TYPE -> "播放源返回的内容无法播放"
             PlaybackException.ERROR_CODE_IO_FILE_NOT_FOUND -> "播放资源不存在"
-            PlaybackException.ERROR_CODE_IO_NO_PERMISSION -> "没有访问播放资源的权限"
+            PlaybackException.ERROR_CODE_IO_NO_PERMISSION -> "无权访问该播放资源"
             PlaybackException.ERROR_CODE_IO_CLEARTEXT_NOT_PERMITTED -> "设备不允许未加密的 HTTP 连接"
-            PlaybackException.ERROR_CODE_PARSING_CONTAINER_MALFORMED -> "这条线路返回的数据不完整或已损坏"
-            PlaybackException.ERROR_CODE_PARSING_MANIFEST_MALFORMED -> "这条线路返回的不是有效直播清单"
+            PlaybackException.ERROR_CODE_PARSING_CONTAINER_MALFORMED -> "线路数据不完整或已损坏"
+            PlaybackException.ERROR_CODE_PARSING_MANIFEST_MALFORMED -> "线路返回的直播清单无效"
             // 这两码原本说成「当前设备不支持该媒体或清单格式」，把上游给了一段
             // 错误文本、或清单里引用了不认识的封装，全推给了观众的设备。设备
             // 无解码器另有 DECODING_FORMAT_UNSUPPORTED 那条码，这里不该抢它的台词。
-            PlaybackException.ERROR_CODE_PARSING_CONTAINER_UNSUPPORTED -> "这条线路的封装格式无法解析"
-            PlaybackException.ERROR_CODE_PARSING_MANIFEST_UNSUPPORTED -> "这条线路的清单无法解析（可能不是直播流）"
+            PlaybackException.ERROR_CODE_PARSING_CONTAINER_UNSUPPORTED -> "线路封装格式无法解析"
+            PlaybackException.ERROR_CODE_PARSING_MANIFEST_UNSUPPORTED -> "线路清单无法解析（可能不是直播流）"
             PlaybackException.ERROR_CODE_DECODER_INIT_FAILED,
             PlaybackException.ERROR_CODE_DECODER_QUERY_FAILED,
             PlaybackException.ERROR_CODE_DECODING_FAILED -> "音视频解码失败"
             PlaybackException.ERROR_CODE_DECODING_FORMAT_EXCEEDS_CAPABILITIES,
-            PlaybackException.ERROR_CODE_DECODING_FORMAT_UNSUPPORTED -> "当前设备不支持该音视频编码"
+            PlaybackException.ERROR_CODE_DECODING_FORMAT_UNSUPPORTED -> "当前设备不支持此音视频编码"
             PlaybackException.ERROR_CODE_AUDIO_TRACK_INIT_FAILED,
             PlaybackException.ERROR_CODE_AUDIO_TRACK_WRITE_FAILED -> "音频输出失败"
             in 6000..6999 -> "受保护内容无法播放"
@@ -134,7 +134,7 @@ internal fun routeFailureMessage(
     routeCount <= 1 && !browsing && !searchPaused -> reason
     healthySibling -> PlaybackSession.MSG_ROUTE_UNAVAILABLE
     allProvenDead || allRoutesTried -> PlaybackSession.MSG_ALL_ROUTES_DEAD
-    browsing -> "$reason\n刚刚手动换台，未自动跳台"
+    browsing -> "$reason\n刚刚手动换台，未自动跳转"
     searchPaused -> "自动切换已暂停，可稍后重试\n$reason"
     else -> "$reason\n暂无可用频道"
 }

@@ -12,7 +12,7 @@ class PlaybackFailureTest {
     @Test
     fun resolvesHttpStatusFromNestedCause() {
         val error = IllegalStateException(StreamHttpStatusException(403))
-        assertEquals("这条线路被拒绝访问（HTTP 403）", playbackFailureMessage(error))
+        assertEquals("线路拒绝访问（HTTP 403）", playbackFailureMessage(error))
     }
 
     @Test

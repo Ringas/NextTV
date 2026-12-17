@@ -31,7 +31,7 @@ internal object PreloadActivity {
  val count:Int get()=active.get()
 }
 
-/** Two data loaders share the main playback looper/allocator. They do not create video decoders. */
+/** One data loader shares the main playback looper/allocator. It does not create video decoders. */
 internal class DataPreloadPool(private val context:Context) {
  // Playback buffer shape lives here too, so the diagnostics dialog reports the
  // same numbers the load control actually runs with.
@@ -75,7 +75,28 @@ internal class DataPreloadPool(private val context:Context) {
   .setTargetBufferBytes(32*1024*1024)
   .build()
  private val bufferMillis=PreloadPolicy.bufferMillis(memoryClass,lowRam)
- private val builders=mutableMapOf<Int,DefaultPreloadManager>()
+ private val lightBufferMillis=PreloadPolicy.lightBufferMillis(memoryClass,lowRam)
+ // 单槽：规范明确不做双槽。同一时刻只保留一个 DefaultPreloadManager，
+ // 相邻台的预热由 PlaybackPreloader 串行、错开 2 秒执行。
+ private var managerRef:DefaultPreloadManager?=null
+ private val manager:DefaultPreloadManager get()=managerRef?:buildManager().also{managerRef=it}
+ private fun buildManager():DefaultPreloadManager{
+  val control=TargetPreloadStatusControl<Int,DefaultPreloadManager.PreloadStatus>{kind->
+   when{
+    kind==KIND_DEEP&&bufferMillis>0L->DefaultPreloadManager.PreloadStatus.specifiedRangeLoaded(bufferMillis)
+    // 第 2 层：清单 + 开头一小段分片，不建完整会话。
+    kind==KIND_SHALLOW&&lightBufferMillis>0L->DefaultPreloadManager.PreloadStatus.specifiedRangeLoaded(lightBufferMillis)
+    else->DefaultPreloadManager.PreloadStatus.PRELOAD_STATUS_SOURCE_PREPARED
+   }
+  }
+  return DefaultPreloadManager.Builder(context,control).setPreloadLooper(looper).setLoadControl(loadControl)
+   .setRenderersFactory(DecoderCompatibility.renderers(context)).build().also{m->
+    m.addListener(object:PreloadManagerListener {
+     override fun onCompleted(mediaItem:MediaItem){entries.values.firstOrNull{it.item==mediaItem}?.let{it.ready=true;it.result.complete(null)}}
+     override fun onError(error:PreloadException){entries.values.firstOrNull{it.item==error.mediaItem}?.let{it.failed=true;it.result.complete(error)}}
+    })
+   }
+ }
  internal data class Entry(
   val channelId:String,
   val manager:DefaultPreloadManager,
@@ -91,24 +112,17 @@ internal class DataPreloadPool(private val context:Context) {
  }
  private val entries=linkedMapOf<String,Entry>()
  private var borrowed:Entry?=null
- private fun manager(slot:Int)=builders.getOrPut(slot){
-  val control=TargetPreloadStatusControl<Int,DefaultPreloadManager.PreloadStatus>{kind->
-   if(kind==KIND_DEEP&&bufferMillis>0L)DefaultPreloadManager.PreloadStatus.specifiedRangeLoaded(bufferMillis)
-   else DefaultPreloadManager.PreloadStatus.PRELOAD_STATUS_SOURCE_PREPARED
-  }
-  DefaultPreloadManager.Builder(context,control).setPreloadLooper(looper).setLoadControl(loadControl)
-   .setRenderersFactory(DecoderCompatibility.renderers(context)).build().also{m->
-    m.addListener(object:PreloadManagerListener {
-     override fun onCompleted(mediaItem:MediaItem){entries.values.firstOrNull{it.item==mediaItem}?.let{it.ready=true;it.result.complete(null)}}
-     override fun onError(error:PreloadException){entries.values.firstOrNull{it.item==error.mediaItem}?.let{it.failed=true;it.result.complete(error)}}
-    })
-   }
- }
- fun add(channelId:String,slot:Int,source:MediaSource,routeIndex:Int,deep:Boolean):Entry?{
+ fun add(channelId:String,source:MediaSource,routeIndex:Int,deep:Boolean,manifestOnly:Boolean=false):Entry?{
   if(channelId in entries)return null
-  val m=manager(slot)
+  val m=manager
   val hls=source.mediaItem.localConfiguration?.mimeType==com.nexttv.HLS_MIME
-  m.add(source,when{!deep->KIND_SHALLOW;hls->KIND_DEEP;else->KIND_SOURCE})
+  // manifestOnly：浅预热只停在“清单已准备”，不继续拉开头分片。
+  m.add(source,when{
+   !deep&&manifestOnly->KIND_SOURCE
+   !deep->KIND_SHALLOW
+   hls->KIND_DEEP
+   else->KIND_SOURCE
+  })
   val wrapped=m.getMediaSource(source.mediaItem)?:error("预热源创建失败")
   val entry=Entry(channelId,m,source.mediaItem,wrapped,routeIndex,deep)
   entries[channelId]=entry
@@ -148,5 +162,5 @@ internal class DataPreloadPool(private val context:Context) {
  fun deepCount()=entries.values.count{it.deep}
  fun shallowCount()=entries.values.count{!it.deep}
  fun size()=entries.size
- fun release(){clear();releaseBorrowed();builders.values.forEach{it.release()};builders.clear();thread.quitSafely()}
+ fun release(){clear();releaseBorrowed();runCatching{managerRef?.release()};managerRef=null;thread.quitSafely()}
 }

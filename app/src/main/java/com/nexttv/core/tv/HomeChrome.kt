@@ -29,18 +29,18 @@ internal fun homeEmptyMessage(
     hasLoadedChannels: Boolean,
     networkOffline: Boolean = false,
 ): String = when {
-    tab == 1 && favoritesEmpty -> "还没有收藏频道"
-    tab == 1 -> "收藏的频道暂不可用，请更新订阅"
-    noSources -> "当前无订阅"
+    tab == 1 && favoritesEmpty -> "暂无收藏频道"
+    tab == 1 -> "收藏频道暂不可用，请更新订阅"
+    noSources -> "暂无订阅"
     addingSubscription || updating -> "正在更新订阅…"
-    !anyEnabled -> "所有订阅均已停用"
-    hasLoadedChannels -> "当前分组下没有频道"
-    networkOffline -> "网络已断开，请连接网络后重试"
-    else -> "订阅暂无可用频道，请重试"
+    !anyEnabled -> "全部订阅已停用"
+    hasLoadedChannels -> "此分组暂无频道"
+    networkOffline -> "网络已断开，请检查网络后重试"
+    else -> "订阅暂无可用频道，请稍后重试"
 }
 
 internal fun homeEmptyHint(tab: Int, noSources: Boolean, favoritesEmpty: Boolean): String? = when {
-    tab == 1 && favoritesEmpty -> "在频道上长按可添加收藏"
+    tab == 1 && favoritesEmpty -> "长按频道可添加收藏"
     else -> null
 }
 
@@ -91,7 +91,7 @@ internal fun HomeHeader(
                 onClick = onCategoryClick
             ) {
                 Box(Modifier.heightIn(min = 34.dp).drawBehind{drawLine(NextTvStyle.Ivory.copy(alpha=.34f),Offset(0f,size.height-1.dp.toPx()),Offset(size.width,size.height-1.dp.toPx()),1.dp.toPx())}.padding(horizontal = 8.dp), contentAlignment = Alignment.Center) {
-                    AppText("分类  ›", color = NextTvStyle.Ivory, fontSize = InteractionStyle.body, maxLines = 1)
+                    AppText("分类 ›", color = NextTvStyle.Ivory, fontSize = InteractionStyle.body, maxLines = 1)
                 }
             }
         }

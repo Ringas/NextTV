@@ -15,6 +15,7 @@ import androidx.compose.ui.layout.onSizeChanged
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withTimeoutOrNull
 import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.foundation.gestures.LocalBringIntoViewSpec
 import androidx.compose.ui.input.pointer.*
 import androidx.compose.ui.input.key.*
 import kotlinx.coroutines.delay
@@ -77,6 +78,10 @@ object NextTvStyle {
  val PlayerProgressFill get()=tone(0xFFF3EFE6,0xFF24364D)
  val SpecNeutralFill get()=tone(0x14FFFFFF,0x121B2A3A)
  val SpecNeutralStroke get()=tone(0x26FFFFFF,0x2B1B2A3A)
+ // 播放详情底板：深色保持半透明白，浅色换成浅灰卡面与可见描边，避免白底上看不见分区。
+ val DetailCardFill get()=tone(0x0AFFFFFF,0xFFF7F8FA)
+ val DetailCardStroke get()=tone(0x0FFFFFFF,0xFFDCE3EC)
+ val DetailTrack get()=tone(0x14FFFFFF,0xFFE4E9F0)
  val SpecWarmFill get()=tone(0x1FFFF4D6,0xFFFFF1DF)
  val SpecWarmStroke get()=tone(0x4DFFCF80,0xFFE2A45D)
  val SpecWarmText get()=tone(0xFFF0D9A8,0xFF8A4B00)
@@ -230,10 +235,10 @@ internal val LocalSurfaceFocused=compositionLocalOf{false}
  }
 
 }
-@Composable fun TvButton(label:String,modifier:Modifier=Modifier,selected:Boolean=false,kind:String="text",enabled:Boolean=true,onFocus:(()->Unit)?=null,focusReturn:FocusRequester?=null,onClick:()->Unit){
+@Composable fun TvButton(label:String,modifier:Modifier=Modifier,selected:Boolean=false,kind:String="text",enabled:Boolean=true,onFocus:(()->Unit)?=null,focusReturn:FocusRequester?=null,horizontalPadding:Dp?=null,maxLines:Int=1,onClick:()->Unit){
  val bare=kind=="text"||kind=="danger"
  TvSurface(modifier.widthIn(min=if(bare)0.dp else if(kind=="chip")64.dp else 80.dp).heightIn(min=if(bare)32.dp else if(kind=="chip"||kind=="action")36.dp else 44.dp),kind,selected,onFocus,enabled=enabled,focusReturn=focusReturn,onClick=onClick){
-  Box(Modifier.align(Alignment.Center).padding(horizontal=if(bare)8.dp else if(kind=="chip")16.dp else 18.dp,vertical=if(bare)3.dp else if(kind=="action")5.dp else 9.dp),contentAlignment=Alignment.Center){AppText(label,textAlign=androidx.compose.ui.text.style.TextAlign.Center,fontSize=InteractionStyle.body,maxLines=1,overflow=androidx.compose.ui.text.style.TextOverflow.Ellipsis)}
+  Box(Modifier.align(Alignment.Center).padding(horizontal=horizontalPadding?:if(bare)8.dp else if(kind=="chip")16.dp else 18.dp,vertical=if(bare)3.dp else if(kind=="action")5.dp else 9.dp),contentAlignment=Alignment.Center){AppText(label,textAlign=androidx.compose.ui.text.style.TextAlign.Center,fontSize=InteractionStyle.body,maxLines=maxLines,overflow=androidx.compose.ui.text.style.TextOverflow.Ellipsis)}
  }
 }
 /**
@@ -341,6 +346,7 @@ internal val LocalStableDialogHost=staticCompositionLocalOf{false}
 
 @Composable fun TvDialog(title:String,onDismiss:()->Unit,onKeyboardDismiss:(()->Unit)?=null,width:Dp=520.dp,onKeyboardNavigate:((Int)->Boolean)?=null,keyboardSession:Int=0,denseLayout:Boolean=keyboardSession>0,titleScale:Float=1f,titleTrailing:(@Composable RowScope.()->Unit)?=null,bottomPadding:Dp?=null,content:@Composable ColumnScope.()->Unit){
  val embedded=LocalStableDialogHost.current
+ val fontScale=LocalDensity.current.fontScale.coerceAtLeast(1f)
  val inWindow=LocalInWindowModal.current||LocalModalController.current!=null
  val session=remember{DialogWindowSession()}
  DisposableEffect(Unit){onDispose{session.disposed=true}}
@@ -408,12 +414,22 @@ internal val LocalStableDialogHost=staticCompositionLocalOf{false}
    onDispose{if(window!=null&&window.callback===callback&&original!=null)window.callback=original}
   }
   androidx.activity.compose.BackHandler{if(imeHiding){if(imeSettled)latestDismiss()else dismissAfterIme=true}else if(imeVisible){hideInput()}else latestDismiss()}
-  Column(Modifier.semantics{isTraversalGroup=true;paneTitle=title}.onPreInterceptKeyBeforeSoftKeyboard{handleKey(it.nativeKeyEvent)}.onPreviewKeyEvent{handleKey(it.nativeKeyEvent)}.width(minOf(width,(androidx.compose.ui.platform.LocalConfiguration.current.screenWidthDp.dp-48.dp).coerceAtLeast(240.dp))).heightIn(max=(androidx.compose.ui.platform.LocalConfiguration.current.screenHeightDp.dp-(if(dense)8.dp else 48.dp)).coerceIn(120.dp,480.dp)).then(if(embedded)Modifier else Modifier.dialogSurface(RoundedCornerShape(InteractionStyle.panelRadius))).padding(start=if(dense)12.dp else 22.dp,top=if(dense)12.dp else 22.dp,end=if(dense)12.dp else 22.dp,bottom=bottomPadding?:if(dense)12.dp else 22.dp),verticalArrangement=Arrangement.spacedBy(if(dense)6.dp else 10.dp)){
-   if(title.isNotBlank())Row(Modifier.fillMaxWidth(),verticalAlignment=Alignment.Top){
-    AppText(title,Modifier.weight(1f).semantics{heading()},color=NextTvStyle.Text,fontSize=InteractionStyle.heading*titleScale,fontWeight=FontWeight.Bold,maxLines=2,overflow=androidx.compose.ui.text.style.TextOverflow.Ellipsis)
-    titleTrailing?.invoke(this)
+  // 弹窗里的选项列表通常只有几行：用最小可见滚动，避免全局"第二行锚点"在上下移动焦点时
+  // 把整列选项反复推来推去，看起来像列表/备选项在抖。
+  CompositionLocalProvider(LocalBringIntoViewSpec provides MinimalFocusVisibility){
+   val screenConfig=androidx.compose.ui.platform.LocalConfiguration.current
+   val outerPad=(if(dense)12f else 22f)*fontScale
+   val gap=(if(dense)6f else 10f)*fontScale
+   val availableHeight=(screenConfig.screenHeightDp.dp-(if(dense)8.dp else 48.dp)).coerceAtLeast(120.dp)
+   val dialogMaxHeight=minOf(availableHeight,480.dp*fontScale)
+   val dialogMaxWidth=(screenConfig.screenWidthDp.dp-48.dp).coerceAtLeast(240.dp)
+   Column(Modifier.semantics{isTraversalGroup=true;paneTitle=title}.onPreInterceptKeyBeforeSoftKeyboard{handleKey(it.nativeKeyEvent)}.onPreviewKeyEvent{handleKey(it.nativeKeyEvent)}.width(minOf(width*fontScale,dialogMaxWidth)).heightIn(max=dialogMaxHeight).then(if(embedded)Modifier else Modifier.dialogSurface(RoundedCornerShape(InteractionStyle.panelRadius))).padding(start=outerPad.dp,top=outerPad.dp,end=outerPad.dp,bottom=bottomPadding?:outerPad.dp),verticalArrangement=Arrangement.spacedBy(gap.dp)){
+    if(title.isNotBlank())Row(Modifier.fillMaxWidth(),verticalAlignment=Alignment.Top){
+     AppText(title,Modifier.weight(1f).semantics{heading()},color=NextTvStyle.Text,fontSize=InteractionStyle.heading*titleScale,fontWeight=FontWeight.Bold,maxLines=2,overflow=androidx.compose.ui.text.style.TextOverflow.Ellipsis)
+     titleTrailing?.invoke(this)
+    }
+    content()
    }
-   content()
   }
  }
  val align=if(denseLayout)Alignment.TopCenter else Alignment.Center

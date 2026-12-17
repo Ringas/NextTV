@@ -75,6 +75,7 @@ internal class AspectRatioVideoLayout(context: Context) : FrameLayout(context) {
             if (hostMode == true) return
             hostMode = null
             syncHost()
+            applyFrameRateHint(force = true)
         }
         override fun surfaceChanged(holder: SurfaceHolder, format: Int, width: Int, height: Int) {}
         override fun surfaceDestroyed(holder: SurfaceHolder) {
@@ -147,6 +148,9 @@ internal class AspectRatioVideoLayout(context: Context) : FrameLayout(context) {
 
     /** A103：本条线路已确认的超高清尺寸，钉住 holder，换线路也不松手。 */
     private var pinnedSize: Pair<Int, Int>? = null
+    /** 视频帧率提示：只影响视频层呈现节奏，不改电视整体显示模式。 */
+    private var frameRateHint = 0f
+    private var appliedFrameRate: Float? = null
     /**
      * A229：最近一次真正下发给 holder 的固定尺寸（null = 布局尺寸）。
      * 同一尺寸只下发一次——configure()/syncHost()/surfaceCreated()/setVideoSize()
@@ -191,6 +195,50 @@ internal class AspectRatioVideoLayout(context: Context) : FrameLayout(context) {
      * TextureView) right at the moment the first frames arrive. On software and
      * emulator paths that swap is where the picture went black.
      */
+    /**
+     * 给视频层一个帧率提示（API 30+ 的 Surface.setFrameRate）。
+     *
+     * 不切 Android 显示模式，也不重建 SurfaceView：只是告诉系统/电视芯片
+     * “这条视频是 50fps/25fps”，让视频合成按源帧率匹配节奏，避免 50fps
+     * 硬塞进 60Hz 时出现节奏不均。电视不支持时接口本身是空操作。
+     */
+    fun setFrameRateHint(rate: Float) {
+        val next = if (rate.isFinite() && rate > 0f) rate else 0f
+        if (frameRateHint == next) return
+        frameRateHint = next
+        android.util.Log.i("ZapDisplay", "setFrameRateHint=$next")
+        applyFrameRateHint(force = true)
+    }
+
+    private fun applyFrameRateHint(force: Boolean = false) {
+        if (hostMode == true) {
+            android.util.Log.i("ZapDisplay", "skip frameRate hint=$frameRateHint host=texture")
+            return
+        }
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.R) return
+        val target = surface.holder.surface
+        if (!target.isValid) {
+            android.util.Log.i("ZapDisplay", "defer frameRate hint=$frameRateHint invalid surface")
+            appliedFrameRate = null
+            return
+        }
+        if (!force && appliedFrameRate == frameRateHint) return
+        runCatching {
+            if (frameRateHint > 0f) {
+                target.setFrameRate(frameRateHint, android.view.Surface.FRAME_RATE_COMPATIBILITY_FIXED_SOURCE)
+            } else if (appliedFrameRate != null) {
+                // clearFrameRate() 是 API 34 才有的；Android 11 只能把帧率提示归零。
+                if (Build.VERSION.SDK_INT >= 34) target.clearFrameRate()
+                else target.setFrameRate(0f, android.view.Surface.FRAME_RATE_COMPATIBILITY_DEFAULT)
+            }
+        }.onSuccess {
+            appliedFrameRate = frameRateHint
+            android.util.Log.i("ZapDisplay", "surface frameRate=${frameRateHint} host=surface")
+        }.onFailure {
+            android.util.Log.w("ZapDisplay", "surface frameRate=${frameRateHint} failed=${it.message}")
+        }
+    }
+
     fun configure(force: Boolean, preferTextureHost: Boolean, resize: Int, aspect: Float, pin: Pair<Int, Int>? = null) {
         val nextPin = pin?.takeIf { force && it.first > 0 && it.second > 0 }
         // 幂等：AndroidView.update 每次重组都会调（时钟、OSD、焦点变化）。每次都
@@ -395,6 +443,14 @@ internal class AspectRatioVideoLayout(context: Context) : FrameLayout(context) {
         videoWidth = 0
         videoHeight = 0
         pinnedSize = null
+        frameRateHint = 0f
+        if (appliedFrameRate != null) {
+            runCatching {
+                if (Build.VERSION.SDK_INT >= 34) surface.holder.surface.clearFrameRate()
+                else surface.holder.surface.setFrameRate(0f, android.view.Surface.FRAME_RATE_COMPATIBILITY_DEFAULT)
+            }
+        }
+        appliedFrameRate = null
         applyPin(null, "release")
     }
 
@@ -468,6 +524,7 @@ internal class AspectRatioVideoLayout(context: Context) : FrameLayout(context) {
         } else {
             runCatching { player.clearVideoTextureView(texture) }
             runCatching { player.setVideoSurfaceView(surface) }
+            applyFrameRateHint(force = true)
         }
         applyHostVisibility()
         requestLayout()

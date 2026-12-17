@@ -31,13 +31,13 @@ class App : Application() {
     private var epgJob:Job?=null
     fun refreshSources(){if(updatingAll)return;sourceJob?.cancel();sourceJob=workScope.launch{
         sourceStatus="正在更新订阅…"
-        try{val result=channels.refreshAll();sourceStatus=result.storageWarning.ifBlank{"${result.ok} 个成功，${result.failed} 个失败"};if(prefs.autoUpdateEpg)epg.refresh()}
-        catch(e:CancellationException){throw e}catch(_:Exception){sourceStatus="订阅更新失败，已保留缓存"}
+        try{val result=channels.refreshAll();sourceStatus=result.storageWarning.ifBlank{"成功 ${result.ok} · 失败 ${result.failed}"};if(prefs.autoUpdateEpg)epg.refresh()}
+        catch(e:CancellationException){throw e}catch(_:Exception){sourceStatus="订阅更新失败，已保留原有缓存"}
     }}
     fun refreshEpg(){if(epgUpdating||updatingAll)return;epgUpdating=true;epgJob=workScope.launch{
         epgStatus="正在更新节目单…"
         try{val ok=epg.refresh(true);epgStatus=epg.lastError.ifBlank{if(ok)"节目单已更新"else"节目单更新失败"}}
-        catch(e:CancellationException){throw e}catch(_:Exception){epgStatus="节目单更新失败，已保留缓存"}
+        catch(e:CancellationException){throw e}catch(_:Exception){epgStatus="节目单更新失败，已保留原有缓存"}
         finally{epgUpdating=false}
     }}
     /** Explicit manual update always refreshes both stages, independent of automatic preferences. */
@@ -48,12 +48,12 @@ class App : Application() {
             try {
                 sourceJob?.join();epgJob?.join()
                 updateStatus="正在更新订阅…"
-                var sourceResult="订阅更新失败，已保留缓存"
-                try { val result=channels.refreshAll();sourceResult=if(channels.sources.none{it.enabled})"尚无启用的订阅"else result.storageWarning.ifBlank{"订阅 ${result.ok} 个成功，${result.failed} 个失败"} }
+                var sourceResult="订阅更新失败，已保留原有缓存"
+                try { val result=channels.refreshAll();sourceResult=if(channels.sources.none{it.enabled})"暂无已启用订阅"else result.storageWarning.ifBlank{"订阅更新：成功 ${result.ok} · 失败 ${result.failed}"} }
                 catch(e:CancellationException){throw e}catch(_:Exception){}
                 sourceStatus=sourceResult
                 updateStatus="正在更新节目单…"
-                var guideResult="节目单更新失败，已保留缓存"
+                var guideResult="节目单更新失败，已保留原有缓存"
                 try {val ok=epg.refresh(true);guideResult=epg.lastError.ifBlank{if(ok)"节目单已更新"else"节目单未更新"}}
                 catch(e:CancellationException){throw e}catch(_:Exception){}
                 epgStatus=guideResult
@@ -66,7 +66,7 @@ class App : Application() {
         val previousCrashHandler=Thread.getDefaultUncaughtExceptionHandler()
         Thread.setDefaultUncaughtExceptionHandler { thread,error ->
             try { java.io.File(filesDir,"last-crash.txt").writeText(
-                "Next TV ${com.nexttv.BuildConfig.VERSION_NAME} | Android ${android.os.Build.VERSION.RELEASE} | ${android.os.Build.MANUFACTURER} ${android.os.Build.MODEL} | ${java.util.Date()}\n"+
+                "NextTV ${com.nexttv.BuildConfig.VERSION_NAME} | Android ${android.os.Build.VERSION.RELEASE} | ${android.os.Build.MANUFACTURER} ${android.os.Build.MODEL} | ${java.util.Date()}\n"+
                 com.nexttv.core.data.redactSensitive(android.util.Log.getStackTraceString(error)).take(64000)) } catch(_:Exception) {}
             previousCrashHandler?.uncaughtException(thread,error)
         }

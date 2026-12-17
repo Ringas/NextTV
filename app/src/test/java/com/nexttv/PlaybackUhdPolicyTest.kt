@@ -3,6 +3,8 @@ package com.nexttv
 import com.nexttv.core.tv.ASPECT_FILL
 import com.nexttv.core.tv.ASPECT_ORIGINAL
 import com.nexttv.core.tv.AspectRatioVideoLayout
+import com.nexttv.core.tv.UhdCollapseAction
+import com.nexttv.core.tv.UhdCollapsePolicy
 import com.nexttv.core.tv.isUhdVideo
 import com.nexttv.core.tv.playerResizeMode
 import org.junit.Assert.assertEquals
@@ -26,5 +28,62 @@ class PlaybackUhdPolicyTest {
 
     @Test fun originalStillUsesFitWithSurface() {
         assertEquals(AspectRatioVideoLayout.RESIZE_FIT, playerResizeMode(ASPECT_ORIGINAL, true))
+    }
+
+    @Test fun uhdCollapseBurstNeeds40DroppedFramesWithin3s() {
+        assertTrue(UhdCollapsePolicy.isCollapseBurst(40, 3_000))
+        assertTrue(UhdCollapsePolicy.isCollapseBurst(55, 1_200))
+        assertFalse(UhdCollapsePolicy.isCollapseBurst(39, 3_000))
+        assertFalse(UhdCollapsePolicy.isCollapseBurst(40, 3_001))
+    }
+
+    @Test fun uhdCollapseUsesThreePlaneRecoveriesThenDowngrades() {
+        for (done in 0 until UhdCollapsePolicy.MAX_PLANE_RECOVERIES) {
+            assertEquals(
+                UhdCollapseAction.PLANE_RECOVERY,
+                UhdCollapsePolicy.decide(
+                    uhd = true, foreground = true, replay = false,
+                    bufferedMs = 5_000, sinceLastMs = 8_000,
+                    planeRecoveries = done, alreadyDowngraded = false,
+                ),
+            )
+        }
+        assertEquals(
+            UhdCollapseAction.DOWNGRADE,
+            UhdCollapsePolicy.decide(
+                uhd = true, foreground = true, replay = false,
+                bufferedMs = 5_000, sinceLastMs = 8_000,
+                planeRecoveries = UhdCollapsePolicy.MAX_PLANE_RECOVERIES,
+                alreadyDowngraded = false,
+            ),
+        )
+        assertEquals(
+            UhdCollapseAction.NONE,
+            UhdCollapsePolicy.decide(
+                uhd = true, foreground = true, replay = false,
+                bufferedMs = 5_000, sinceLastMs = 8_000,
+                planeRecoveries = UhdCollapsePolicy.MAX_PLANE_RECOVERIES,
+                alreadyDowngraded = true,
+            ),
+        )
+    }
+
+    @Test fun uhdCollapseGuardSkipsCooldownLowBufferAndIneligibleStates() {
+        fun decide(
+            uhd: Boolean = true,
+            foreground: Boolean = true,
+            replay: Boolean = false,
+            bufferedMs: Long = 5_000,
+            sinceLastMs: Long = 8_000,
+        ) = UhdCollapsePolicy.decide(
+            uhd = uhd, foreground = foreground, replay = replay,
+            bufferedMs = bufferedMs, sinceLastMs = sinceLastMs,
+            planeRecoveries = 0, alreadyDowngraded = false,
+        )
+        assertEquals(UhdCollapseAction.NONE, decide(uhd = false))
+        assertEquals(UhdCollapseAction.NONE, decide(foreground = false))
+        assertEquals(UhdCollapseAction.NONE, decide(replay = true))
+        assertEquals(UhdCollapseAction.NONE, decide(bufferedMs = 2_999))
+        assertEquals(UhdCollapseAction.NONE, decide(sinceLastMs = 7_999))
     }
 }

@@ -84,7 +84,7 @@ internal class SubscriptionRefresh(
             return RefreshOutcome(source, previous.ifEmpty { cache.readSourceCache(source.id, source.url).orEmpty() },
                 null, false, "", null, skipped = true)
         }
-        onProgress("正在更新 ${source.name} …")
+        onProgress("正在更新 ${source.name}…")
         val result = fetchAndParse(source, ImportPolicy.IMPORT_MS)
         val file = result.staged
         return if (file != null) {
@@ -127,7 +127,7 @@ internal class SubscriptionRefresh(
                 }
                 keep = parsed.channels.isNotEmpty()
                 ParseOutcome(parsed.channels, stage.takeIf { keep },
-                    if (keep) "" else "解析到 0 个频道", parsed.epgUrl, parsed.skippedUnsupported, parsed.duplicates)
+                    if (keep) "" else "未解析到频道", parsed.epgUrl, parsed.skippedUnsupported, parsed.duplicates)
             }
         } catch (e: CancellationException) {
             throw e

@@ -95,7 +95,7 @@ import com.nexttv.observeGridDraws
  var homeNoticeEpoch by ui.homeNoticeEpoch
  var restoringHome by ui.restoringHome
  var homeNotice by ui.homeNotice
- LaunchedEffect(channelDigits,playing,sources,dialog,tab,app.channels.displayRevision){if(playing!=null||sources||dialog.isNotBlank()||tab !in 0..1){channelDigits=""}else if(channelDigits.isNotBlank()){val pending=channelDigits;val pendingRevision=app.channels.revision;delay(CHANNEL_DIGIT_WAIT_MS);if(channelDigits!=pending)return@LaunchedEffect;if(!digitLifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED)||playing!=null||sources||dialog.isNotBlank()||tab !in 0..1||app.channels.revision!=pendingRevision){channelDigits="";return@LaunchedEffect};val target=app.channels.displayChannels.firstOrNull{it.number==channelDigits.toIntOrNull()};channelDigits="";if(target!=null)playing=target else{homeNotice="没有该频道";homeNoticeEpoch++}}}
+ LaunchedEffect(channelDigits,playing,sources,dialog,tab,app.channels.displayRevision){if(playing!=null||sources||dialog.isNotBlank()||tab !in 0..1){channelDigits=""}else if(channelDigits.isNotBlank()){val pending=channelDigits;val pendingRevision=app.channels.revision;delay(CHANNEL_DIGIT_WAIT_MS);if(channelDigits!=pending)return@LaunchedEffect;if(!digitLifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED)||playing!=null||sources||dialog.isNotBlank()||tab !in 0..1||app.channels.revision!=pendingRevision){channelDigits="";return@LaunchedEffect};val target=app.channels.displayChannels.firstOrNull{it.number==channelDigits.toIntOrNull()};channelDigits="";if(target!=null)playing=target else{homeNotice="未找到该频道";homeNoticeEpoch++}}}
  val exitGate=remember{ExitConfirmation()}
  val settingsNavigation=remember{SettingsNavigation()}
  var settingsRestore by ui.settingsRestore
@@ -122,9 +122,9 @@ import com.nexttv.observeGridDraws
   status="正在更新订阅…"
   val result=try{app.channels.refreshAll(){status=it}}
   catch(e:CancellationException){throw e}
-  catch(e:Exception){status="订阅更新失败，已保留缓存";return@launch}
-  revision++;status="订阅更新：${result.ok} 个成功，${result.failed} 个失败"
-  result.storageWarning.takeIf{it.isNotBlank()}?.let{status="订阅更新：$it"}
+  catch(e:Exception){status="订阅更新失败，已保留原有缓存";return@launch}
+  revision++;status="订阅更新完成：成功 ${result.ok}，失败 ${result.failed}"
+  result.storageWarning.takeIf{it.isNotBlank()}?.let{status="订阅更新提示：$it"}
   onChannelsUpdated?.invoke();if(app.prefs.autoUpdateEpg) {app.epg.refresh();revision++}
  }}
  LaunchedEffect(cacheReady){if(!cacheReady)return@LaunchedEffect;app.prefs.selectedGroup="";launch{
@@ -268,7 +268,7 @@ import com.nexttv.observeGridDraws
    sources->closeSources()
    returningToTop->Unit
    navFocused&&tab in 0..1&&(grid.firstVisibleItemIndex>0||grid.firstVisibleItemScrollOffset>0)->returnTop()
-   navFocused->{if(exitGate.press(android.os.SystemClock.elapsedRealtime()))onExit()else{homeNoticeEpoch++;homeNotice="再按一次退出"}}
+   navFocused->{if(exitGate.press(android.os.SystemClock.elapsedRealtime()))onExit()else{homeNoticeEpoch++;homeNotice="再按一次退出应用"}}
    tab in 0..1&&(grid.firstVisibleItemIndex>0||grid.firstVisibleItemScrollOffset>0||all.indexOfFirst{it.id==restoreId}>=columns)->returnTop()
    else->focusNav()
   }
@@ -391,7 +391,7 @@ import com.nexttv.observeGridDraws
     else->{
      HomeHeader(
       title=if(tab==1)"我的收藏"else if(group.isBlank())"全部频道"else group,
-      subtitle=if(!cacheReady)"正在读取频道…" else "共 ${all.size} 个频道"+if(app.updatingAll)" · 更新中"else"",
+      subtitle=if(!cacheReady)"正在加载频道…" else "共 ${all.size} 个频道"+if(app.updatingAll)" · 更新中"else"",
       showCategory=tab==0&&cacheReady&&!noSources,
       first=first,navUp=nav[tab],
       categoryDown=if(all.isEmpty())emptyAction else FocusRequester.Cancel,
@@ -446,7 +446,7 @@ import com.nexttv.observeGridDraws
   onSubscription={input->
    val parsed=runCatching{parseNamedSubscriptionAddress(input)}.getOrNull()
    val duplicate=parsed?.let{address->app.channels.sources.firstOrNull{it.url==address.url}}
-   if(duplicate!=null){dialog="";homeNotice="该订阅已存在：${duplicate.name}";homeNoticeEpoch++}
+   if(duplicate!=null){dialog="";homeNotice="订阅已存在：${duplicate.name}";homeNoticeEpoch++}
    else{
    val source=subscriptionFromAddress(input,app.channels.sources)
    scope.launch{

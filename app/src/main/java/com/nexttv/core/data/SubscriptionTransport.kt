@@ -19,7 +19,7 @@ internal class SubscriptionTransport(private val context: Context, private val p
             }
         }
         val raw = src.url.trim()
-        if (prefs.httpsOnly && raw.startsWith("http://", true)) throw IOException("已开启仅 HTTPS，拒绝该订阅地址")
+        if (prefs.httpsOnly && raw.startsWith("http://", true)) throw IOException("已开启“仅 HTTPS”，已拒绝该订阅地址")
         if (raw.startsWith("content://")) {
             write(context.contentResolver.openInputStream(raw.toUri()) ?: throw IOException("无法读取本地文件"))
             return

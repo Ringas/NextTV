@@ -98,8 +98,8 @@ class EpgRepository(private val context: Context, private val prefs: Prefs) {
     val hasData:Boolean get()=loaded
     suspend fun refresh(force:Boolean=false):Boolean=refreshLock.withLock{withContext(Dispatchers.IO){
         val manual=prefs.epgUrl;val requested=urls()
-        if(requested.size>16){lastError="节目单来源超过16个，请减少后重试";return@withContext false}
-        if(requested.isEmpty()){updateState();lastError="没有单独订阅或播放源内置节目单";return@withContext false}
+        if(requested.size>16){lastError="节目单来源超过 16 个，请精简后重试";return@withContext false}
+        if(requested.isEmpty()){updateState();lastError="没有独立节目单来源或内置节目单";return@withContext false}
         if(requested.any{!feeds.containsKey(it)})loadCache()
         val outcomes=coroutineScope{
             val gate=Semaphore(EPG_CONCURRENCY)
@@ -126,7 +126,7 @@ class EpgRepository(private val context: Context, private val prefs: Prefs) {
                 val meta=readMeta(url)
                 val opened=open(url,budget,meta)?:error("无法打开节目单")
                 if(opened.notModified){
-                    val previous=cached?:error("服务器返回 304，但本地没有节目单缓存")
+                    val previous=cached?:error("服务器返回 304，但本地无节目单缓存")
                     val value=Feed(previous.parsed,System.currentTimeMillis())
                     synchronized(feeds){feeds[url]=value}
                     // 304 only needs a fresh validation timestamp. Rewriting the
@@ -169,7 +169,7 @@ class EpgRepository(private val context: Context, private val prefs: Prefs) {
     }
 
     private fun open(url: String,budget:ImportBudget,meta:CacheMeta?): OpenFeed? {
-        if (prefs.httpsOnly && url.startsWith("http://", true)) throw IllegalStateException("已开启仅 HTTPS，拒绝该节目单地址")
+        if (prefs.httpsOnly && url.startsWith("http://", true)) throw IllegalStateException("已开启“仅 HTTPS”，已拒绝该节目单地址")
         if (url.startsWith("content://") || url.startsWith("/") || url.startsWith("file:")) {
             val u = url.removePrefix("file://")
             return OpenFeed(if (u.startsWith("content://")) {

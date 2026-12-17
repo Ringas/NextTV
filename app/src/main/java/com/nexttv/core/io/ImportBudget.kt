@@ -37,7 +37,7 @@ class ImportBudget(private val label:String,private val timeoutMs:Long=ImportPol
  @Volatile private var aborted=false
  private fun expired()=(System.nanoTime()-start)/1_000_000>=timeoutMs
  private val watchdog=timer.scheduleWithFixedDelay({if(!closed&&!aborted&&(expired()||cancelled())){aborted=true;closeStreams()}},100,100,TimeUnit.MILLISECONDS)
- fun check(){if(cancelled()||Thread.currentThread().isInterrupted)throw CancellationException("$label 已取消");if(expired())throw ImportLimitException("$label 超过处理时限")}
+ fun check(){if(cancelled()||Thread.currentThread().isInterrupted)throw CancellationException("$label 已取消");if(expired())throw ImportLimitException("$label 处理超时")}
  fun watch(close:()->Unit){synchronized(closers){closers.add(close)};check()}
  private fun closeStreams(){val all=synchronized(closers){closers.toList()};all.forEach{runCatching{it()}}}
  fun input(input:InputStream,limit:Long):InputStream {watch{input.close()};return object:FilterInputStream(input){

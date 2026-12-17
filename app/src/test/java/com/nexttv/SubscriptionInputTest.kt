@@ -92,7 +92,7 @@ class SubscriptionInputTest {
             val page=request(server.url).second
             assertTrue(page.contains("XMLTV 节目单地址"));assertTrue(page.contains("guide.xml"));assertFalse(page.contains("M3U 订阅地址"))
             val response=request(server.url,"url="+URLEncoder.encode("http://example.test/guide.xml.gz?key=abc","UTF-8"))
-            assertEquals(200,response.first);assertTrue(response.second.contains("确认更新节目单"))
+            assertEquals(200,response.first);assertTrue(response.second.contains("确认更新"))
         }
     }
     @Test fun lanAddressHasNoPathSuffix() {

@@ -37,7 +37,7 @@ import kotlinx.coroutines.*
  var address by remember{mutableStateOf("")};var status by remember{mutableStateOf("")};var error by remember{mutableStateOf("")}
  DisposableEffect(owner){val observer=LifecycleEventObserver{_,event->if(event==Lifecycle.Event.ON_STOP&&LaunchPolicy.resetOnReturn(context)){serverRef.getAndSet(null)?.close();dismiss()}};owner.lifecycle.addObserver(observer);onDispose{owner.lifecycle.removeObserver(observer);serverRef.getAndSet(null)?.close()}}
  LaunchedEffect(Unit){var server:SubscriptionInputServer?=null
-  try{withContext(Dispatchers.IO){server=SubscriptionInputServer(subscriptionLanAddress(),epgInput=epg,namedInput=!epg,simpleAddress=true){received->scope.launch{draft=received;status="已收到手机输入，请确认$action";error=""}};serverRef.set(server)};if(LaunchPolicy.resetOnReturn(context)&&!owner.lifecycle.currentState.isAtLeast(Lifecycle.State.STARTED))throw CancellationException("Input page backgrounded");address=server!!.url;delay(300000);address="";status="二维码已过期，请返回后重新打开"}
+  try{withContext(Dispatchers.IO){server=SubscriptionInputServer(subscriptionLanAddress(),epgInput=epg,namedInput=!epg,simpleAddress=true){received->scope.launch{draft=received;status="已收到手机输入，请确认$action";error=""}};serverRef.set(server)};if(LaunchPolicy.resetOnReturn(context)&&!owner.lifecycle.currentState.isAtLeast(Lifecycle.State.STARTED))throw CancellationException("Input page backgrounded");address=server!!.url;delay(300000);address="";status="二维码已过期，请返回并重新打开"}
   catch(e:CancellationException){throw e}catch(_:Exception){status="扫码服务不可用，可直接输入地址"}
   finally{server?.close()}
  }
@@ -52,10 +52,10 @@ import kotlinx.coroutines.*
    TvInputField(draft,{draft=it;error=""},fieldLabel,m.focusRequester(input).onFocusChanged{if(!it.isFocused)editing=false}.focusProperties{up=FocusRequester.Cancel;down=confirmFocus;next=confirmFocus;previous=confirmFocus}.onPreviewKeyEvent{e->if(!editing&&TvInput.action(e.nativeKeyEvent.keyCode)==InputAction.DOWN&&e.nativeKeyEvent.action==android.view.KeyEvent.ACTION_DOWN){confirmFocus.requestFocus();true}else if(TvInput.confirm(e.nativeKeyEvent.keyCode,includeSpace=!editing)&&e.nativeKeyEvent.action==android.view.KeyEvent.ACTION_DOWN){editing=true;true}else false}.pointerInput(Unit){awaitEachGesture{awaitFirstDown(requireUnconsumed=false);editing=true;waitForUpOrCancellation()}},singleLine=true,readOnly=!editing,keyboardOptions=androidx.compose.foundation.text.KeyboardOptions(showKeyboardOnFocus=false))
   }
   val confirmButton:@Composable ()->Unit={
-   TvButton(confirmLabel,Modifier.focusRequester(confirmFocus).focusProperties{up=input;previous=input;next=input;down=FocusRequester.Cancel;left=FocusRequester.Cancel;right=FocusRequester.Cancel},onClick={val valid=runCatching{normalizeAddressInput(draft,kind)}.getOrNull();if(valid==null)error="请输入完整的 http:// 或 https:// 地址"else onConfirm(valid)})
+   TvButton(confirmLabel,Modifier.focusRequester(confirmFocus).focusProperties{up=input;previous=input;next=input;down=FocusRequester.Cancel;left=FocusRequester.Cancel;right=FocusRequester.Cancel},onClick={val valid=runCatching{normalizeAddressInput(draft,kind)}.getOrNull();if(valid==null)error="请输入完整的 HTTP/HTTPS 地址"else onConfirm(valid)})
   }
   val stacked=LocalConfiguration.current.screenWidthDp<600
-  val compact=LocalConfiguration.current.screenWidthDp<1000||LocalConfiguration.current.fontScale>1.1f
+  val compact=LocalConfiguration.current.screenWidthDp<1000||LocalDensity.current.fontScale>1.1f
   // Restore the pre-Alpha.88 layout: the QR code, instructions and status stay
   // visible while editing; only the keyboard may compress the dialog.
   Column(Modifier.fillMaxWidth().weight(1f,false).appVerticalScroll(rememberScrollState()).padding(12.dp)){
@@ -70,11 +70,11 @@ import kotlinx.coroutines.*
    }
    val form:@Composable ()->Unit={
    Column(Modifier.fillMaxWidth(),verticalArrangement=Arrangement.spacedBy(10.dp)){
-    AppText("使用手机扫描二维码\n或在浏览器访问地址",fontSize=InteractionStyle.body,color=NextTvStyle.Text)
-    AppText(address.ifBlank{"手机与设备连接同一网络"},fontSize=InteractionStyle.caption,color=NextTvStyle.Muted)
+    AppText("手机扫码，或在浏览器打开此地址",fontSize=InteractionStyle.body,color=NextTvStyle.Text)
+    AppText(address.ifBlank{"手机与电视需在同一局域网"},fontSize=InteractionStyle.caption,color=NextTvStyle.Muted)
     field(Modifier.fillMaxWidth())
-    if(epg)AppText("留空保存可恢复使用订阅自带节目单",fontSize=InteractionStyle.caption,color=NextTvStyle.Muted)
-    if(!epg)AppText("名称,订阅地址（中英文逗号均可，名称可省略）",fontSize=InteractionStyle.caption,color=NextTvStyle.Muted)
+    if(epg)AppText("留空保存则使用订阅自带节目单",fontSize=InteractionStyle.caption,color=NextTvStyle.Muted)
+    if(!epg)AppText("格式：名称,订阅地址（名称可省略，中英文逗号均可）",fontSize=InteractionStyle.caption,color=NextTvStyle.Muted)
     AppText(error.ifBlank{status.ifBlank{"手机发送后，请在此确认$action"}},fontSize=InteractionStyle.caption,color=if(error.isBlank())NextTvStyle.Muted else NextTvStyle.Error)
    }
    }

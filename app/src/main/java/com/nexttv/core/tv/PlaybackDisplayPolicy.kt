@@ -92,3 +92,38 @@ internal fun videoDisplayLimit(context: Context): VideoDisplayLimit {
         maxFrameRate = ceil(maxRefresh).toInt().coerceIn(24, 240),
     )
 }
+
+/** 4K 解码输出塌陷（解码输入满帧率但输出只有 9–10fps、渲染端成批丢帧）时的处置动作。 */
+internal enum class UhdCollapseAction { NONE, PLANE_RECOVERY, DOWNGRADE }
+
+/**
+ * 4K 解码输出塌陷的处置规则：前 3 次只做本地视频层自愈（不拉流），
+ * 3 次后仍塌陷则自动降档到次一档线路（如 4K→1080p），每次换台最多降一次。
+ */
+internal object UhdCollapsePolicy {
+    const val BURST_FRAMES = 40
+    const val BURST_WINDOW_MS = 3_000L
+    const val COOLDOWN_MS = 8_000L
+    const val MIN_BUFFERED_MS = 3_000L
+    const val MAX_PLANE_RECOVERIES = 3
+
+    fun isCollapseBurst(droppedFrames: Int, elapsedMs: Long): Boolean =
+        droppedFrames >= BURST_FRAMES && elapsedMs <= BURST_WINDOW_MS
+
+    fun decide(
+        uhd: Boolean,
+        foreground: Boolean,
+        replay: Boolean,
+        bufferedMs: Long,
+        sinceLastMs: Long,
+        planeRecoveries: Int,
+        alreadyDowngraded: Boolean,
+    ): UhdCollapseAction {
+        if (!uhd || !foreground || replay) return UhdCollapseAction.NONE
+        if (sinceLastMs < COOLDOWN_MS) return UhdCollapseAction.NONE
+        if (bufferedMs < MIN_BUFFERED_MS) return UhdCollapseAction.NONE
+        if (planeRecoveries < MAX_PLANE_RECOVERIES) return UhdCollapseAction.PLANE_RECOVERY
+        if (alreadyDowngraded) return UhdCollapseAction.NONE
+        return UhdCollapseAction.DOWNGRADE
+    }
+}

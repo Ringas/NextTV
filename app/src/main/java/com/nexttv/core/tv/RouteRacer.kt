@@ -38,7 +38,23 @@ import kotlinx.coroutines.withTimeoutOrNull
  * head, not one extra viewer.
  */
 internal object RouteRacer {
-    private const val PROBE_TIMEOUT_MS = 900
+    /** 在途探测连接：换台/窗口结束时主动断开，避免被取消的阻塞读继续占着上游连接。 */
+    private val activeConnections = ConcurrentHashMap<HttpURLConnection, Long>()
+    private val raceSeq = java.util.concurrent.atomic.AtomicLong()
+    private fun track(connection: HttpURLConnection, raceId: Long) { activeConnections[connection] = raceId }
+    private fun close(connection: HttpURLConnection?) {
+        if (connection == null) return
+        activeConnections.remove(connection)
+        runCatching { connection.disconnect() }
+    }
+    /** 断开指定批次（或全部）仍在途的探测连接；旧批次不会误伤新批次。 */
+    internal fun cancelActiveProbes(raceId: Long? = null) {
+        val victims = activeConnections.entries
+            .filter { raceId == null || it.value == raceId }
+            .map { it.key }
+        victims.forEach { close(it) }
+    }
+    private const val PROBE_TIMEOUT_MS = 700
     /**
      * 网关的「/数字」线路（`/673168256`）不是直链：1905 → gslbmgsplive →
      * mgsp-xx:8088 → 清单，要跟 2–3 跳。实测 curl -L 全程 0.7 s，但每一跳
@@ -53,19 +69,20 @@ internal object RouteRacer {
     // 冷启实测 1.6–1.9 s（暖了 109 ms）。原来给 700 ms，等于每次冷启动都
     // 把一条能播的 4K 判死，观众看到的是「4K 一律黑屏、重试又能播」。
     private const val VARIANT_TIMEOUT_MS = 2_500
-    // 必须比 PROBE_TIMEOUT_MS 宽：探测本身允许跑 900 ms，窗口若也是 900 ms，
-    // 一条「慢但可用」的健康线路（实测 921 ms 返回真 m3u8）会在窗口关闭的瞬间
-    // 被取消，竞速永远拿不到赢家。窗口只决定「多久后放弃」，不决定谁赢，
-    // 有人先返回可用就立刻结束，所以放宽不会拖慢成功路径。
-    private const val WINDOW_MS = 1300L
     /**
-     * 批里有「/数字」线路时用更宽的窗口：这类线路自己就要跟 2–3 跳、单跳已
-     * 放宽到 [NUMERIC_HOP_TIMEOUT_MS]，1.3 s 的窗口会在它拿到清单之前就关，
-     * 结果一条实测 0.7 s 就能出清单的线路被记成「没结论」。
+     * 事前竞速的短窗口：换台时最多等 0.7 秒，谁先给出**真清单**谁赢。
+     * 只读清单开头几 KB 就断开；窗口到点没结论就回到分轮起播（0.7 → 1.2 →
+     * 2.5 s → 完整耐心），加时不算新请求。
      */
-    private const val NUMERIC_RACE_WINDOW_MS = 2600L
+    internal const val WINDOW_MS = 700L
 
-    internal data class Probe(val status: Int?, val latencyMs: Long, val usable: Boolean)
+    internal data class Probe(
+        val status: Int?,
+        val latencyMs: Long,
+        val usable: Boolean,
+        /** 只有硬错误（地址失效/被拒/格式无效）才为 true；忙和慢不算。 */
+        val definitive: Boolean = false,
+    )
 
     internal data class Outcome(
         /** Route index that answered first with usable media, null when nobody did. */
@@ -123,17 +140,18 @@ internal object RouteRacer {
         val picking = candidates.distinct().filter { it in routes.indices }
             .sortedBy { if (isSerial(routes[it].url)) 1 else 0 }
         if (picking.size < 2 || concurrency < 2) return@withContext Outcome(null, 0, false)
-        val win = if (picking.any { isNumericPath(routes[it].url) }) NUMERIC_RACE_WINDOW_MS else windowMs
+        val win = windowMs
         val timings = java.util.Collections.synchronizedList(mutableListOf<Pair<Int, Long>>())
         val probed = ConcurrentHashMap<Int, Probe>()
         var throttled = false
         var racedCount = 0
+        val raceId = raceSeq.incrementAndGet()
 
         // 一拨并发探 concurrency 条。返回第一条可用的线路，全栽了返回 null。
         suspend fun batch(batchIndexes: List<Int>): Int? = coroutineScope {
             val jobs = batchIndexes.map { index ->
                 index to async(start = CoroutineStart.DEFAULT) {
-                    val probe = probe(app, routes[index])
+                    val probe = probe(app, routes[index], raceId)
                     probed[index] = probe
                     if (probe.status == 429 || probe.status == 503) {
                         throttled = true
@@ -161,17 +179,21 @@ internal object RouteRacer {
             }
             val settled = withTimeoutOrNull(win) { hit.await() }
             jobs.forEach { (_, job) -> runCatching { job.cancel() } }
+            // 窗口到点或已出赢家：把本批落选/超时探测的阻塞连接直接断开，不留在上游。
+            cancelActiveProbes(raceId)
             if (settled == null) runCatching {
                 android.util.Log.w("ZapRace", "window expired ${win}ms pending=${jobs.count { !it.second.isCompleted }}")
             }
             settled
         }
 
-        // 一批最多 concurrency 条；批首若是串行通道，这一批就只放它一条。
-        fun nextChunk(from: List<Int>): List<Int> =
-            if (from.isEmpty()) emptyList()
-            else if (isSerial(routes[from[0]].url)) from.take(1)
-            else from.take(concurrency)
+        // 一批最多 concurrency 条；串行通道单独成批，不和 relay 混在同一拨并发里。
+        fun nextChunk(from: List<Int>): List<Int> {
+            if (from.isEmpty()) return emptyList()
+            if (isSerial(routes[from[0]].url)) return from.take(1)
+            val parallel = from.takeWhile { !isSerial(routes[it].url) }
+            return (if (parallel.isEmpty()) from.take(1) else parallel.take(concurrency))
+        }
         var rest = picking
         var winner: Int? = null
         // 第一拨全栽了也别急着宣布这个台没救：剩下的线路一条都还没被问过。
@@ -217,10 +239,11 @@ internal object RouteRacer {
      * Unreadable variants return true on purpose: a timeout is not evidence of a
      * broken route, and killing a slow-but-good route costs the viewer a channel.
      */
-    private fun variantIsManifest(url: String, headers: Map<String, String>): Boolean {
+    private fun variantIsManifest(url: String, headers: Map<String, String>, raceId: Long): Boolean {
         var connection: HttpURLConnection? = null
         return try {
             connection = URL(url).openConnection() as? HttpURLConnection ?: return true
+            track(connection, raceId)
             connection.connectTimeout = VARIANT_TIMEOUT_MS
             connection.readTimeout = VARIANT_TIMEOUT_MS
             connection.instanceFollowRedirects = true
@@ -245,7 +268,7 @@ internal object RouteRacer {
         } catch (_: Exception) {
             true
         } finally {
-            runCatching { connection?.disconnect() }
+            close(connection)
         }
     }
 
@@ -262,10 +285,11 @@ internal object RouteRacer {
      * 于是这一整类线路被判「不可用」——能播的台就这么被我们自己判死了。
      * 所以这里手动跟跳，最多 6 跳，最终地址回传给探针继续做清单校验。
      */
-    private fun openFollowing(url: String, headers: Map<String, String>, timeout: Int): Pair<HttpURLConnection, String>? {
+    private fun openFollowing(url: String, headers: Map<String, String>, timeout: Int, raceId: Long): Pair<HttpURLConnection, String>? {
         var target = url
         repeat(6) {
             val connection = runCatching { URL(target).openConnection() as? HttpURLConnection }.getOrNull() ?: return null
+            track(connection, raceId)
             connection.instanceFollowRedirects = false
             connection.useCaches = false
             connection.requestMethod = "GET"
@@ -276,10 +300,10 @@ internal object RouteRacer {
             headers.forEach { (key, value) ->
                 if (key.isNotBlank() && value.isNotBlank()) connection.setRequestProperty(key, value)
             }
-            val code = runCatching { connection.responseCode }.getOrElse { connection.disconnect(); return null }
+            val code = runCatching { connection.responseCode }.getOrElse { close(connection); return null }
             if (code in 300..399) {
                 val location = connection.getHeaderField("Location")
-                connection.disconnect()
+                close(connection)
                 if (location.isNullOrBlank()) return null
                 target = runCatching { URL(URL(target), location).toString() }.getOrNull() ?: return null
             } else {
@@ -303,13 +327,13 @@ internal object RouteRacer {
      * `status=null ms=0`，一条能播的线路在 0 ms 里被判死。耗满超时的 null 则
      * 是真的慢，重试只会把竞速窗口吃光，所以只对「快失败」重试。
      */
-    private fun probe(app: App, route: ChannelRoute): Probe {
-        val first = probeOnce(app, route)
+    private fun probe(app: App, route: ChannelRoute, raceId: Long): Probe {
+        val first = probeOnce(app, route, raceId)
         if (first.status != null || first.latencyMs > 600L) return first
-        return probeOnce(app, route)
+        return probeOnce(app, route, raceId)
     }
 
-    private fun probeOnce(app: App, route: ChannelRoute): Probe {
+    private fun probeOnce(app: App, route: ChannelRoute, raceId: Long): Probe {
         if (!supportsHttpPlayback(route.url)) return Probe(null, 0, false)
         val source = app.channels.sources.firstOrNull { it.id == route.sourceId }
         val headers = playbackHeaders(
@@ -323,19 +347,26 @@ internal object RouteRacer {
         return try {
             started = SystemClock.elapsedRealtime()
             val hopTimeout = if (isNumericPath(route.url)) NUMERIC_HOP_TIMEOUT_MS else PROBE_TIMEOUT_MS
-            val opened = openFollowing(route.url, headers, hopTimeout)
+            val opened = openFollowing(route.url, headers, hopTimeout, raceId)
                 ?: return Probe(null, SystemClock.elapsedRealtime() - started, false)
             connection = opened.first
             val finalUrl = opened.second
             val status = connection.responseCode
             val latency = SystemClock.elapsedRealtime() - started
-            // 非 2xx 只代表这次没问出结果：429/503 是网关额满，超时是链路慢。
-            // 它们都不构成「这条线路的正文不是播放列表」的证据，不能进黑名单。
-            if (status !in 200..299) return Probe(status, latency, false)
+            // 非 2xx：只有地址失效/被拒（401/403/404/410）是硬错误，才判死。
+            // 429/5xx 是网关额满，超时是链路慢，一个字都不记。
+            if (status !in 200..299) {
+                val hard = status == 401 || status == 403 || status == 404 || status == 410
+                if (hard) com.nexttv.core.data.RouteHealth.markProbeFailure(route, definitive = true)
+                return Probe(status, latency, false, hard)
+            }
             val bytes = ByteArray(PROBE_BYTES)
             val count = connection.inputStream.read(bytes)
             if (count <= 0) return Probe(status, latency, false)
             val raw = String(bytes, 0, minOf(count, PROBE_BYTES), StandardCharsets.UTF_8)
+            // 清单头已经读完：先断开第一条连接，再做变体校验，避免一条探测同时占两条上游连接。
+            close(connection)
+            connection = null
             val head = raw.lowercase()
             val html = "<html" in head || "<!doctype" in head || "<body" in head
             // 首包快不等于能播。网关里有一类「数字路径」线路（/651632648）会先吐
@@ -347,25 +378,22 @@ internal object RouteRacer {
                 // 线路的主清单是漂亮的多码率列表，变体却回「地址格式错误」纯文本，
                 // 只看第一层就会把它当好线路，切过去就是几十秒黑屏。
                 val variant = firstVariant(raw, finalUrl)
-                if (variant != null && !variantIsManifest(variant, headers)) usable = false
+                if (variant != null && !variantIsManifest(variant, headers, raceId)) usable = false
             }
-            // 回了 2xx 却给了 JSON/HTML 错误说明的线路，正是「播放源的媒体或清单
-            // 格式有误」的来源。记进 StreamFormatGuard，选路下一跳直接跳过它。
-            //
-            // 只有「真的读到了 2xx 正文、而且正文确实不是播放列表」才有资格判这条
-            // 线路坏。超时（status=null）、429/503、空正文一律不记：那些只说明这一
-            // 刻没问出结果，而实测有线路探测超时之后 1 秒就能正常出画。之前无条件
-            // 标记，等于一次抖动就把一条好线路贴上 90 秒坏标签，观众那边表现成
-            // 「切过去闪一下就弹回来」。
-            if (!usable) {
-                // 网关自己取不到官方源时会回一句「…链接请求失败…30 秒内暂停向官方
-                // 请求」。那是它自己的负缓存，不是这条线路坏了：30 s 一到同一个地址
-                // 就能出清单。给它压到 30 s 与网关同步；只有真·格式问题（JSON/HTML
-                // 错误页）才吃满 90 s。
-                val gatewayBusy = "链接请求失败" in raw || "暂停向官方请求" in raw || "暂不可用" in raw
-                com.nexttv.StreamFormatGuard.mark(route.url, if (gatewayBusy) 30_000L else 90_000L)
-            } else com.nexttv.StreamFormatGuard.clear(route.url)
-            Probe(status, latency, usable)
+            // 网关自己取不到官方源时会回一句「…链接请求失败…30 秒内暂停向官方
+            // 请求」。那是它自己的负缓存（忙），不是格式坏，不记死。
+            val gatewayBusy = "链接请求失败" in raw || "暂停向官方请求" in raw || "暂不可用" in raw
+            val definitive = !usable && !gatewayBusy
+            if (usable) {
+                com.nexttv.core.data.RouteHealth.markProbeSuccess(route)
+                com.nexttv.StreamFormatGuard.clear(route.url)
+            } else if (definitive) {
+                // 只有真·格式无效（JSON/HTML 错误页、二级清单不是播放列表）才判死；
+                // RouteHealth 只记 10 分钟且不落盘，StreamFormatGuard 同样 10 分钟。
+                com.nexttv.core.data.RouteHealth.markProbeFailure(route, definitive = true)
+                com.nexttv.StreamFormatGuard.mark(route.url)
+            }
+            Probe(status, latency, usable, definitive)
         } catch (e: Exception) {
             // 原来这里写死 (null, 0, false)：异常被吞掉，日志里只剩「status=null
             // ms=0」，看不出是超时、是 DNS、还是脏连接。现在把异常类型和真实
@@ -377,9 +405,9 @@ internal object RouteRacer {
                         "${SystemClock.elapsedRealtime() - started}ms url=${route.url}",
                 )
             }
-            Probe(null, SystemClock.elapsedRealtime() - started, false)
+            Probe(null, SystemClock.elapsedRealtime() - started, false, false)
         } finally {
-            runCatching { connection?.disconnect() }
+            close(connection)
         }
     }
 }

@@ -143,6 +143,7 @@ internal fun playbackContentScale(aspect: Int): ContentScale = when (aspect.coer
  rendered: Boolean,
  videoWidth: Int = 0,
  videoHeight: Int = 0,
+ videoFrameRate: Float = 0f,
  forceSurface: Boolean = false,
  preferTexture: Boolean = false,
  /** A103：已确认的超高清尺寸，attach 之前就钉住 holder。 */
@@ -322,6 +323,7 @@ internal fun playbackContentScale(aspect: Int): ContentScale = when (aspect.coer
        // Always visible: the retained layer above is what hides an empty buffer.
        if (revealedGeneration == generation) target.revealLayer() else target.prepareLayer(hideUntilFrame = false)
        target.configure(forceSurface, preferTexture, playerResizeMode(aspect, forceSurface), sourceAspect, pin = pinSize)
+       target.setFrameRateHint(videoFrameRate)
        target.attachPlayer(activePlayer)
        if (rendered) target.setVideoSize(videoWidth, videoHeight)
        // A103：把这一层的自愈能力交给会话，三档代价递增、全部本地动作。

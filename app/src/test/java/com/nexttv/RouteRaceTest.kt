@@ -3,6 +3,7 @@ package com.nexttv
 
 import com.nexttv.core.tv.RouteRaceCache
 import com.nexttv.core.tv.RouteRacer
+import com.nexttv.core.tv.isGatewayBusyPreloadFailure
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -23,6 +24,19 @@ class RouteRaceTest {
         assertEquals(3, RouteRacer.concurrencyFor(1280, 720))
         // Unknown size before the first frame: stay conservative.
         assertEquals(2, RouteRacer.concurrencyFor(0, 0))
+    }
+
+    @Test
+    fun shortRaceWindowIs700ms() {
+        assertEquals(700L, RouteRacer.WINDOW_MS)
+    }
+
+    @Test
+    fun preloadGatewayBusyDetects429And503Only() {
+        assertTrue(isGatewayBusyPreloadFailure(StreamHttpStatusException(429)))
+        assertTrue(isGatewayBusyPreloadFailure(StreamHttpStatusException(503)))
+        assertFalse(isGatewayBusyPreloadFailure(StreamHttpStatusException(404)))
+        assertFalse(isGatewayBusyPreloadFailure(RuntimeException("timeout")))
     }
 
     @Test

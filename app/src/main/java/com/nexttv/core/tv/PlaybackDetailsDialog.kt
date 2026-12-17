@@ -136,17 +136,20 @@ internal fun PlaybackDetailsDialog(engine: PlaybackSession, onDismiss: () -> Uni
         }
     }
     val screen = LocalConfiguration.current
-    val dialogWidth = 660.dp
-    val panelWidth = (screen.screenWidthDp - 48).coerceIn(240, dialogWidth.value.toInt())
-    // TvDialog 的高度上限固定是 480dp（含 22dp 上下留白、标题与 10dp 间距），
-    // 扣掉这些之后默认层三块刚好占满 368dp，所以缩放要同时受高度约束，不然
-    // 「播放」块最后一行会被底栏切掉半个字。
-    val panelHeight = (screen.screenHeightDp - 48).coerceIn(160, 480)
-    val contentBudget = panelHeight - 26f - 10f - 44f
-    val scale = minOf(panelWidth / 620f, contentBudget / 368f).coerceIn(.72f, 1.08f)
+    val fontScale = LocalDensity.current.fontScale.coerceAtLeast(1f)
+    // 弹窗宽度、高度上限、内边距都随系统字号一起放宽；内容仍可纵向滚动，
+    // 卡片与行高按同一倍率增长，字号放大后文字不再被固定高度裁切。
+    val panelWidth = (screen.screenWidthDp - 48f).coerceAtLeast(240f).coerceAtMost(660f * fontScale)
+    val panelHeight = dialogMaxHeightDp(screen.screenHeightDp, fontScale)
+    val outerPad = 22f * fontScale
+    val contentWidth = (panelWidth - outerPad * 2f).coerceAtLeast(120f)
+    val contentBudget = panelHeight - outerPad - 5f * fontScale - 10f * fontScale -
+        InteractionStyle.heading.value * 1.3f * fontScale
+    val scale = minOf(contentWidth / (580f * fontScale), contentBudget / 368f).coerceIn(.72f, 1.08f)
+    val layoutScale = scale * fontScale
     val detailScroll = rememberScrollState()
     val detailFocus = remember { FocusRequester() }
-    val step = with(LocalDensity.current) { (44.dp * scale).toPx() }
+    val step = with(LocalDensity.current) { (44.dp * layoutScale).toPx() }
     var diagnosticsOpen by remember(engine) { mutableStateOf(false) }
 
     fun navigate(keyCode: Int): Boolean {
@@ -158,10 +161,10 @@ internal fun PlaybackDetailsDialog(engine: PlaybackSession, onDismiss: () -> Uni
     TvDialog(
         if (diagnosticsOpen) "播放诊断" else "播放详情",
         onDismiss,
-        width = dialogWidth,
+        width = 660.dp,
         onKeyboardNavigate = ::navigate,
         titleScale = scale,
-        bottomPadding = 5.dp,
+        bottomPadding = 5.dp * fontScale,
         titleTrailing = {
             AppText(
                 if (diagnosticsOpen) "按 OK 收起" else "返回关闭",
@@ -176,7 +179,7 @@ internal fun PlaybackDetailsDialog(engine: PlaybackSession, onDismiss: () -> Uni
         fun copyDiagnostics() {
             val clipboard = context.getSystemService(ClipboardManager::class.java)
             clipboard?.setPrimaryClip(ClipData.newPlainText("NextTV 播放诊断", snapshot.copyText))
-            Toast.makeText(context, "播放诊断已复制", Toast.LENGTH_SHORT).show()
+            Toast.makeText(context, "诊断信息已复制", Toast.LENGTH_SHORT).show()
         }
 
         LaunchedEffect(hostView, inWindow) {
@@ -218,19 +221,19 @@ internal fun PlaybackDetailsDialog(engine: PlaybackSession, onDismiss: () -> Uni
                 Modifier.fillMaxWidth(),
                 color = NextTvStyle.Muted,
                 fontSize = 9.5.sp * scale,
-                maxLines = 1,
+                maxLines = 2,
                 overflow = TextOverflow.Ellipsis,
             )
-            Spacer(Modifier.height(6.dp * scale))
+            Spacer(Modifier.height(6.dp * layoutScale))
             Row(
-                Modifier.fillMaxWidth().height((68.dp * scale).coerceAtLeast(58.dp)),
-                horizontalArrangement = Arrangement.spacedBy(8.dp * scale),
+                Modifier.fillMaxWidth().height((68.dp * layoutScale).coerceAtLeast(58.dp * fontScale)),
+                horizontalArrangement = Arrangement.spacedBy(8.dp * layoutScale),
             ) {
                 SummaryCard(snapshot.resolution, Modifier.weight(1f).fillMaxHeight(), scale)
                 SummaryCard(snapshot.bitrate, Modifier.weight(1f).fillMaxHeight(), scale)
                 SummaryCard(snapshot.decode, Modifier.weight(1f).fillMaxHeight(), scale)
             }
-            Spacer(Modifier.height(7.dp * scale))
+            Spacer(Modifier.height(7.dp * layoutScale))
             Box(
                 Modifier.weight(1f).fillMaxWidth()
                     .focusRequester(detailFocus)
@@ -240,21 +243,21 @@ internal fun PlaybackDetailsDialog(engine: PlaybackSession, onDismiss: () -> Uni
                 Column(Modifier.fillMaxWidth().appVerticalScroll(detailScroll)) {
                     if (diagnosticsOpen) {
                         StartupBlock(snapshot.startup, scale)
-                        Spacer(Modifier.height(8.dp * scale))
+                        Spacer(Modifier.height(8.dp * layoutScale))
                         DetailBlock(snapshot.stability, scale)
-                        Spacer(Modifier.height(8.dp * scale))
+                        Spacer(Modifier.height(8.dp * layoutScale))
                         DetailBlock(snapshot.route, scale)
-                        Spacer(Modifier.height(8.dp * scale))
+                        Spacer(Modifier.height(8.dp * layoutScale))
                         DetailBlock(snapshot.environment, scale)
                     } else {
                         snapshot.blocks.forEachIndexed { index, block ->
-                            if (index > 0) Spacer(Modifier.height(8.dp * scale))
+                            if (index > 0) Spacer(Modifier.height(8.dp * layoutScale))
                             DetailBlock(block, scale)
                         }
                     }
                 }
             }
-            Spacer(Modifier.height(8.dp * scale))
+            Spacer(Modifier.height(8.dp * layoutScale))
             DiagnosticsBar(
                 text = snapshot.barText,
                 open = diagnosticsOpen,
@@ -268,15 +271,16 @@ internal fun PlaybackDetailsDialog(engine: PlaybackSession, onDismiss: () -> Uni
 
 @Composable
 private fun SummaryCard(metric: MetricCard, modifier: Modifier, scale: Float) {
-    val shape = RoundedCornerShape(12.dp)
+    val unit = scale * LocalDensity.current.fontScale.coerceAtLeast(1f)
+    val shape = RoundedCornerShape((12f * unit).dp)
     Row(
         modifier
             .clip(shape)
-            .background(Color.White.copy(alpha = .04f))
-            .border(1.dp, Color.White.copy(alpha = .06f), shape),
+            .background(NextTvStyle.DetailCardFill)
+            .border(1.dp, NextTvStyle.DetailCardStroke, shape),
     ) {
-        Box(Modifier.width(2.dp).fillMaxHeight().background(metric.tone.copy(alpha = .62f)))
-        Column(Modifier.weight(1f).padding(start = 10.dp, end = 10.dp, top = 8.dp, bottom = 8.dp)) {
+        Box(Modifier.width((2f * unit).dp).fillMaxHeight().background(metric.tone.copy(alpha = .62f)))
+        Column(Modifier.weight(1f).padding(start = (10f * unit).dp, end = (10f * unit).dp, top = (8f * unit).dp, bottom = (8f * unit).dp)) {
             Row(verticalAlignment = Alignment.CenterVertically) {
                 AppText(
                     metric.label,
@@ -285,7 +289,7 @@ private fun SummaryCard(metric: MetricCard, modifier: Modifier, scale: Float) {
                     fontSize = 9.5.sp * scale,
                     maxLines = 1,
                 )
-                MetricGlyph(metric.glyph, metric.tone)
+                MetricGlyph(metric.glyph, metric.tone, unit)
             }
             Spacer(Modifier.weight(1f))
             AppText(
@@ -308,8 +312,8 @@ private fun SummaryCard(metric: MetricCard, modifier: Modifier, scale: Float) {
 }
 
 @Composable
-private fun MetricGlyph(glyph: GlyphKind, tone: Color) {
-    Canvas(Modifier.size(15.dp)) {
+private fun MetricGlyph(glyph: GlyphKind, tone: Color, unit: Float) {
+    Canvas(Modifier.size((15f * unit).dp)) {
         val w = size.width
         val h = size.height
         when (glyph) {
@@ -351,15 +355,17 @@ private fun MetricGlyph(glyph: GlyphKind, tone: Color) {
     }
 }
 
-/** 一块：4% 白底板、14dp 圆角、块头 22dp、行高 19dp（都随面板 scale 缩放）。 */
+/** 一块：主题自适应底板（深色半透明、浅色浅灰）、14dp 圆角、块头 22dp、行高 19dp（都随面板 scale 缩放）。 */
 @Composable
 private fun DetailBlock(block: Block, scale: Float) {
-    val shape = RoundedCornerShape(14.dp)
+    val fontScale = LocalDensity.current.fontScale.coerceAtLeast(1f)
+    val unit = scale * fontScale
+    val shape = RoundedCornerShape((14f * unit).dp)
     Column(
         Modifier.fillMaxWidth()
             .clip(shape)
-            .background(Color.White.copy(alpha = .04f))
-            .padding(horizontal = 14.dp, vertical = 8.dp * scale),
+            .background(NextTvStyle.DetailCardFill)
+            .padding(horizontal = (14f * unit).dp, vertical = (8f * unit).dp),
     ) {
         AppText(
             block.title,
@@ -368,9 +374,9 @@ private fun DetailBlock(block: Block, scale: Float) {
             fontWeight = FontWeight.Bold,
             maxLines = 1,
         )
-        Spacer(Modifier.height(4.dp * scale))
+        Spacer(Modifier.height((4f * unit).dp))
         block.rows.forEach { row ->
-            Row(Modifier.fillMaxWidth().height((18.dp * scale).coerceAtLeast(15.dp)), verticalAlignment = Alignment.CenterVertically) {
+            Row(Modifier.fillMaxWidth().height((18.dp * unit).coerceAtLeast(15.dp * fontScale)), verticalAlignment = Alignment.CenterVertically) {
                 FactCell(row.left, Modifier.weight(1f), scale)
                 if (row.right != null) FactCell(row.right, Modifier.weight(1f), scale) else Spacer(Modifier.weight(1f))
             }
@@ -380,6 +386,7 @@ private fun DetailBlock(block: Block, scale: Float) {
 
 @Composable
 private fun FactCell(fact: Fact, modifier: Modifier, scale: Float) {
+    val unit = scale * LocalDensity.current.fontScale.coerceAtLeast(1f)
     Row(modifier, verticalAlignment = Alignment.CenterVertically) {
         AppText(
             fact.label,
@@ -387,7 +394,7 @@ private fun FactCell(fact: Fact, modifier: Modifier, scale: Float) {
             fontSize = 9.5.sp * scale,
             maxLines = 1,
         )
-        Spacer(Modifier.width(10.dp * scale))
+        Spacer(Modifier.width((10f * unit).dp))
         AppText(
             fact.value,
             Modifier.weight(1f),
@@ -402,19 +409,21 @@ private fun FactCell(fact: Fact, modifier: Modifier, scale: Float) {
 /** 起播阶段：左侧总耗时大字，右侧准备 / 拉流 / 首帧三段，下面一条三段进度，最后一行细分注解。 */
 @Composable
 private fun StartupBlock(startup: Startup, scale: Float) {
-    val shape = RoundedCornerShape(14.dp)
+    val fontScale = LocalDensity.current.fontScale.coerceAtLeast(1f)
+    val unit = scale * fontScale
+    val shape = RoundedCornerShape((14f * unit).dp)
     Column(
         Modifier.fillMaxWidth()
             .clip(shape)
-            .background(Color.White.copy(alpha = .04f))
-            .padding(horizontal = 14.dp, vertical = 9.dp * scale),
+            .background(NextTvStyle.DetailCardFill)
+            .padding(horizontal = (14f * unit).dp, vertical = (9f * unit).dp),
     ) {
         AppText("起播阶段", color = NextTvStyle.Text, fontSize = 9.5.sp * scale, fontWeight = FontWeight.Bold, maxLines = 1)
-        Spacer(Modifier.height(6.dp * scale))
+        Spacer(Modifier.height((6f * unit).dp))
         Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.Bottom) {
             Column(Modifier.weight(.30f)) {
-                AppText("首帧总耗时", color = NextTvStyle.Muted, fontSize = 9.5.sp * scale, maxLines = 1)
-                Spacer(Modifier.height(2.dp * scale))
+                AppText("首帧耗时", color = NextTvStyle.Muted, fontSize = 9.5.sp * scale, maxLines = 1)
+                Spacer(Modifier.height((2f * unit).dp))
                 AppText(
                     if (startup.failed && startup.totalMs <= 0L) "失败" else secondsValue(startup.totalMs),
                     color = if (startup.failed && startup.totalMs <= 0L) NextTvStyle.Error else NextTvStyle.Text,
@@ -427,24 +436,24 @@ private fun StartupBlock(startup: Startup, scale: Float) {
             PhaseColumn("拉流", millisValue(startup.pullMs), Modifier.weight(.235f), scale)
             PhaseColumn("首帧", millisValue(startup.frameMs), Modifier.weight(.235f), scale)
         }
-        Spacer(Modifier.height(7.dp * scale))
+        Spacer(Modifier.height((7f * unit).dp))
         Row(
-            Modifier.fillMaxWidth().height((6.dp * scale).coerceAtLeast(5.dp))
-                .clip(RoundedCornerShape(3.dp))
-                .background(Color.White.copy(alpha = .08f)),
+            Modifier.fillMaxWidth().height((6.dp * unit).coerceAtLeast(5.dp * fontScale))
+                .clip(RoundedCornerShape((3f * unit).dp))
+                .background(NextTvStyle.DetailTrack),
         ) {
             if (startup.prepareMs > 0L) PhaseBarSegment(startup.prepareMs, NextTvStyle.SpecWarmText)
             if (startup.pullMs > 0L) PhaseBarSegment(startup.pullMs, NextTvStyle.Accent)
             if (startup.frameMs > 0L) PhaseBarSegment(startup.frameMs, NextTvStyle.SpecCoolText)
         }
         if (startup.note.isNotBlank()) {
-            Spacer(Modifier.height(6.dp * scale))
+            Spacer(Modifier.height((6f * unit).dp))
             AppText(
                 startup.note,
                 Modifier.fillMaxWidth(),
                 color = NextTvStyle.Muted,
                 fontSize = 9.sp * scale,
-                maxLines = 1,
+                maxLines = 2,
                 overflow = TextOverflow.Ellipsis,
             )
         }
@@ -453,9 +462,10 @@ private fun StartupBlock(startup: Startup, scale: Float) {
 
 @Composable
 private fun PhaseColumn(label: String, value: String, modifier: Modifier, scale: Float) {
+    val unit = scale * LocalDensity.current.fontScale.coerceAtLeast(1f)
     Column(modifier) {
         AppText(label, color = NextTvStyle.Muted, fontSize = 9.5.sp * scale, maxLines = 1)
-        Spacer(Modifier.height(2.dp * scale))
+        Spacer(Modifier.height((2f * unit).dp))
         AppText(value, color = NextTvStyle.Text, fontSize = 12.5.sp * scale, fontWeight = FontWeight.SemiBold, maxLines = 1)
     }
 }
@@ -474,25 +484,27 @@ private fun DiagnosticsBar(
     onToggle: () -> Unit,
     onCopy: () -> Unit,
 ) {
-    val shape = RoundedCornerShape(10.dp)
+    val fontScale = LocalDensity.current.fontScale.coerceAtLeast(1f)
+    val unit = scale * fontScale
+    val shape = RoundedCornerShape((10f * unit).dp)
     val toggle by rememberUpdatedState(onToggle)
     val copy by rememberUpdatedState(onCopy)
     Row(
-        Modifier.fillMaxWidth().height((28.dp * scale).coerceAtLeast(24.dp))
+        Modifier.fillMaxWidth().height((28.dp * unit).coerceAtLeast(24.dp * fontScale))
             .clip(shape)
-            .background(Color.White.copy(alpha = .04f))
-            .border(1.dp, Color.White.copy(alpha = .06f), shape)
+            .background(NextTvStyle.DetailCardFill)
+            .border(1.dp, NextTvStyle.DetailCardStroke, shape)
             .pointerInput(open) {
                 detectTapGestures(
                     onTap = { toggle() },
                     onLongPress = { if (open) copy() },
                 )
             }
-            .padding(horizontal = 12.dp),
+            .padding(horizontal = (12f * unit).dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
         AppText(if (open) "播放诊断" else "诊断信息", color = NextTvStyle.Text, fontSize = 9.5.sp * scale, fontWeight = FontWeight.Bold, maxLines = 1)
-        Spacer(Modifier.width(8.dp))
+        Spacer(Modifier.width((8f * unit).dp))
         AppText(
             text,
             Modifier.weight(1f),
@@ -501,7 +513,7 @@ private fun DiagnosticsBar(
             maxLines = 1,
             overflow = TextOverflow.Ellipsis,
         )
-        Spacer(Modifier.width(8.dp))
+        Spacer(Modifier.width((8f * unit).dp))
         AppText(
             if (open) "OK 收起 · 长按复制" else "OK 展开 · 长按复制",
             color = NextTvStyle.AccentText,
@@ -581,12 +593,12 @@ private fun PlaybackSession.detailSnapshot(displayLabel: String): DetailSnapshot
     val decodeCard = MetricCard(
         "解码",
         if (decodedSoftware) "软解" else "硬解",
-        if (softwareAttempts > 0) "试了 $softwareAttempts 次" else "无回退",
+        if (softwareAttempts > 0) "回退 $softwareAttempts 次" else "无回退",
         NextTvStyle.SpecCoolText,
         GlyphKind.Chip,
     )
 
-    val routeText = "第 ${visibleRouteIndex + 1} / 共 $visibleRouteCount 条"
+    val routeText = "第 ${visibleRouteIndex + 1}/$visibleRouteCount 条"
     val protocol = protocolLabel(route?.url, replay != null)
     val lastLoadMs = lastLoadMillis
     val audioChannels = audio?.channelCount ?: 0
@@ -628,7 +640,7 @@ private fun PlaybackSession.detailSnapshot(displayLabel: String): DetailSnapshot
             listOf(
                 FactRow(
                     Fact("缓冲", "${secondsValue(player.totalBufferedDuration.coerceAtLeast(0))} / ${secondsValue(bufferTargetMillis)}"),
-                    Fact("卡过几次", stallLabel(rebufferCount, rebufferTimeMs)),
+                    Fact("卡顿次数", stallLabel(rebufferCount, rebufferTimeMs)),
                 ),
                 FactRow(
                     Fact("落后直播", notedText(liveOffset, deadNote)),
@@ -648,14 +660,14 @@ private fun PlaybackSession.detailSnapshot(displayLabel: String): DetailSnapshot
 
     val hitDetail = when {
         warmHitCount <= 0 -> ""
-        warmReadyHitCount >= warmHitCount -> "命中 $warmHitCount / 就绪 $warmReadyHitCount"
-        else -> "命中 $warmHitCount / 就绪 $warmReadyHitCount"
+        warmReadyHitCount >= warmHitCount -> "命中 $warmHitCount · 就绪 $warmReadyHitCount"
+        else -> "命中 $warmHitCount · 就绪 $warmReadyHitCount"
     }
     // 4K 稳定前主动不预热，要写明是“暂停”而不是“关掉了”。
     val preloadLabel = when {
-        warmSlotCount == 0 && uhdSettling -> "暂停（4K 稳定前不预热）"
+        warmSlotCount == 0 && uhdSettling -> "暂停（4K 稳定前）"
         warmSlotCount == 0 -> "已关闭"
-        hitDetail.isBlank() -> "命中 0 / 就绪 0"
+        hitDetail.isBlank() -> "命中 0 · 就绪 0"
         else -> hitDetail
     }
     val stability = Block(

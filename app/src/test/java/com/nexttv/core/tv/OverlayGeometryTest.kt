@@ -9,4 +9,7 @@ class OverlayGeometryTest {
  @Test fun groupHasRoomForAllChannelsLabel(){for(w in listOf(608f,1106f,1248f)){assertTrue(browserWidths(w).group>=140f);assertTrue(browserWidths(w).group<=w*.24f)}}
  @Test fun largerFontGivesGroupsRoomWithoutFillingWindow(){for(w in listOf(608f,928f,1106f)){val normal=browserWidths(w);val large=browserWidths(w,1.3f);assertTrue(large.group>normal.group);assertTrue(large.group>=4*14*1.3f+84);assertTrue(large.group<=w*.30f)}}
  @Test fun bottomPanelAdaptsWithoutGrowingToFullWidth(){assertEquals(.78f,playerPanelFraction(1280f),.001f);assertTrue(playerPanelFraction(640f)>.78f);assertEquals(.82f,playerPanelFraction(320f),.001f)}
+ @Test fun groupLabelFitsWithoutNestedPadding(){for(w in listOf(960f,1106f,1248f)){for(fs in listOf(1f,1.3f,1.5f)){val group=browserWidths(w,fs).group;assertTrue("w=$w fs=$fs group=$group",group-24f-20f>=6*16f*fs)}}
+ }
+ @Test fun dialogHeightGrowsWithFontScaleWithinWindow(){assertEquals(480f,dialogMaxHeightDp(540,1f),.01f);assertTrue(dialogMaxHeightDp(540,1.5f)>480f);assertTrue(dialogMaxHeightDp(540,1.5f)<=540f-48f);assertEquals(120f,dialogMaxHeightDp(120,1f),.01f)}
 }

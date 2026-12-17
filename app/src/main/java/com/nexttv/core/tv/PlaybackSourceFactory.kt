@@ -59,14 +59,11 @@ internal class PlaybackSourceFactory(
   // 上悄悄重试两下，而不是让播放器整体报错、再走一次重建。
   factory.setLoadErrorHandlingPolicy(object:androidx.media3.exoplayer.upstream.DefaultLoadErrorHandlingPolicy(){
    override fun getRetryDelayMsFor(info:androidx.media3.exoplayer.upstream.LoadErrorHandlingPolicy.LoadErrorInfo):Long {
-    if(onPreloadHttpFailure!=null&&isConfirmedPreloadFailure(info.exception)){onPreloadHttpFailure(info.exception);return C.TIME_UNSET}
-    val status=generateSequence<Throwable>(info.exception){it.cause}.take(8).mapNotNull{error->
-     when(error){
-      is androidx.media3.datasource.HttpDataSource.InvalidResponseCodeException->error.responseCode
-      is com.nexttv.StreamHttpStatusException->error.status
-      else->null
-     }
-    }.firstOrNull()
+    // 预热遇到 404/410 或 429/5xx 立即上抛：429/503 要马上全局止血，不在后台继续重试。
+    if(onPreloadHttpFailure!=null&&(isConfirmedPreloadFailure(info.exception)||isGatewayBusyPreloadFailure(info.exception))){
+     onPreloadHttpFailure(info.exception);return C.TIME_UNSET
+    }
+    val status=httpStatus(info.exception)
     if(status==429||(status!=null&&status in 500..599))return if(info.errorCount<=2)300L*info.errorCount else C.TIME_UNSET
     return super.getRetryDelayMsFor(info)
    }
@@ -76,12 +73,18 @@ internal class PlaybackSourceFactory(
  }
 }
 
-internal fun isConfirmedPreloadFailure(error:Throwable):Boolean =
-  generateSequence(error){it.cause}.take(12).any {
-   val status=when(it){
-    is androidx.media3.datasource.HttpDataSource.InvalidResponseCodeException->it.responseCode
-    is com.nexttv.StreamHttpStatusException->it.status
-    else->null
-   }
-   status==404||status==410
+private fun httpStatus(error:Throwable):Int?=
+ generateSequence(error){it.cause}.take(12).mapNotNull{it->
+  when(it){
+   is androidx.media3.datasource.HttpDataSource.InvalidResponseCodeException->it.responseCode
+   is com.nexttv.StreamHttpStatusException->it.status
+   else->null
   }
+ }.firstOrNull()
+internal fun isConfirmedPreloadFailure(error:Throwable):Boolean {
+ val status=httpStatus(error)
+ return status==404||status==410
+}
+/** 预热侧遇到网关忙（429/5xx）要立刻上抛并全局止血。 */
+internal fun isGatewayBusyPreloadFailure(error:Throwable):Boolean=
+ GatewayCooldown.isGatewayBusyCode(httpStatus(error))

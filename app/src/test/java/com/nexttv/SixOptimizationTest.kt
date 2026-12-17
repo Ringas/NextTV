@@ -21,6 +21,9 @@ class SixOptimizationTest {
   assertEquals(8_000L,PreloadPolicy.refreshIntervalMillis(256,lowRam=false))
   assertEquals(8_000L,PreloadPolicy.deepTtlMillis(256,lowRam=false))
   assertEquals(30_000L,PreloadPolicy.shallowTtlMillis(256,lowRam=false))
+  // 第 2 层只留清单+开头一小段分片；低内存设备连分片也不取。
+  assertEquals(1_000L,PreloadPolicy.lightBufferMillis(256,lowRam=false))
+  assertEquals(0L,PreloadPolicy.lightBufferMillis(256,lowRam=true))
  }
 
  @Test fun preloadPlanDeepensOnlyFirstCandidate() {

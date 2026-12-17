@@ -21,11 +21,11 @@ internal object UhdNotice {
 
     /** 「4K 起播比较慢，正在等」。 */
     fun waiting(height: Int): String =
-        if (isEightK(height)) "8K 起播比较慢，正在等" else "4K 起播比较慢，正在等"
+        if (isEightK(height)) "8K 起播较慢，请稍候" else "4K 起播较慢，请稍候"
 
     /** 「这条线路起播太慢，正在换一条」。 */
     fun routeSlow(height: Int): String =
-        if (isEightK(height)) "这条 8K 线路太慢，正在换一条" else "这条 4K 线路太慢，正在换一条"
+        if (isEightK(height)) "8K 线路较慢，正在切换" else "4K 线路较慢，正在切换"
 
     /**
      * 「这台设备解不出这个超高清画质」。4K / 8K、真机 / 模拟器都用同一句：
@@ -46,4 +46,4 @@ internal object UhdNotice {
  * 这个台所有线路都废了、正在自动播放下一个时，观众需要知道画面为什么自己跳了。
  * 用常规字色、不加底板（不是错误卡），跳到的那台一出画就撤下。
  */
-internal const val AUTO_HOP_NOTE = "当前频道播放异常，自动播放下一个"
+internal const val AUTO_HOP_NOTE = "当前频道播放异常，已自动切换下一频道"

@@ -6,6 +6,10 @@ internal object PreloadPolicy {
  const val ATTEMPT_TIMEOUT_MS=4_000L
  const val DIRECTION_TIMEOUT_MS=14_000L
  const val SHALLOW_TIMEOUT_MS=8_000L
+ /** 第 3 层真播到首帧的耐心上限。 */
+ const val DEEP_PLAY_TIMEOUT_MS=10_000L
+ /** 第 2 层只留清单和开头一小段分片，不建完整会话。 */
+ const val LIGHT_BUFFER_MS=1_000L
  const val FAILURE_TTL_MS=20_000L
  /** Lets a route-health transition settle before the preload plan is locked. */
  const val PLAN_SETTLE_MS=150L
@@ -18,8 +22,9 @@ internal object PreloadPolicy {
  }
 
  /**
-  * 第一候选深预热；同方向后两个候选只探测是否可用；另一方向最多保留一个浅候选。
-  * mode=1/2 仍按设置固定下一台/上一台，mode=3 跟随最近一次换台方向。
+  * 第一候选是主方向邻居；同方向后两个候选只探测是否可用；另一方向最多保留一个浅候选。
+  * mode=1/2 按设置固定下一台/上一台，mode=3 跟随传入的方向（由最近十次换台统计得出）。
+  * 第 2 层清单无论哪个档位都双向铺；第 3 层真播只走主方向（8 秒），20 秒才补次方向。
   */
  fun plan(size:Int,current:Int,direction:Int,mode:Int):List<Target> {
   if(mode==0||size<2||current !in 0 until size)return emptyList()
@@ -40,6 +45,11 @@ internal object PreloadPolicy {
 
  fun directions(mode:Int):List<Int> = when(mode){1->listOf(1);2->listOf(-1);3->listOf(1,-1);else->emptyList()}
  fun bufferMillis(heapMb:Int,lowRam:Boolean=false):Long = when{lowRam||heapMb<128->0;heapMb<192->1200;else->2500}
+ /** 第 2 层开头分片缓存上限：低内存设备只取清单。 */
+ fun lightBufferMillis(heapMb:Int,lowRam:Boolean=false):Long {
+  val budget=bufferMillis(heapMb,lowRam)
+  return if(budget<=0L)0L else minOf(budget,LIGHT_BUFFER_MS)
+ }
  fun refreshIntervalMillis(heapMb:Int,lowRam:Boolean):Long =
   if(bufferMillis(heapMb,lowRam)==0L)24_000L else 8_000L
  fun deepTtlMillis(heapMb:Int,lowRam:Boolean):Long = refreshIntervalMillis(heapMb,lowRam)

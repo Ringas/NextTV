@@ -215,7 +215,7 @@ private fun StartupWordmark(
             letterSpacing = .01f
         }
     }
-    val textWidth = remember(paint) { paint.measureText("Next TV") }
+    val textWidth = remember(paint) { paint.measureText("NextTV") }
     val width = with(density) { textWidth.toDp() }
     val height = with(density) { (paint.descent() - paint.ascent()).toDp() }
     val wordSizePx = with(density) { wordSize.toPx() }
@@ -223,7 +223,7 @@ private fun StartupWordmark(
     val sweep by remember { derivedStateOf { ((elapsed.value - SWEEP_START) / (SWEEP_END - SWEEP_START)).coerceIn(0f, 1f) } }
 
     Box(
-        Modifier.width(width).height(height).semantics { contentDescription = "Next TV" }
+        Modifier.width(width).height(height).semantics { contentDescription = "NextTV" }
             .graphicsLayer {
                 val value = wordIn
                 alpha = value
@@ -231,7 +231,7 @@ private fun StartupWordmark(
             }
             .blur(blurRadius)
             .drawBehind {
-                val text = "Next TV"
+                val text = "NextTV"
                 paint.color = ink.toArgb()
                 paint.shader = null
                 val sweepValue = if (sweepActive) sweep else 0f

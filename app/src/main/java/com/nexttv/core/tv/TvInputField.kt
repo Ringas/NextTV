@@ -16,6 +16,7 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.style.TextOverflow
@@ -44,12 +45,15 @@ internal fun TvInputField(
     val focused by interaction.collectIsFocusedAsState()
     val floated = value.isNotEmpty() || (focused && !readOnly)
     val labelProgress by animateFloatAsState(if (floated) 1f else 0f, tween(140), label = "labelFloat")
+    val fontScale = LocalDensity.current.fontScale.coerceAtLeast(1f)
+    val fieldHeight = (56f * fontScale).dp
+    val topInset = (8f * fontScale).dp
     val labelSize = InteractionStyle.body.value + (InteractionStyle.caption.value - InteractionStyle.body.value) * labelProgress
     val shape = RoundedCornerShape(InteractionStyle.radius)
     BasicTextField(
         value = value,
         onValueChange = onValueChange,
-        modifier = modifier.heightIn(min = 56.dp),
+        modifier = modifier.heightIn(min = fieldHeight),
         textStyle = TextStyle(
             color = NextTvStyle.Text,
             fontSize = InteractionStyle.body,
@@ -61,19 +65,19 @@ internal fun TvInputField(
         keyboardOptions = keyboardOptions,
         interactionSource = interaction,
         decorationBox = { innerTextField ->
-            Box(Modifier.fillMaxWidth().height(56.dp)) {
+            Box(Modifier.fillMaxWidth().height(fieldHeight)) {
                 Box(
                     Modifier
                         .matchParentSize()
-                        .padding(top = 8.dp)
+                        .padding(top = topInset)
                         .border(1.dp, if (focused) NextTvStyle.Muted else NextTvStyle.Stroke, shape),
                 )
-                Box(Modifier.matchParentSize().padding(start = 12.dp, top = 8.dp)) {
+                Box(Modifier.matchParentSize().padding(start = 12.dp, top = topInset)) {
                     BasicText(
                         text = label,
                         modifier = Modifier
                             .align(Alignment.CenterStart)
-                            .offset(y = -24.dp * labelProgress)
+                            .offset(y = (-24f * fontScale * labelProgress).dp)
                             .background(NextTvStyle.Surface)
                             .padding(horizontal = 4.dp),
                         style = TextStyle(
@@ -89,7 +93,7 @@ internal fun TvInputField(
                 Box(
                     Modifier
                         .fillMaxSize()
-                        .padding(start = 16.dp, end = 16.dp, top = 8.dp),
+                        .padding(start = 16.dp, end = 16.dp, top = topInset),
                     contentAlignment = Alignment.CenterStart,
                 ) {
                     innerTextField()

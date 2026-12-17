@@ -1,9 +1,11 @@
 // SPDX-License-Identifier: GPL-3.0-only
 package com.nexttv
 
+import com.nexttv.core.tv.GatewayContactBudget
 import com.nexttv.core.tv.PreheatBudget
 import com.nexttv.core.tv.PreheatPolicy
 import com.nexttv.core.tv.RouteTimingBook
+import com.nexttv.core.tv.ZapDirectionHistory
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
@@ -30,6 +32,59 @@ class PreheatPolicyTest {
  @Test fun `4K 只做清单层`() {
   assertTrue(PreheatPolicy.deepAllowed(false))
   assertFalse(PreheatPolicy.deepAllowed(true))
+  assertTrue(PreheatPolicy.manifestAllowed(true))
+ }
+
+ @Test fun `三层接入：4K 只到第 2 层（1层+2层），非 4K 三层全接入`() {
+  assertEquals(
+   setOf(PreheatPolicy.LAYER_RACE,PreheatPolicy.LAYER_LIGHT),
+   PreheatPolicy.layersFor(isUhd=true),
+  )
+  assertEquals(
+   setOf(PreheatPolicy.LAYER_RACE,PreheatPolicy.LAYER_LIGHT,PreheatPolicy.LAYER_DEEP),
+   PreheatPolicy.layersFor(isUhd=false),
+  )
+  assertTrue(PreheatPolicy.raceAllowed(isUhd=true))
+  assertTrue(PreheatPolicy.raceAllowed(isUhd=false))
+  assertTrue(PreheatPolicy.lightAllowed(isUhd=true))
+  assertTrue(PreheatPolicy.lightAllowed(isUhd=false))
+  assertFalse(PreheatPolicy.deepAllowed(isUhd=true))
+  assertTrue(PreheatPolicy.deepAllowed(isUhd=false))
+ }
+
+ @Test fun `相邻两台预热错开至少 2 秒且不并发`() {
+  assertFalse(PreheatPolicy.manifestOppositeDue(3_999))
+  assertTrue(PreheatPolicy.manifestOppositeDue(4_000))
+  assertEquals(2_000L,PreheatPolicy.staggerRemaining(1_000,1_000))
+  assertEquals(0L,PreheatPolicy.staggerRemaining(1_000,3_000))
+  assertEquals(0L,PreheatPolicy.staggerRemaining(0,500))
+ }
+
+ @Test fun `换台窗口在途上限 3 路 平时 2 路`() {
+  var now=1_000L
+  val budget=PreheatBudget{now}
+  budget.onTune(now)
+  assertTrue(budget.acquire("a",now))
+  assertTrue(budget.acquire("b",now))
+  assertTrue(budget.acquire("c",now))
+  assertFalse(budget.acquire("d",now))
+  budget.release();budget.release();budget.release()
+  now+=PreheatBudget.TUNE_WINDOW_MS+1
+  assertTrue(budget.acquire("a",now))
+  assertTrue(budget.acquire("b",now))
+  assertFalse(budget.acquire("c",now))
+ }
+
+ @Test fun `最近十次换台方向统计主方向`() {
+  val history=ZapDirectionHistory()
+  assertEquals(1,history.dominantDirection(1))
+  assertEquals(-1,history.dominantDirection(-1))
+  repeat(6){history.record(-1)}
+  repeat(4){history.record(1)}
+  assertEquals(-1,history.dominantDirection(1))
+  repeat(10){history.record(1)}
+  assertEquals(1,history.dominantDirection(-1))
+  assertEquals(10,history.size())
  }
 
  @Test fun `等边界不超过半秒级 不忙等`() {
@@ -84,6 +139,21 @@ class PreheatPolicyTest {
   now+=PreheatBudget.WINDOW_MS+1
   assertFalse(budget.cooling(now))
   assertTrue(budget.canStartDeep(now))
+ }
+
+ @Test fun `竞速与预热共用全局每分钟 12 次额度`() {
+  GatewayContactBudget.reset()
+  var now=1_000L
+  val budget=PreheatBudget(GatewayContactBudget.window){now}
+  assertTrue(GatewayContactBudget.tryReserve(2,now))
+  repeat(10){assertTrue(budget.acquire("c${it}",now));budget.release()}
+  assertEquals(12,GatewayContactBudget.countLastMinute(now))
+  assertFalse(budget.acquire("cX",now))
+  assertFalse(GatewayContactBudget.tryReserve(1,now))
+  assertEquals(12,GatewayContactBudget.countLastMinute(now))
+  now+=PreheatBudget.WINDOW_MS+1
+  assertTrue(GatewayContactBudget.tryReserve(2,now))
+  GatewayContactBudget.reset()
  }
 
  @Test fun `换台清掉上一台计数`() {

@@ -23,15 +23,17 @@ internal data class ChoiceOption(val id:String,val label:String,val detail:Strin
 
 /** Constrain the viewport, not the scroll content; open at the actual selected item. */
 @Composable internal fun ChoiceDialog(title:String,options:List<ChoiceOption>,selectedId:String?,onDismiss:()->Unit,uniformRows:Boolean=false,onInspect:((String)->Unit)?=null,singleLineDetails:Boolean=false,adaptiveRows:Boolean=false,width:Dp=440.dp,onChoose:(String)->Unit){
- val screenHeight=LocalConfiguration.current.screenHeightDp.dp
+ val fontScale=LocalDensity.current.fontScale.coerceAtLeast(1f)
+ val screenHeightDp=LocalConfiguration.current.screenHeightDp
+ val screenHeight=screenHeightDp.dp
  val adaptiveGap=if(screenHeight<480.dp)1.dp else 2.dp
  val adaptivePadding=4.dp
- val maxDialogHeight=(screenHeight-48.dp).coerceIn(160.dp,480.dp)
+ val maxDialogHeight=dialogMaxHeightDp(screenHeightDp,fontScale).dp
  val adaptiveHeight=if(adaptiveRows){
   val listBudget=(maxDialogHeight-80.dp).coerceAtLeast(120.dp)
   ((listBudget-adaptivePadding*2f-adaptiveGap*(options.size-1).toFloat())/options.size.toFloat()).coerceIn(34.dp,40.dp)
  }else 64.dp
- val rowHeight=if(adaptiveRows)adaptiveHeight else (64f*LocalDensity.current.fontScale.coerceAtLeast(1f)).dp
+ val rowHeight=if(adaptiveRows)adaptiveHeight else (64f*fontScale).dp
  val at=options.indexOfFirst{it.id==selectedId&&it.enabled}.takeIf{it>=0}?:options.indexOfFirst{it.enabled}.coerceAtLeast(0)
  val list=rememberLazyListState(initialFirstVisibleItemIndex=(at-1).coerceAtLeast(0))
  val requests=remember{mutableStateMapOf<String,FocusRequester>()}

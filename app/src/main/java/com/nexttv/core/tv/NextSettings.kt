@@ -79,37 +79,37 @@ private typealias SettingsEntry = SettingsRowData
   .joinToString(" ")
  val entries=when {
   subpage=="自动更新"->listOf(
-   SettingsEntry("启动时更新订阅",if(p.autoUpdateOnStart)"开启"else"关闭","打开应用时自动刷新所有已启用订阅。",{p.autoUpdateOnStart=!p.autoUpdateOnStart;changed()},false),
-   SettingsEntry("自动更新节目单",if(p.autoUpdateEpg)"开启"else"关闭","播放时定期更新节目时间表。",{p.autoUpdateEpg=!p.autoUpdateEpg;changed()},false))
+   SettingsEntry("启动时更新订阅",if(p.autoUpdateOnStart)"开启"else"关闭","启动应用时自动刷新全部已启用订阅。",{p.autoUpdateOnStart=!p.autoUpdateOnStart;changed()},false),
+   SettingsEntry("自动更新节目单",if(p.autoUpdateEpg)"开启"else"关闭","播放时定期更新节目单。",{p.autoUpdateEpg=!p.autoUpdateEpg;changed()},false))
   category=="订阅"->listOf(
-   SettingsEntry("管理订阅","${app.channels.sources.size} 个订阅","添加、编辑、启停或删除频道订阅。",onSources),
-   SettingsEntry("节目单来源",if(p.epgUrl.isBlank())"订阅自带"else"自定义","用订阅自带的节目单，或指定一个自定义地址。",{edit="节目单来源"}),
-   SettingsEntry(UPDATE_SUBSCRIPTIONS,if(app.updatingAll)"正在更新…"else"","立即刷新所有已启用订阅和节目单；失败时保留旧数据。",{app.refreshSubscriptionsAndGuide()},false),
+   SettingsEntry("管理订阅","${app.channels.sources.size} 个订阅","添加、编辑、启用或删除订阅。",onSources),
+   SettingsEntry("节目单来源",if(p.epgUrl.isBlank())"订阅自带"else"自定义","使用订阅自带节目单，或指定自定义地址。",{edit="节目单来源"}),
+   SettingsEntry(UPDATE_SUBSCRIPTIONS,if(app.updatingAll)"正在更新…"else"","立即刷新全部已启用订阅与节目单；失败时保留原有数据。",{app.refreshSubscriptionsAndGuide()},false),
    SettingsEntry("自动更新","","设置订阅和节目单的自动更新时机。",{focusCategory();subpage="自动更新";scope.launch{navigation.scroll.scrollTo(0);withFrameNanos{};contentRequests["$category/启动时更新订阅"]?.requestFocus()}}))
   category=="频道"->listOf(
-   SettingsEntry("频道合并",mergeModeLabel(p.mergeSimilarMode),"名字相近的频道合并成一张卡，不同清晰度分开。",{edit="频道合并"},false),
-   SettingsEntry("频道布局",if(p.gridMode)"网格"else"列表","首页频道用网格或列表排列。",{edit="频道布局"}),
-   SettingsEntry("频道预览",if(p.channelPreviews)"开启"else"关闭","停稳后静音预览可见频道；会增加网络与解码负担。",{p.channelPreviews=!p.channelPreviews;changed()},false))
+   SettingsEntry("频道合并",mergeModeLabel(p.mergeSimilarMode),"名称相近的频道合并为一张卡，不同清晰度保持分开。",{edit="频道合并"},false),
+   SettingsEntry("频道布局",if(p.gridMode)"网格"else"列表","首页频道以网格或列表显示。",{edit="频道布局"}),
+   SettingsEntry("频道预览",if(p.channelPreviews)"开启"else"关闭","焦点停稳后静音预览频道；会增加网络与解码开销。",{p.channelPreviews=!p.channelPreviews;changed()},false))
   category=="外观"->listOf(
-   SettingsEntry("界面主题",if(p.lightGlass)"浅色"else"深色","深色或浅色，套用到首页、设置和播放器浮层。",{edit="界面主题"}),
-   SettingsEntry("界面字号","${p.uiTextScale}%","只放大文字和行高，卡片与焦点框尺寸不变。",{edit="界面字号"}),
-   SettingsEntry("列表台标",if(p.showChannelLogos)"显示"else"隐藏","播放时侧栏是否显示频道台标。",{p.showChannelLogos=!p.showChannelLogos;changed()},false),
+   SettingsEntry("界面主题",if(p.lightGlass)"浅色"else"深色","深色或浅色，应用于首页、设置与播放器浮层。",{edit="界面主题"}),
+   SettingsEntry("界面字号","${p.uiTextScale}%","调整文字大小，界面布局随之适配。",{edit="界面字号"}),
+   SettingsEntry("列表台标",if(p.showChannelLogos)"显示"else"隐藏","播放时在侧栏显示频道台标。",{p.showChannelLogos=!p.showChannelLogos;changed()},false),
    SettingsEntry("动态效果",if(p.reduceMotion)"减弱"else"标准","减弱后关闭回弹、焦点渐变与过渡动画。",{edit="动态效果"}))
   category=="播放"->listOf(
-   SettingsEntry(START_PAGE,if(p.startLive)LIVE_PAGE else HOME_PAGE,"打开应用时先看首页，或直接播上次观看的频道。",{edit=START_PAGE}),
-   SettingsEntry("换台预加载",listOf("关闭","下一台","上一台","上下台")[p.preloadMode],"提前准备相邻频道，换台更快；会多占带宽，源受限时自动收敛。",{edit="换台预加载"}),
-   SettingsEntry("时间显示",playerClockTitle(p.playerClockMode),"播放器右上角时钟：隐藏、常显或整点显示。",{edit="时间显示"}))
+   SettingsEntry(START_PAGE,if(p.startLive)LIVE_PAGE else HOME_PAGE,"启动应用时进入首页，或直接播放上次观看的频道。",{edit=START_PAGE}),
+   SettingsEntry("换台预加载",listOf("关闭","下一台","上一台","上下台")[p.preloadMode],"提前准备相邻频道以加快换台；会增加带宽占用，源受限时自动收敛。",{edit="换台预加载"}),
+   SettingsEntry("时间显示",playerClockTitle(p.playerClockMode),"控制播放器右上角时钟的显示方式。",{edit="时间显示"}))
   category=="高级"->listOf(
-   SettingsEntry(REQUEST_PARAMETERS,if(p.defaultReferer.isBlank()&&p.defaultUserAgent==com.nexttv.core.data.Prefs.DEFAULT_UA)"默认"else"自定义","统一设置 User-Agent 与 Referer；源或线路自带的优先。",{edit=REQUEST_PARAMETERS}),
-   SettingsEntry("仅 HTTPS",if(p.httpsOnly)"开启"else"关闭","只允许 https 地址；局域网明文源请关闭。",{p.httpsOnly=!p.httpsOnly;changed()},false),
-   SettingsEntry("清除缓存",CacheStore.format(cacheBytes),"删除频道、节目单与台标缓存，不影响订阅和设置。",{edit="清除缓存"}))
+   SettingsEntry(REQUEST_PARAMETERS,if(p.defaultReferer.isBlank()&&p.defaultUserAgent==com.nexttv.core.data.Prefs.DEFAULT_UA)"默认"else"自定义","统一设置 User-Agent 与 Referer；源或线路自带时优先使用。",{edit=REQUEST_PARAMETERS}),
+   SettingsEntry("仅 HTTPS",if(p.httpsOnly)"开启"else"关闭","仅允许 HTTPS 地址；使用局域网明文源时请关闭。",{p.httpsOnly=!p.httpsOnly;changed()},false),
+   SettingsEntry("清除缓存",CacheStore.format(cacheBytes),"清除频道、节目单与台标缓存，不影响订阅和设置。",{edit="清除缓存"}))
   else -> listOf(
    SettingsEntry("应用版本", BuildConfig.VERSION_NAME),
    SettingsEntry("设备名称", deviceName),
    SettingsEntry("设备型号", hardware.ifBlank { "未知" }),
    SettingsEntry("系统版本", "Android ${android.os.Build.VERSION.RELEASE}（API ${android.os.Build.VERSION.SDK_INT}）"),
    SettingsEntry("设备架构", android.os.Build.SUPPORTED_ABIS.firstOrNull() ?: "未知"),
-   SettingsEntry("设备分辨率", resolution, "应用当前渲染窗口的物理像素尺寸。")
+   SettingsEntry("设备分辨率", resolution, "当前渲染窗口的物理像素尺寸。")
   )
  }
  fun enterContent(){inContent=true;scope.launch{withFrameNanos{};entries.firstOrNull{it.action!=null||category=="关于"}?.let{contentRequests["$category/${it.title}"]?.requestFocus()}}}
@@ -133,7 +133,7 @@ private typealias SettingsEntry = SettingsRowData
      TvSurface(Modifier.fillMaxWidth().focusRequester(request).focusEdges(left=true,down=index==settingsCategories.lastIndex).focusProperties{left=FocusRequester.Cancel;right=FocusRequester.Cancel;if(index==0)up=navigation.top?:FocusRequester.Default;if(index==settingsCategories.lastIndex)down=FocusRequester.Cancel}.onPreviewKeyEvent{e->if(e.nativeKeyEvent.action==android.view.KeyEvent.ACTION_DOWN&&TvInput.action(e.nativeKeyEvent.keyCode)==InputAction.RIGHT){enterContent();true}else false},kind="category",selected=active,onFocus={
       pendingRestore?.cancel();inContent=false;onContentFocus();navigation.row=key;navigation.group=name
       if(category!=name){category=name;subpage="";scope.launch{navigation.scroll.scrollTo(0)}}
-      explanation=when(name){"订阅"->"管理订阅、节目单和更新。";"频道"->"控制首页频道的合并、排列与预览。";"外观"->"调整主题、字号、台标与动画。";"播放"->"设置启动方式、换台体验和播放信息。";"高级"->"配置网络请求、协议限制与缓存。";else->""}
+      explanation=when(name){"订阅"->"管理订阅、节目单与更新。";"频道"->"管理首页频道合并、排序与预览。";"外观"->"调整主题、字号、台标与动画。";"播放"->"设置启动方式、换台体验与播放信息。";"高级"->"配置网络请求、协议限制与缓存。";else->""}
      },onClick={if(InteractionStyle.pointer)runCatching{request.requestFocus()}else enterContent()}){Row(Modifier.fillMaxWidth().height(bodyHeight).padding(horizontal=12.dp,vertical=10.dp),verticalAlignment=Alignment.CenterVertically){
       AppText(name,Modifier.weight(1f),color=if(active)NextTvStyle.Ivory else NextTvStyle.Muted,fontSize=InteractionStyle.body,fontWeight=if(active)FontWeight.SemiBold else FontWeight.Normal,maxLines=2)
      }}
@@ -145,7 +145,7 @@ private typealias SettingsEntry = SettingsRowData
    // Group hint shows once under the title. The bar at the bottom of the list is for the
    // focused row, so it must not repeat the same sentence when focus is still on the
    // category — that is what made every group read the same line twice.
-   val groupHint=when(category){"订阅"->"管理订阅、节目单和更新。";"频道"->"控制首页频道的合并、排列与预览。";"外观"->"调整主题、字号、台标与动画。";"播放"->"设置启动方式、换台体验和播放信息。";"高级"->"配置网络请求、协议限制与缓存。";else->"应用版本与设备信息。"}
+   val groupHint=when(category){"订阅"->"管理订阅、节目单与更新。";"频道"->"管理首页频道合并、排序与预览。";"外观"->"调整主题、字号、台标与动画。";"播放"->"设置启动方式、换台体验与播放信息。";"高级"->"配置网络请求、协议限制与缓存。";else->"应用版本与设备信息。"}
    AppText(groupHint,Modifier.padding(start=12.dp,bottom=16.dp),color=NextTvStyle.Muted,fontSize=InteractionStyle.caption,maxLines=2)
    BoxWithConstraints(Modifier.weight(1f).fillMaxWidth()){
    val availableHeight=maxHeight
@@ -179,7 +179,7 @@ private typealias SettingsEntry = SettingsRowData
  }
  if(edit.isNotBlank())StableDialogHost({if(edit=="节目单地址")edit="节目单来源"else dismissEdit()},transitionKey=edit){when(edit){
   "节目单来源"->TvDialog(edit,{dismissEdit()}){
-   AppText(if(p.epgUrl.isBlank())"当前使用订阅自带的节目单"else"当前使用自定义节目单",color=NextTvStyle.Text,fontSize=InteractionStyle.body)
+   AppText(if(p.epgUrl.isBlank())"当前使用订阅自带节目单"else"当前使用自定义节目单",color=NextTvStyle.Text,fontSize=InteractionStyle.body)
    TvButton("自定义节目单",Modifier.fillMaxWidth(),onClick={edit="节目单地址"})
    if(p.epgUrl.isNotBlank())TvButton("恢复自动",Modifier.fillMaxWidth(),onClick={p.epgUrl="";changed();app.refreshEpg();dismissEdit()})
   }
@@ -187,9 +187,9 @@ private typealias SettingsEntry = SettingsRowData
   "换台预加载"->ChoiceDialog(edit,listOf("关闭","下一台","上一台","上下台").mapIndexed{i,t->ChoiceOption("$i",t)},"${p.preloadMode}",{dismissEdit()}){p.preloadMode=it.toInt();PlaybackSession.active?.applyPreloadSetting();changed();dismissEdit()}
   START_PAGE->ChoiceDialog(edit,listOf(ChoiceOption("home",HOME_PAGE),ChoiceOption("live",LIVE_PAGE)),if(p.startLive)"live"else"home",{dismissEdit()}){p.startLive=it=="live";changed();dismissEdit()}
   "频道合并"->ChoiceDialog(edit,listOf(
-   ChoiceOption("off","关闭","不做相似合并"),
-   ChoiceOption("standard","标准","相近且同画质的频道合成一张卡"),
-   ChoiceOption("loose","宽松","更激进地合并，可能误并相邻频道")
+   ChoiceOption("off","关闭","不合并相似频道"),
+   ChoiceOption("standard","标准","合并名称相近且画质相同的频道"),
+   ChoiceOption("loose","宽松","更宽松地合并，可能误合并相邻频道")
   ),p.mergeSimilarMode.name.lowercase(),{dismissEdit()},singleLineDetails=true){p.mergeSimilarModeRaw=it;scope.launch{app.channels.rebuildChannelsAsync()};changed();dismissEdit()}
   "频道布局"->ChoiceDialog(edit,listOf(ChoiceOption("grid","网格"),ChoiceOption("list","列表")),if(p.gridMode)"grid"else"list",{dismissEdit()}){p.gridMode=it=="grid";changed();dismissEdit()}
   "界面主题"->ChoiceDialog(edit,listOf(ChoiceOption("dark","深色"),ChoiceOption("light","浅色")),if(p.lightGlass)"light"else"dark",{dismissEdit()}){p.lightGlass=it=="light";changed();dismissEdit()}
@@ -201,7 +201,7 @@ private typealias SettingsEntry = SettingsRowData
    val confirm=remember{FocusRequester()}
    var confirmFocused by remember{mutableStateOf(false)}
    LaunchedEffect(Unit){withFrameNanos{};withFrameNanos{};runCatching{confirm.requestFocus()}}
-   AppText("将删除频道、节目单、播放源备份、台标缓存和线路失败记录，不会删除订阅、收藏或设置。当前占用 ${CacheStore.format(cacheBytes)}。",Modifier.weight(1f,false).appVerticalScroll(rememberScrollState()),color=NextTvStyle.Text,fontSize=InteractionStyle.body)
+   AppText("将清除频道、节目单、播放源备份、台标缓存和线路失败记录，不会删除订阅、收藏或设置。当前占用 ${CacheStore.format(cacheBytes)}。",Modifier.weight(1f,false).appVerticalScroll(rememberScrollState()),color=NextTvStyle.Text,fontSize=InteractionStyle.body)
    TvButton("确定",modifier=Modifier.focusRequester(confirm).onFocusChanged{confirmFocused=it.isFocused},selected=confirmFocused,kind="danger",onClick={
     scope.launch{
      cacheBytes=withContext(Dispatchers.IO){CacheStore.clear(view.context)}

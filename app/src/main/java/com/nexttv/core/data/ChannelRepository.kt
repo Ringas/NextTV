@@ -117,7 +117,7 @@ class ChannelRepository(private val context: Context, private val prefs: Prefs) 
             return
         }
         val parsed = runCatching { SubscriptionSettingsCodec.decode(json) }.getOrElse { error ->
-            sourceConfigError = "订阅配置解析失败，已保留原频道缓存：${error.message ?: "格式错误"}"
+            sourceConfigError = "订阅配置解析失败，已保留原有频道缓存：${error.message ?: "格式错误"}"
             return
         }
         sourceConfigError = null
@@ -308,7 +308,7 @@ class ChannelRepository(private val context: Context, private val prefs: Prefs) 
             // A failed decrypt/parse must never be treated as an intentional empty list.
             if (snapshot.sources.isEmpty() && snapshot.previousBySource.isNotEmpty()) {
                 return@withContext RefreshResult(0, 0, snapshot.sources, prefs.epgUrl,
-                    "订阅配置为空，已保留原频道缓存")
+                    "订阅配置为空，已保留原有频道缓存")
             }
             val staged = linkedMapOf<String, File>()
             try {
@@ -321,7 +321,7 @@ class ChannelRepository(private val context: Context, private val prefs: Prefs) 
             } catch (limit: ImportLimitException) {
                 synchronized(this@ChannelRepository) {
                     if (snapshot.version != configVersion) return@synchronized supersededRefresh()
-                    val message = limit.message ?: "导入超限，已保留原列表"
+                    val message = limit.message ?: "导入超出上限，已保留原列表"
                     sources = sources.map { if (it.enabled) it.copy(lastError = message) else it }
                     saveSources()
                     RefreshResult(0, snapshot.sources.count(Source::enabled), sources, prefs.epgUrl)
@@ -352,7 +352,7 @@ class ChannelRepository(private val context: Context, private val prefs: Prefs) 
             throw e
         } catch (_: Exception) {
             return RefreshResult(0, snapshot.sources.count(Source::enabled), sources, prefs.epgUrl,
-                "订阅更新失败：频道缓存无法写入，已保留原列表")
+                "订阅更新失败：无法写入频道缓存，已保留原列表")
         }
 
         val unavailable = staged.count { (id, file) ->

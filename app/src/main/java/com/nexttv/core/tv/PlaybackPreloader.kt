@@ -3,13 +3,26 @@
 package com.nexttv.core.tv
 
 import android.app.ActivityManager
+import android.os.SystemClock
+import androidx.media3.common.PlaybackException
+import androidx.media3.common.Player
+import androidx.media3.exoplayer.DefaultLoadControl
+import androidx.media3.exoplayer.ExoPlayer
+import androidx.media3.exoplayer.video.PlaceholderSurface
 import com.nexttv.core.App
 import com.nexttv.core.data.Channel
-import com.nexttv.core.data.ChannelRoute
-import com.nexttv.core.data.RouteHealth
 import kotlinx.coroutines.*
 import kotlinx.coroutines.selects.select
 
+/**
+ * 事前竞速 + 预热一共三层；本类只负责第 2、3 层：
+ *  - 第 1 层「筛选」由 RouteRacer/PlaybackSession 在换台时做（4K 也接入）。
+ *  - 第 2 层「轻度预热」：对相邻台取清单 + 开头一小段分片，不建完整会话/解码器；
+ *    进台 2 秒内双向各取一份，相邻两台至少错开 2 秒、不并发。4K 接入到这一层为止。
+ *  - 第 3 层「深度预热」：只对主方向（最近十次换台统计）在停满 8 秒后真播到首帧，
+ *    20 秒才补次方向；4K 频道永不进这里，非 4K 三层全接入。
+ *  - 预热结果**不参与判死**：不写 RouteHealth，也不拦自动跳台/连按候选。
+ */
 internal class PlaybackPreloader(
  private val app: App,
  private val resources: ActivityManager,
@@ -17,32 +30,28 @@ internal class PlaybackPreloader(
  private val sourceFactory: PlaybackSourceFactory,
  private val preferredRoute: (Channel) -> Int,
 ) {
- private val budget=PreheatBudget()
- private val unavailableWarmChannels=mutableMapOf<String,WarmFailure>()
- /** 串行通道（cast/proxy）排队超过 2 s 时置位，本轮不再加码。 */
- @Volatile private var serialBacklog=false
- private data class WarmFailure(val routes:List<ChannelRoute>,val expiresAt:Long)
- fun confirmedUnavailable(channel:Channel):Boolean {
-  if(app.prefs.preloadMode==0)return false
-  val failure=unavailableWarmChannels[channel.id]?:return false
-  return failure.expiresAt>android.os.SystemClock.elapsedRealtime()&&failure.routes==channel.playbackRoutes
- }
- val confirmedFailureCount get()=unavailableWarmChannels.size
- fun clearFailures(){unavailableWarmChannels.clear()}
+ private val budget=PreheatBudget(window=GatewayContactBudget.window)
+ /** 真播层用的小缓冲：只验证能出首帧，不抢当前频道的带宽。 */
+ private val truePlayLoadControl=DefaultLoadControl.Builder()
+  .setBufferDurationsMs(300,3_000,120,300)
+  .setTargetBufferBytes(16*1024*1024)
+  .build()
+
  /**
-  * [shallowOnly] 用于 4K 当前频道：40 Mbps 的 HLS 已经把 Wi-Fi 预算吃掉大半，
-  * 此时再对邻居做深预热（预取分片）会直接和当前流抢带宽，实测 4K 每 2~3 分钟
-  * 就会重缓冲一次。浅预热只解析地址与线路，按钮按下时仍然能省掉路由探测。
+  * [shallowOnly] 用于当前频道是 4K：只做第 2 层清单+开头分片，不做第 3 层真播。
+  * 预热结果不参与任何判死。
   */
  suspend fun warm(channelId:String,direction:Int,shallowOnly:Boolean=false,stillCurrent:()->Boolean){
   if(!RollbackFlags.PRELOAD)return
   val mode=app.prefs.preloadMode
   if(mode==0||!stillCurrent())return
   budget.onTune()
-  val tunedAt=android.os.SystemClock.elapsedRealtime()
-  var manifestAt=0L
+  val tunedAt=SystemClock.elapsedRealtime()
+  var manifestPrimaryAt=0L
+  var manifestOppositeAt=0L
   var deepPrimaryAt=0L
   var deepSecondaryAt=0L
+  var lastNeighborActionAt=0L
   while(currentCoroutineContext().isActive&&stillCurrent()&&app.prefs.preloadMode==mode){
    // 网关刚 429/503 过：先安静等冷却结束，并在预算里记账（真播并发减半）。
    if(GatewayCooldown.cooling()){
@@ -57,11 +66,10 @@ internal class PlaybackPreloader(
    val settledChannels=app.channels.displayChannels
    val settledIndex=settledChannels.indexOfFirst{it.id==channelId}
    if(settledChannels.size<2||settledIndex<0)return
-   val now=android.os.SystemClock.elapsedRealtime()
+   val now=SystemClock.elapsedRealtime()
    val dwell=now-tunedAt
    // 停不满触发时长：什么都不做，只等下一个边界（不忙等）。
    if(!PreheatPolicy.manifestDue(dwell)){delay(PreheatPolicy.untilNextBoundary(dwell));continue}
-   unavailableWarmChannels.entries.removeAll{it.value.expiresAt<=now}
    val plan=PreloadPolicy.plan(settledChannels.size,settledIndex,direction,mode)
    if(plan.isEmpty())return
    val keepIds=plan.mapTo(hashSetOf()){settledChannels[it.index].id}
@@ -73,7 +81,7 @@ internal class PlaybackPreloader(
    )
    val primary=plan.firstOrNull{it.slot==0}
    val opposite=plan.firstOrNull{it.slot==1}
-   // 第 1 层永远双向：设置只固定"主方向"，反方向那一条也取一次清单（只清单、不深播）。
+   // 第 2 层永远双向：设置只固定"主方向"，反方向那一条也取一次清单+开头分片。
    val oppositeIndex=run{
     val size=settledChannels.size
     if(opposite!=null)opposite.index else {
@@ -83,105 +91,120 @@ internal class PlaybackPreloader(
    }
    val manifestOpposite=oppositeIndex.takeIf{it!=primary?.index&&it!=settledIndex}
    val refreshMs=PreloadPolicy.refreshIntervalMillis(resources.memoryClass,resources.isLowRamDevice)
-   // 第 1 层：上、下各取一次清单，不建会话、不占解码器。
-   if(manifestAt==0L||now-manifestAt>=refreshMs){
-    manifestAt=now
-    runCatching{android.util.Log.i("ZapPreheat","layer=manifest dwell=${dwell}ms primary=${primary?.let{settledChannels[it.index].name}} opposite=${manifestOpposite?.let{settledChannels[it].name}} used=${budget.contactsLastMinute(now)}")}
-    coroutineScope {
-     val jobs=buildList{
-      primary?.let{t->add(async{warmOne(settledChannels[t.index],t.slot,false,stillCurrent)})}
-      if(manifestOpposite!=null)add(async{warmOne(settledChannels[manifestOpposite],1,false,stillCurrent)})
-     }
-     jobs.forEach{it.await()}
+   val currentUhd=isUhd(settledChannels[settledIndex])
+   // 第 2 层（主方向）：清单 + 开头分片，不建会话、不占解码器。
+   if(manifestPrimaryAt==0L||SystemClock.elapsedRealtime()-manifestPrimaryAt>=refreshMs){
+    if(!awaitNeighborGap(lastNeighborActionAt,stillCurrent))return
+    val actionAt=SystemClock.elapsedRealtime()
+    manifestPrimaryAt=actionAt
+    lastNeighborActionAt=actionAt
+    val channel=primary?.let{settledChannels[it.index]}
+    if(channel!=null){
+     val manifestOnly=(shallowOnly||currentUhd)&&isUhd(channel)
+     runCatching{android.util.Log.i("ZapPreheat","layer=manifest-light dwell=${actionAt-tunedAt}ms ch=${channel.name} manifestOnly=$manifestOnly used=${budget.contactsLastMinute(actionAt)}")}
+     warmOne(channel,deep=false,stillCurrent,manifestOnly)
     }
    }
-   // 第 2 层：错峰真播。4K 当前台只做清单层，永不进这里；主方向跑完后，20 秒再给次方向。
-   if(!shallowOnly&&budget.canStartDeep()){
+   // 第 2 层（反方向）：与主方向至少错开 2 秒，串行不并发。
+   if(manifestOpposite!=null&&PreheatPolicy.manifestOppositeDue(SystemClock.elapsedRealtime()-tunedAt)&&
+    (manifestOppositeAt==0L||SystemClock.elapsedRealtime()-manifestOppositeAt>=refreshMs)){
+    if(!awaitNeighborGap(lastNeighborActionAt,stillCurrent))return
+    val actionAt=SystemClock.elapsedRealtime()
+    manifestOppositeAt=actionAt
+    lastNeighborActionAt=actionAt
+    val channel=settledChannels[manifestOpposite]
+    val manifestOnly=(shallowOnly||currentUhd)&&isUhd(channel)
+    runCatching{android.util.Log.i("ZapPreheat","layer=manifest-light-opposite dwell=${actionAt-tunedAt}ms ch=${channel.name} manifestOnly=$manifestOnly used=${budget.contactsLastMinute(actionAt)}")}
+    warmOne(channel,deep=false,stillCurrent,manifestOnly)
+   }
+   // 第 3 层：真播到首帧。4K 当前台/4K 邻居都只留清单层，永不进这里。
+   if(!shallowOnly&&!currentUhd&&budget.canStartDeep()){
     val primaryChannel=primary?.let{settledChannels[it.index]}
-    if(primaryChannel!=null&&deepPrimaryAt==0L&&PreheatPolicy.deepPrimaryDue(dwell)){
-     deepPrimaryAt=now
-     runCatching{android.util.Log.i("ZapPreheat","layer=deep-primary dwell=${dwell}ms ch=${primaryChannel.name} deep=${budget.deepLimit}")}
-     if(!confirmedUnavailable(primaryChannel)&&warmOne(primaryChannel,primary.slot,true,stillCurrent))budget.noteDeepSuccess()
+    if(primaryChannel!=null&&deepPrimaryAt==0L&&PreheatPolicy.deepPrimaryDue(SystemClock.elapsedRealtime()-tunedAt)&&
+     PreheatPolicy.deepAllowed(isUhd(primaryChannel))){
+     if(!awaitNeighborGap(lastNeighborActionAt,stillCurrent))return
+     val actionAt=SystemClock.elapsedRealtime()
+     deepPrimaryAt=actionAt
+     lastNeighborActionAt=actionAt
+     runCatching{android.util.Log.i("ZapPreheat","layer=deep-primary dwell=${actionAt-tunedAt}ms ch=${primaryChannel.name} deep=${budget.deepLimit}")}
+     if(warmOne(primaryChannel,deep=true,stillCurrent))budget.noteDeepSuccess()
     }
-    // 次方向 = 清单层里那个反方向邻居（设置只固定主方向时也要给它 20 秒真播）。
+    // 次方向 = 清单层里那个反方向邻居，停满 20 秒才补真播。
     val secondaryChannel=manifestOpposite?.let{settledChannels[it]}
-    if(secondaryChannel!=null&&deepSecondaryAt==0L&&PreheatPolicy.deepSecondaryDue(dwell)&&
-      secondaryChannel.id!=primaryChannel?.id&&budget.canStartDeep()){
-     deepSecondaryAt=now
-     preloadPool.remove(secondaryChannel.id)
-     runCatching{android.util.Log.i("ZapPreheat","layer=deep-secondary dwell=${dwell}ms ch=${secondaryChannel.name} deep=${budget.deepLimit}")}
-     if(!confirmedUnavailable(secondaryChannel)&&warmOne(secondaryChannel,1,true,stillCurrent))budget.noteDeepSuccess()
+    if(secondaryChannel!=null&&deepSecondaryAt==0L&&PreheatPolicy.deepSecondaryDue(SystemClock.elapsedRealtime()-tunedAt)&&
+     secondaryChannel.id!=primaryChannel?.id&&budget.canStartDeep()&&PreheatPolicy.deepAllowed(isUhd(secondaryChannel))){
+     if(!awaitNeighborGap(lastNeighborActionAt,stillCurrent))return
+     val actionAt=SystemClock.elapsedRealtime()
+     deepSecondaryAt=actionAt
+     lastNeighborActionAt=actionAt
+     runCatching{android.util.Log.i("ZapPreheat","layer=deep-secondary dwell=${actionAt-tunedAt}ms ch=${secondaryChannel.name} deep=${budget.deepLimit}")}
+     if(warmOne(secondaryChannel,deep=true,stillCurrent))budget.noteDeepSuccess()
     }
    }
-   if(serialBacklog){serialBacklog=false}
-   delay(PreheatPolicy.untilNextBoundary(android.os.SystemClock.elapsedRealtime()-tunedAt))
+   delay(PreheatPolicy.untilNextBoundary(SystemClock.elapsedRealtime()-tunedAt))
   }
  }
 
- /** 一次预热接触：先过预算闸门，再走原有的线路尝试链。 */
- private suspend fun warmOne(channel:Channel,slot:Int,deep:Boolean,stillCurrent:()->Boolean):Boolean {
-  val now=android.os.SystemClock.elapsedRealtime()
-  if(!budget.acquire(channel.id,now))return false
-  try {
-   return warmTarget(channel,slot,deep,stillCurrent)
-  } finally {
-   budget.release()
-  }
+ /** 相邻两台预热至少错开 2 秒；不够就等，期间换台则放弃。 */
+ private suspend fun awaitNeighborGap(lastAt:Long,stillCurrent:()->Boolean):Boolean {
+  val wait=PreheatPolicy.staggerRemaining(lastAt,SystemClock.elapsedRealtime())
+  if(wait<=0L)return stillCurrent()
+  delay(wait)
+  return stillCurrent()
  }
+
+ /** 一次预热动作：分层实现内部按每条线路接触逐个过预算闸门。 */
+ private suspend fun warmOne(channel:Channel,deep:Boolean,stillCurrent:()->Boolean,manifestOnly:Boolean=false):Boolean =
+  if(deep)truePlayWarm(channel,stillCurrent) else lightWarm(channel,stillCurrent,manifestOnly)
 
  /** 诊断与详情页用：当前预算与分层状态。 */
  fun budgetSnapshot():String=
   "contacts6=${PreheatBudget.PER_CHANNEL_CAP} used=${budget.contactsLastMinute()} deep=${budget.deepLimit} inflight=${budget.inFlightCount()}"
 
  /**
-  * 4K 频道不做深预热。
+  * 4K 频道不做真播层。
   *
   * 网关的 cast 通道是单通道串行、4K 一片 17.7 MB / 4.48 s（约 31.7 Mbps）。
-  * 深预热会一边占住这条唯一通道约 2.9 s，一边再拉十几兆字节，等于和观众正在
-  * 看的这一路抢带宽——4K 上「预热越积极、起播越慢」就是这么来的。这里只留
-  * 浅预热（拿到清单就断），深预热上限压到 1080p。
+  * 真播会一边占住这条唯一通道，一边再拉十几兆字节，等于和观众正在看的
+  * 这一路抢带宽。4K 只保留第 2 层（清单+开头分片）。
   */
  private fun isUhd(channel:Channel):Boolean =
-  channel.playbackRoutes.any{it.routePixels>=3_840L*2_160L}||channel.resolution.contains("2160")
+  channel.playbackRoutes.any{it.routePixels>=3_840L*2_160L}||channel.resolution.contains("2160")||
+   channel.resolution.contains("4320")||channel.resolution.contains("8K",true)
 
- private suspend fun warmTarget(channel:Channel,slot:Int,deep:Boolean,stillCurrent:()->Boolean):Boolean {
-  if(!stillCurrent())return false
-  val shallow=deep&&!isUhd(channel)
-  val ok=withTimeoutOrNull(if(shallow)PreloadPolicy.DIRECTION_TIMEOUT_MS else PreloadPolicy.SHALLOW_TIMEOUT_MS){
-   warmChannel(channel,slot,shallow,stillCurrent)
-  }?:false
-  return ok
- }
- private suspend fun warmChannel(channel:Channel,slot:Int,deep:Boolean,stillCurrent:()->Boolean):Boolean {
+ /**
+  * 第 2 层：清单 + 开头一小段分片，不建完整会话、不占解码器。
+  *
+  * [manifestOnly] 用于 4K 当前播放时的 4K/8K 邻居：只准备清单，不拉开头分片。
+  * 4K 一片 4.48s/17.7MB，8K 更大；当前 4K 已经在吃满链路时，再替邻居拉整段
+  * 分片会直接和观众正在看的流抢带宽。
+  */
+ private suspend fun lightWarm(channel:Channel,stillCurrent:()->Boolean,manifestOnly:Boolean=false):Boolean {
   val routes=channel.playbackRoutes
-  // 串行通道排队时（>2 s 才有响应）继续铺下一个候选只会把队列排得更长，
-  // 本轮的预热直接放弃，等下个周期再试——这不是全局限流，只是这一次不打。
-  val started=android.os.SystemClock.elapsedRealtime()
-  fun settled(ok:Boolean):Boolean{
-   if(android.os.SystemClock.elapsedRealtime()-started>2_000L&&routes.any{RouteRacer.isSerial(it.url)})serialBacklog=true
-   return ok
-  }
-  val attempts=PreloadPolicy.routeAttempts(routes.size,preferredRoute(channel))
-  var definitiveFailures=0
+  if(routes.isEmpty())return false
+  // 第 2 层成本 1–2 个请求：只试首选线 + 最多一条备线，给第 3 层留预算。
+  val attempts=PreloadPolicy.routeAttempts(routes.size,preferredRoute(channel)).take(2)
   for(index in attempts){
    if(!stillCurrent())return false
    if(GatewayCooldown.cooling())return false
+   if(!com.nexttv.supportsHttpPlayback(routes[index].url))continue
+   // 缓存里已经就绪且没过期：直接命中，不再打上游、不再记一次接触。
+   preloadPool.existing(channel.id)?.let{existing->
+    if(!existing.failed&&existing.ready&&existing.routeIndex==index)return true
+   }
+   if(!budget.acquire(channel.id,SystemClock.elapsedRealtime()))return false
    var entry:DataPreloadPool.Entry?=null
    var ready=false
    try {
     withTimeoutOrNull(PreloadPolicy.ATTEMPT_TIMEOUT_MS) {
      if(!stillCurrent())return@withTimeoutOrNull
-     if(!com.nexttv.supportsHttpPlayback(routes[index].url)){
-      definitiveFailures++
-      return@withTimeoutOrNull
-     }
      preloadPool.existing(channel.id)?.let{existing->
-      if(existing.failed||(deep&&!existing.deep))preloadPool.remove(channel.id)
+      if(existing.failed)preloadPool.remove(channel.id)
      }
      val httpFailure=CompletableDeferred<Exception>()
      val media=sourceFactory.create(channel,index,onPreloadHttpFailure={httpFailure.complete(it)})
      ensureActive()
-     val owned=preloadPool.add(channel.id,slot,media,index,deep)
+     val owned=preloadPool.add(channel.id,media,index,false,manifestOnly)
      val pending=owned?:preloadPool.existing(channel.id)?:return@withTimeoutOrNull
      entry=owned
      val error=select<Throwable?> {
@@ -189,24 +212,114 @@ internal class PlaybackPreloader(
       pending.result.onAwait{it}
      }
      if(error==null)ready=true
-     else if(pending.routeIndex==index&&isDefinitiveRouteFailure(error)){definitiveFailures++;RouteHealth.markProbeFailure(routes[index], definitive = true)}
+     else if(pending.routeIndex==index&&isGatewayBusy(error)){GatewayCooldown.mute();budget.noteThrottle()}
     }
-    if(ready){
-     RouteHealth.markProbeSuccess(routes[index])
-     unavailableWarmChannels.remove(channel.id)
-     return settled(true)
-    }
+    if(ready)return true
    } catch(e:CancellationException){
     throw e
    } catch(e:Exception){
-    if(isDefinitiveRouteFailure(e)){definitiveFailures++;RouteHealth.markProbeFailure(routes[index], definitive = true)}
+    if(isGatewayBusy(e)){GatewayCooldown.mute();budget.noteThrottle();return false}
    } finally {
     if(!ready)entry?.let(preloadPool::discard)
+    budget.release()
    }
   }
-  if(attempts.isNotEmpty()&&attempts.distinct().size==routes.size&&definitiveFailures==attempts.size){
-   unavailableWarmChannels[channel.id]=WarmFailure(routes,android.os.SystemClock.elapsedRealtime()+PreloadPolicy.FAILURE_TTL_MS)
+  return false
+ }
+
+ /**
+  * 第 3 层：真播到首帧。
+  *
+  * 只有这一层能回答「这条线真能出画面吗、首帧多久」：黑屏/解码失败会在真实
+  * 解码器上暴露出来。首帧后立刻释放播放器（不做双槽），结果只写耗时账本，
+  * **不写 RouteHealth、不参与判死**。
+  */
+ private suspend fun truePlayWarm(channel:Channel,stillCurrent:()->Boolean):Boolean {
+  val routes=channel.playbackRoutes
+  if(routes.isEmpty())return false
+  val attempts=PreloadPolicy.routeAttempts(routes.size,preferredRoute(channel))
+  for(index in attempts){
+   if(!stillCurrent())return false
+   if(GatewayCooldown.cooling())return false
+   if(!com.nexttv.supportsHttpPlayback(routes[index].url))continue
+   if(!budget.acquire(channel.id,SystemClock.elapsedRealtime()))return false
+   val started=SystemClock.elapsedRealtime()
+   var player:ExoPlayer?=null
+   var surface:PlaceholderSurface?=null
+   var throttled=false
+   try {
+    val firstFrameMs=withTimeoutOrNull(PreloadPolicy.DEEP_PLAY_TIMEOUT_MS){
+     val media=sourceFactory.create(channel,index,onPreloadHttpFailure={error->
+      // 预热源在加载线程收到 429/5xx：先全局止血，错误随后由 onPlayerError 收口。
+      if(isGatewayBusy(error))GatewayCooldown.mute()
+     })
+     ensureActive()
+     if(!stillCurrent())return@withTimeoutOrNull -1L
+     withContext(Dispatchers.Main.immediate){
+      val p=ExoPlayer.Builder(app,DecoderCompatibility.renderers(app,videoPrewarm=true))
+       .setLoadControl(truePlayLoadControl)
+       .build()
+      player=p
+      val s=PlaceholderSurface.newInstance(app,false)
+      surface=s
+      p.setVideoSurface(s)
+      val result=CompletableDeferred<Long>()
+      p.addListener(object:Player.Listener {
+       override fun onRenderedFirstFrame(){
+        if(!result.isCompleted)result.complete(SystemClock.elapsedRealtime()-started)
+       }
+       override fun onPlayerError(error:PlaybackException){
+        if(isGatewayBusy(error)){
+         throttled=true
+         GatewayCooldown.mute()
+         budget.noteThrottle()
+        }
+        if(!result.isCompleted)result.complete(if(throttled)-3L else -2L)
+       }
+       override fun onPlaybackStateChanged(playbackState:Int){
+        if(playbackState==Player.STATE_ENDED&&!result.isCompleted)result.complete(-2L)
+       }
+      })
+      p.setMediaSource(media)
+      p.prepare()
+      p.playWhenReady=true
+      result.await()
+     }
+    }?:-1L
+    if(firstFrameMs>0L){
+     RouteTiming.record(routes[index].healthKey,0L,firstFrameMs,true)
+     runCatching{android.util.Log.i("ZapPreheat","layer=deep-true-play ch=${channel.name} route=${index+1}/${routes.size} ff=${firstFrameMs}ms")}
+     return true
+    }
+    if(firstFrameMs==-3L){
+     runCatching{android.util.Log.w("ZapPreheat","layer=deep-true-play ch=${channel.name} route=${index+1}/${routes.size} gateway-busy -> stop")}
+     return false
+    }
+    if(firstFrameMs==-2L)runCatching{android.util.Log.w("ZapPreheat","layer=deep-true-play ch=${channel.name} route=${index+1}/${routes.size} failed")}
+   } catch(e:CancellationException){
+    throw e
+   } catch(e:Exception){
+    if(isGatewayBusy(e)){GatewayCooldown.mute();budget.noteThrottle();return false}
+    runCatching{android.util.Log.w("ZapPreheat","layer=deep-true-play ch=${channel.name} route=${index+1}/${routes.size} threw ${e.javaClass.simpleName}")}
+   } finally {
+    withContext(NonCancellable+Dispatchers.Main.immediate){
+     runCatching{player?.release()}
+     runCatching{surface?.release()}
+    }
+    budget.release()
+   }
   }
-  return settled(false)
+  return false
+ }
+
+ private fun isGatewayBusy(error:Throwable):Boolean{
+  val status=generateSequence(error){it.cause}.take(12).mapNotNull{it->
+   when(it){
+    is androidx.media3.datasource.HttpDataSource.InvalidResponseCodeException->it.responseCode
+    is com.nexttv.StreamHttpStatusException->it.status
+    else->null
+   }
+  }.firstOrNull()
+  return GatewayCooldown.isGatewayBusyCode(status)
  }
 }

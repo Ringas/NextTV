@@ -72,7 +72,10 @@ val digitCapacity=remember(app.channels.revision,app.channels.displayRevision){c
  val browserController=remember{BrowserController()}
  val root=remember{FocusRequester()};val actionFocus=remember{FocusRequester()}
  var bars by remember{mutableStateOf(true)};var actionsVisible by remember{mutableStateOf(false)};var side by remember{mutableStateOf(false)}
- var actionFocused by remember{mutableStateOf(false)};var group by remember(engine.current.id,engine.current.group){mutableStateOf<String?>(engine.current.group.takeIf{it.isNotBlank()})}
+ var actionFocused by remember{mutableStateOf(false)}
+ // 侧边栏分组只是“下次打开时停在哪”的记忆，不该是页面级 State：分组列长按移动时
+ // 每换一组都重组整个播放页，会直接拖慢焦点跟手速度。
+ val groupRef=remember(engine.current.id,engine.current.group){arrayOf<String?>(engine.current.group.takeIf{it.isNotBlank()})}
  var actionFocusPending by remember{mutableStateOf(false)}
  var dialog by remember{mutableStateOf("")};var notice by remember{mutableStateOf("")};var digits by remember{mutableStateOf("")}
  var tick by remember{mutableLongStateOf(System.currentTimeMillis())};var hudTick by remember{mutableLongStateOf(System.currentTimeMillis())};var deadline by remember{mutableLongStateOf(System.currentTimeMillis()+InteractionStyle.infoMillis)}
@@ -116,13 +119,22 @@ val digitCapacity=remember(app.channels.revision,app.channels.displayRevision){c
  var selectedProgram by remember{mutableStateOf<com.nexttv.core.data.Program?>(null)}
  var consumeOkUp by remember{mutableStateOf(false)}
  var longOk by remember{mutableStateOf(false)}
- // Single OK toggles pause immediately; a second OK inside the window reverses the
- // toggle and opens the channel list, so double-click leaves playback as it was.
+ // 回放里单击 OK 要等双击窗口结束才真正切换暂停，避免“双击呼出侧边栏”时
+ // 第一下先弹出「已暂停/继续播放」提示。双击只负责呼出侧边栏，不碰播放状态。
  var okTapAt by remember{mutableLongStateOf(0L)}
+ var okTapJob by remember{mutableStateOf<Job?>(null)}
+ var zapHeld by remember{mutableStateOf(false)}
+ fun cancelOkTap(){okTapJob?.cancel();okTapJob=null;okTapAt=0L}
+ fun toggleReplayTapNotice(){notice=if(engine.player.togglePlaybackIntent())"继续播放"else"已暂停"}
+ fun flushOkTap(){
+  val job=okTapJob?:return
+  okTapJob=null;job.cancel();okTapAt=0L
+  if(engine.replay!=null&&!side&&!actionsVisible&&dialog.isBlank())toggleReplayTapNotice()
+ }
  fun cancelPendingDigits(){digits="";digitGeneration++}
- fun showBars(focus:Boolean=false,deferActionFocus:Boolean=false){cancelPendingDigits();side=false;bars=true;infoHold=false;actionsVisible=focus;if(focus){consumeOkUp=false;longOk=false;okTapAt=0L;if(deferActionFocus){actionFocusPending=true}else{actionFocusPending=false;requestActions++}}else actionFocusPending=false;deadline=System.currentTimeMillis()+if(focus)InteractionStyle.actionsMillis else InteractionStyle.infoMillis}
+ fun showBars(focus:Boolean=false,deferActionFocus:Boolean=false){cancelPendingDigits();cancelOkTap();zapHeld=false;side=false;bars=true;infoHold=false;actionsVisible=focus;if(focus){consumeOkUp=false;longOk=false;if(deferActionFocus){actionFocusPending=true}else{actionFocusPending=false;requestActions++}}else actionFocusPending=false;deadline=System.currentTimeMillis()+if(focus)InteractionStyle.actionsMillis else InteractionStyle.infoMillis}
  fun hideBars(){bars=false;infoHold=false;actionsVisible=false;actionFocused=false;actionFocusPending=false;runCatching{root.requestFocus()}}
- fun openSide(){cancelPendingDigits();browserController.move=null;browserController.pending=0;bars=false;infoHold=false;actionsVisible=false;actionFocused=false;actionFocusPending=false;group=engine.current.groupName;sideGeneration++;side=true}
+ fun openSide(){cancelPendingDigits();cancelOkTap();zapHeld=false;browserController.move=null;browserController.pending=0;bars=false;infoHold=false;actionsVisible=false;actionFocused=false;actionFocusPending=false;groupRef[0]=engine.current.groupName;sideGeneration++;side=true}
  fun perform(action:String){cancelPendingDigits();when(action){
   "选台"->openSide()
   "线路"->dialog="线路选择"
@@ -138,7 +150,7 @@ val digitCapacity=remember(app.channels.revision,app.channels.displayRevision){c
   "收藏"->{notice=if(app.prefs.toggleFavorite(engine.current))"已添加收藏"else"已取消收藏"}
   "返回直播"->{engine.returnLive();hideBars()}
  };deadline=System.currentTimeMillis()+InteractionStyle.actionsMillis}
- fun dismissOverlays(){cancelPendingDigits();browserController.move=null;browserController.pending=0;dialog="";side=false;bars=false;infoHold=false;actionsVisible=false;digits="";notice="";actionFocused=false;actionFocusPending=false;exitGate.reset();runCatching{root.requestFocus()}}
+ fun dismissOverlays(){cancelPendingDigits();cancelOkTap();zapHeld=false;browserController.move=null;browserController.pending=0;dialog="";side=false;bars=false;infoHold=false;actionsVisible=false;digits="";notice="";actionFocused=false;actionFocusPending=false;exitGate.reset();runCatching{root.requestFocus()}}
  fun back(){
   // BACK is routed from both the root preview and BackHandler. Do not debounce
   // it with a wall-clock "fast repeat" window: that dropped the second press
@@ -186,7 +198,7 @@ val digitCapacity=remember(app.channels.revision,app.channels.displayRevision){c
    delay(if(bars||actionsVisible)250 else 1000)
   }
  }
- LaunchedEffect(engine.tuneSerial){cancelPendingDigits();if(!side&&!actionsVisible&&dialog.isBlank()&&notice!=EXIT_NOTICE){bars=true;actionsVisible=false;infoHold=true;deadline=Long.MAX_VALUE}}
+ LaunchedEffect(engine.tuneSerial){cancelPendingDigits();cancelOkTap();zapHeld=false;if(!side&&!actionsVisible&&dialog.isBlank()&&notice!=EXIT_NOTICE){bars=true;actionsVisible=false;infoHold=true;deadline=Long.MAX_VALUE}}
  LaunchedEffect(requestActions){if(requestActions>0){delay(60);runCatching{actionFocus.requestFocus()}}}
  LaunchedEffect(notice,exitNoticeEpoch){if(notice.isNotBlank()){delay(if(notice==EXIT_NOTICE)5000 else 1800);notice=""}}
  LaunchedEffect(digitGeneration,foregroundUi,side,actionsVisible,dialog){
@@ -196,7 +208,7 @@ val digitCapacity=remember(app.channels.revision,app.channels.displayRevision){c
    if(!foregroundUi||side||actionsVisible||dialog.isNotBlank()||generation!=digitGeneration||pending!=digits)return@LaunchedEffect
    // 号码是永久属性、允许空号：输入了不存在的号就落到最接近的台，而不是把按键吞掉。
    val c=app.channels.channelForNumber(pending.toIntOrNull()?:0);digits=""
-   if(c!=null)engine.tune(c)else notice="没有该频道"
+   if(c!=null)engine.tune(c)else notice="未找到该频道"
   }
  }
  val latestPlayerBack by rememberUpdatedState<()->Unit>({back()})
@@ -238,15 +250,15 @@ val digitCapacity=remember(app.channels.revision,app.channels.displayRevision){c
   // A focused quick action owns CONFIRM; otherwise the root's "OK opens channel list"
   // fallback would swallow every action press.
   if(actionsVisible&&key.action==InputAction.CONFIRM)return@onPreviewKeyEvent false
-  if(key.up&&consumeOkUp&&key.action==InputAction.CONFIRM){consumeOkUp=false;if(!longOk){if(engine.replay==null){openSide()}else{val now=android.os.SystemClock.uptimeMillis();if(now-okTapAt<=350L){okTapAt=0L;engine.player.togglePlaybackIntent();notice="";openSide()}else{okTapAt=now;notice=if(engine.player.togglePlaybackIntent())"继续播放"else"已暂停"}}};longOk=false;return@onPreviewKeyEvent true}
-  // A118：换台键松手才真正落台；按住期间只在信息栏滚台名/编号。
-  if(!key.down&&zapDirection(key.action)!=null){engine.zapCommit();return@onPreviewKeyEvent true}
+  if(key.up&&consumeOkUp&&key.action==InputAction.CONFIRM){consumeOkUp=false;if(!longOk){if(engine.replay==null){openSide()}else{val pending=okTapJob;if(pending!=null&&pending.isActive){cancelOkTap();notice="";openSide()}else{okTapAt=android.os.SystemClock.uptimeMillis();okTapJob=scope.launch{delay(350);okTapJob=null;okTapAt=0L;if(engine.replay!=null&&!side&&!actionsVisible&&dialog.isBlank())toggleReplayTapNotice()}}}};longOk=false;return@onPreviewKeyEvent true}
+  // A118：换台键按住/连按期间只滚信息栏；长按松手立即落台，快速点按等静默窗口结束再落台。
+  if(!key.down&&zapDirection(key.action)!=null){if(zapHeld)engine.zapCommitNow()else engine.zapCommit();return@onPreviewKeyEvent true}
   if(!key.down){if(key.action==InputAction.LEFT||key.action==InputAction.RIGHT||key.action==InputAction.SEEK_FORWARD||key.action==InputAction.SEEK_BACKWARD)replayHold[0]=0;return@onPreviewKeyEvent false}
-  if(key.down&&key.action!=InputAction.CONFIRM)okTapAt=0L
+  if(key.down&&key.action!=InputAction.CONFIRM){flushOkTap();okTapAt=0L}
   if(key.action==InputAction.BACK){back();return@onPreviewKeyEvent true}
   if(key.action==InputAction.MENU){showBars(true);return@onPreviewKeyEvent true}
   if(key.action==InputAction.INFO){if(!bars)showBars(false);return@onPreviewKeyEvent true}
-  if(consumeOkUp&&key.action==InputAction.CONFIRM){if(key.repeated&&!longOk){longOk=true;okTapAt=0L;showBars(true,deferActionFocus=true)};return@onPreviewKeyEvent true}
+  if(consumeOkUp&&key.action==InputAction.CONFIRM){if(key.repeated&&!longOk){longOk=true;cancelOkTap();showBars(true,deferActionFocus=true)};return@onPreviewKeyEvent true}
   if(side){
   val horizontal=key.horizontal
   val resumed=(horizontal!=null||key.vertical)&&InteractionStyle.keyboardAfterPointer&&browserController.resumeVisible?.invoke()==true
@@ -257,8 +269,8 @@ val digitCapacity=remember(app.channels.revision,app.channels.displayRevision){c
   if(key.space&&engine.replay!=null){if(!key.repeated)notice=if(engine.player.togglePlaybackIntent())"继续播放"else"已暂停";return@onPreviewKeyEvent true}
   if(key.digit==null)cancelPendingDigits()
   when(key.action){
-   InputAction.UP,InputAction.PREVIOUS_CHANNEL->{engine.zapScroll(-1);true}
-   InputAction.DOWN,InputAction.NEXT_CHANNEL->{engine.zapScroll(1);true}
+   InputAction.UP,InputAction.PREVIOUS_CHANNEL->{zapHeld=key.repeated;engine.zapScroll(-1);true}
+   InputAction.DOWN,InputAction.NEXT_CHANNEL->{zapHeld=key.repeated;engine.zapScroll(1);true}
    InputAction.LEFT,InputAction.RIGHT->{val direction=key.horizontal!!;if(engine.replay!=null){seekStep((if ((context as TvActivity).pointerNavigation) -direction else direction),key.repeated)}else if(engine.switchRoute(direction))notice=engine.routeLabel;true}
    InputAction.CONFIRM->{consumeOkUp=true;longOk=false;true}
    InputAction.PLAY_PAUSE->{notice=if(engine.player.togglePlaybackIntent())"继续播放"else"已暂停";true}
@@ -294,6 +306,7 @@ val digitCapacity=remember(app.channels.revision,app.channels.displayRevision){c
     engine.player,engine.aspect,engine.videoAspect,
     generation=engine.tuneSerial,rendered=engine.rendered,
     videoWidth=engine.videoWidth,videoHeight=engine.videoHeight,
+    videoFrameRate=videoFrameRate,
     forceSurface=engine.videoPinSize!=null&&!emulator&&!wantSoftware,
     preferTexture=emulator,
     pinSize=engine.videoPinSize,
@@ -321,7 +334,7 @@ val digitCapacity=remember(app.channels.revision,app.channels.displayRevision){c
   // A122：自动跳台的说明用常规字色、不加底板（不是错误卡）；跳到的那台一出画就撤下。
   if(engine.error.isBlank())engine.autoHopNote?.let{note->Column(Modifier.align(Alignment.Center).padding(horizontal=36.dp,vertical=24.dp),horizontalAlignment=Alignment.CenterHorizontally){AppText(note,textAlign=androidx.compose.ui.text.style.TextAlign.Center,shadow=androidx.compose.ui.graphics.Shadow(Color.Black,androidx.compose.ui.geometry.Offset(0f,1f),4f),fontSize=InteractionStyle.body,color=androidx.compose.ui.graphics.Color.White)}}
   if(engine.error.isBlank()&&engine.ready&&playerClockVisible(clockMode,hudTick))PlayerPersistentHud(hudTick,Modifier.align(Alignment.TopEnd).padding(top=18.dp,end=26.dp))
-  if(side)key(engine.current.sourceId,sideGeneration){ChannelSidePanel(engine.current,group,sideGeneration,onGroup={group=it},onSelect={if(it.id!=engine.current.id)engine.tune(it);side=false;root.requestFocus()},controller=browserController,onCloseAll={dismissOverlays()},playingReplay=engine.replay!=null,playingPaused=engine.ready&&!engine.player.playWhenReady,onProgram={c,p->if(engine.playReplay(c,p)){side=false;root.requestFocus()}else if(System.currentTimeMillis() in p.start until p.stop){engine.tune(c);side=false;root.requestFocus()}else if(p.desc.isNotBlank()){selectedProgram=p;dialog="节目详情"}else notice=if(p.start>System.currentTimeMillis())"节目尚未开始"else"该节目暂不支持回放"},modifier=Modifier.align(Alignment.CenterStart))}
+  if(side)key(engine.current.sourceId,sideGeneration){ChannelSidePanel(engine.current,groupRef[0],sideGeneration,onGroup={groupRef[0]=it},onSelect={if(it.id!=engine.current.id)engine.tune(it);side=false;root.requestFocus()},controller=browserController,onCloseAll={dismissOverlays()},playingReplay=engine.replay!=null,playingPaused=engine.ready&&!engine.player.playWhenReady,onProgram={c,p->if(engine.playReplay(c,p)){side=false;root.requestFocus()}else if(System.currentTimeMillis() in p.start until p.stop){engine.tune(c);side=false;root.requestFocus()}else if(p.desc.isNotBlank()){selectedProgram=p;dialog="节目详情"}else notice=if(p.start>System.currentTimeMillis())"节目尚未开始"else"该节目暂不支持回放"},modifier=Modifier.align(Alignment.CenterStart))}
   if(!actionsVisible)seekFeedback?.let{ReplaySeekOverlay(it,Modifier.align(Alignment.BottomCenter))}
   if(digits.isNotBlank())AppText(
    digits,modifier=Modifier.align(Alignment.Center),color=Color.White,fontSize=InteractionStyle.displayLarge,
@@ -415,7 +428,7 @@ val digitCapacity=remember(app.channels.revision,app.channels.displayRevision){c
      Row(m.height(identityHeight),verticalAlignment=Alignment.CenterVertically){
       PlayerLogo(preview?:c,Modifier.width(logoWidth).height(36.dp*scale))
       Column(Modifier.weight(1f).height(identityHeight).padding(start=8.dp),verticalArrangement=Arrangement.Center){
-       AppText(preview?.let{"${it.number}  ${Ui.displayName(it.name)}"}?:Ui.displayName(c.name),Modifier.fillMaxWidth().height(27.dp*scale),fontSize=InteractionStyle.subheading,fontWeight=FontWeight.SemiBold,color=NextTvStyle.MediaText,maxLines=1,overflow=TextOverflow.Ellipsis,lineHeight=InteractionStyle.subheading*1.2f)
+       AppText(Ui.displayName((preview?:c).name),Modifier.fillMaxWidth().height(27.dp*scale),fontSize=InteractionStyle.subheading,fontWeight=FontWeight.SemiBold,color=NextTvStyle.MediaText,maxLines=1,overflow=TextOverflow.Ellipsis,lineHeight=InteractionStyle.subheading*1.2f)
        Row(Modifier.padding(top=3.dp*scale).height(20.dp*scale),horizontalArrangement=Arrangement.spacedBy(4.dp),verticalAlignment=Alignment.CenterVertically){
         val descriptions=listOf("${engine.routeLabel}，共 ${engine.visibleRouteCount} 条","分辨率 ${facts[1]}","声道 ${facts[2]}","接收速率 ${facts[3]}")
         facts.forEachIndexed{i,value->Box(Modifier.width(factWidths[i]).fillMaxHeight().semantics(mergeDescendants=true){contentDescription=descriptions[i]},contentAlignment=Alignment.CenterStart){InfoBadge(value,tone=when{i==1&&(value.contains("4K")||value.contains("8K"))->BadgeTone.Warm;i==1->BadgeTone.Cool;i==2&&(engine.player.audioFormat?.channelCount?:0)>2->BadgeTone.Cool;else->BadgeTone.Neutral},modifier=Modifier.fillMaxWidth(),horizontalPadding=if(i==3)0.dp else badgePad,bordered=i<3,onMedia=true)}}
@@ -425,12 +438,15 @@ val digitCapacity=remember(app.channels.revision,app.channels.displayRevision){c
     }
     val programme:@Composable (Modifier)->Unit={m->
      Column(m){
-      // A128/A129：主标题只说现在，副标题说接下来——两句话分开渲染，不再用「·」拼成一行。
+      // A128/A129：主标题只说现在，副标题说接下来；副标题里当前时间段与接下来之间用「·」区分。
       AppText(caption.title,Modifier.fillMaxWidth().height(27.dp*scale),fontSize=InteractionStyle.heading,fontWeight=FontWeight.SemiBold,color=NextTvStyle.MediaText,maxLines=1,overflow=TextOverflow.Ellipsis,lineHeight=InteractionStyle.heading*1.1f)
       Row(Modifier.fillMaxWidth().padding(top=3.dp*scale).height(20.dp*scale),verticalAlignment=Alignment.CenterVertically){
        if(current!=null){val liveNow=engine.replay==null&&!(engine.ready&&!engine.player.playWhenReady)
        InfoBadge(if(engine.ready&&!engine.player.playWhenReady)"已暂停"else if(engine.replay!=null)"回放中"else"直播中",tone=if(liveNow)BadgeTone.Live else BadgeTone.Neutral,onMedia=true);AppText("${Ui.hhmm(current.start)}–${Ui.hhmm(current.stop)}",Modifier.padding(start=7.dp),fontSize=InteractionStyle.captionSmall,color=NextTvStyle.MediaMuted,maxLines=1)}
-       if(caption.hasNext)AppText(caption.next.orEmpty(),Modifier.weight(1f).padding(start=if(current!=null)7.dp else 0.dp),fontSize=InteractionStyle.captionSmall,color=NextTvStyle.MediaMuted,maxLines=1,overflow=TextOverflow.Ellipsis)
+       if(caption.hasNext){
+        if(current!=null)AppText("·",Modifier.padding(start=7.dp),fontSize=InteractionStyle.captionSmall,color=NextTvStyle.MediaMuted,maxLines=1)
+        AppText(caption.next.orEmpty(),Modifier.weight(1f).padding(start=7.dp),fontSize=InteractionStyle.captionSmall,color=NextTvStyle.MediaMuted,maxLines=1,overflow=TextOverflow.Ellipsis)
+       }
       }
       val progress=if(engine.replay!=null)playbackFraction(engine.player.currentPosition,timelineDuration)else programmeProgress(current,now)
       if(engine.replay!=null)ReplayTimeline(engine.player.currentPosition,timelineDuration,actionsVisible,replaySeek,replayInput,returnToAction={runCatching{replayActionReturn[0].requestFocus()}},onSeek={engine.seekReplay(it)},modifier=Modifier.fillMaxWidth().padding(top=5.dp).height(3.dp))
@@ -460,7 +476,7 @@ val digitCapacity=remember(app.channels.revision,app.channels.displayRevision){c
      val favorite=app.prefs.isFavorite(c)
      actions.forEachIndexed{i,id->key(id){
       val label=when(id){"解码"->"解码方式";"线路"->engine.routeLabel;"播放暂停"->if(playing)"暂停"else"继续播放";"收藏"->if(favorite)"取消收藏"else"添加收藏";"画幅"->"画幅";"返回直播"->"返回直播";else->id}
-      val description=when(id){"解码"->"解码方式";"线路"->"当前 ${engine.routeLabel}，共 ${engine.visibleRouteCount} 条";"播放暂停"->if(playing)"暂停播放"else"继续播放";"收藏"->if(favorite)"取消收藏"else"添加收藏";"画幅"->"当前${aspectSummary(engine.aspect)}，点按设置";"返回直播"->"返回直播";else->id}
+      val description=when(id){"解码"->"解码方式";"线路"->"当前 ${engine.routeLabel}，共 ${engine.visibleRouteCount} 条";"播放暂停"->if(playing)"暂停播放"else"继续播放";"收藏"->if(favorite)"取消收藏"else"添加收藏";"画幅"->"当前${aspectSummary(engine.aspect)}，按 OK 更改";"返回直播"->"返回直播";else->id}
       val buttonRequest=if(i==0)action else remember(id){FocusRequester()}
       QuickActionButton(label,description,Modifier.focusRequester(buttonRequest).focusEdges(up=engine.replay==null,down=true,left=i==0,right=i==actions.lastIndex).focusProperties{up=if(engine.replay!=null)replaySeek else FocusRequester.Cancel;down=FocusRequester.Cancel;if(i==0)left=FocusRequester.Cancel;if(i==actions.lastIndex)right=FocusRequester.Cancel},onFocus={onActionFocus(true);replayActionReturn[0]=buttonRequest},onClick={onAction(id)})
      }}

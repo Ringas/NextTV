@@ -16,7 +16,8 @@ const val HLS_MIME = "application/x-mpegURL"
  * 直接丢给播放器报"清单格式有误"。
  */
 object StreamFormatGuard {
-    private const val TTL_MS = 90_000L
+    /** 硬错误判死只记 10 分钟，且只在内存里（不跨重启）。 */
+    private const val TTL_MS = 600_000L
     private val suspects = java.util.concurrent.ConcurrentHashMap<String, Long>()
     fun mark(url: String, ttlMs: Long = TTL_MS) = runCatching { suspects[url] = System.currentTimeMillis() + ttlMs }
     fun isSuspect(url: String): Boolean = (suspects[url] ?: 0L) > System.currentTimeMillis()

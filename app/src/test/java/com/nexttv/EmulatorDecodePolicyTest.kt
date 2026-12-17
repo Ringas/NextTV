@@ -65,7 +65,7 @@ class EmulatorDecodePolicyTest {
             onEmulator = true, formatKnown = true, hasSoftware = true,
             claimsFormat = false, comfortable = false,
         )
-        assertEquals("模拟器软解：8-bit 4K 可出画，帧率偏低", label)
+        assertEquals("模拟器软解：8-bit 4K 可播放，帧率偏低", label)
     }
 
     @Test
@@ -74,17 +74,17 @@ class EmulatorDecodePolicyTest {
             onEmulator = true, formatKnown = true, hasSoftware = true,
             claimsFormat = false, comfortable = false, emulatorTenBit = true,
         )
-        assertEquals("模拟器不支持 10-bit，会解码失败", label)
+        assertEquals("模拟器不支持 10-bit，可能解码失败", label)
     }
 
     @Test
     fun unsupportedAndUnknownStatesWinOverEmulatorWording() {
         assertEquals(
-            "加载视频后可选",
+            "视频加载后可选",
             softwareChoiceDetail(true, formatKnown = false, hasSoftware = false, claimsFormat = false, comfortable = false),
         )
         assertEquals(
-            "系统有软解，当前规格可能无法出画",
+            "系统支持软解，当前规格可能无法播放",
             softwareChoiceDetail(false, formatKnown = true, hasSoftware = true, claimsFormat = false, comfortable = false),
         )
         assertEquals(
@@ -94,7 +94,7 @@ class EmulatorDecodePolicyTest {
         // On an emulator the wording must stay emulator-specific even when the
         // declaration gate would have accepted the format.
         assertEquals(
-            "模拟器软解：8-bit 4K 可出画，帧率偏低",
+            "模拟器软解：8-bit 4K 可播放，帧率偏低",
             softwareChoiceDetail(true, formatKnown = true, hasSoftware = true, claimsFormat = true, comfortable = true),
         )
     }
