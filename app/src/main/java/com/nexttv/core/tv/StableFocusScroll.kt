@@ -55,3 +55,23 @@ internal object MinimalFocusVisibility : BringIntoViewSpec {
             else -> 0f
         })
 }
+
+/**
+ * 列表/弹窗的焦点跟随：只滚动被裁切的最小距离，避免全局"第二行锚点"反复推整列。
+ * 标准动效使用快速临界阻尼弹簧（长按连发时能及时改目标、不抖）；减弱动效直接吸附。
+ */
+@OptIn(ExperimentalFoundationApi::class)
+internal class FocusVisibilitySpec(private val reduced: Boolean) : BringIntoViewSpec {
+    @Suppress("DEPRECATION")
+    override val scrollAnimationSpec: androidx.compose.animation.core.AnimationSpec<Float> =
+        if (reduced) androidx.compose.animation.core.snap()
+        else androidx.compose.animation.core.spring(dampingRatio = 1f, stiffness = 1200f)
+    override fun calculateScrollDistance(offset: Float, size: Float, containerSize: Float): Float =
+        MinimalFocusVisibility.calculateScrollDistance(offset, size, containerSize)
+}
+
+@Composable
+internal fun MotionFocusVisibility(reduced: Boolean, content: @Composable () -> Unit) {
+    val spec = remember(reduced) { FocusVisibilitySpec(reduced) }
+    CompositionLocalProvider(LocalBringIntoViewSpec provides spec, content = content)
+}

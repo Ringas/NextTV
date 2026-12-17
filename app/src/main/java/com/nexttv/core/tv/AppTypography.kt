@@ -23,7 +23,7 @@ internal val MiSansFamily=FontFamily(
 )
 
 internal val LocalAppForeground=androidx.compose.runtime.staticCompositionLocalOf{NextTvStyle.Text}
-private val LocalBaseFontScale=androidx.compose.runtime.staticCompositionLocalOf{1f}
+internal val LocalBaseFontScale=androidx.compose.runtime.staticCompositionLocalOf{1f}
 
 @Composable internal fun AppText(text:String,modifier:Modifier=Modifier,color:Color=Color.Unspecified,fontSize:TextUnit=InteractionStyle.body,fontWeight:FontWeight?=null,maxLines:Int=Int.MAX_VALUE,overflow:TextOverflow=TextOverflow.Ellipsis,textAlign:TextAlign?=null,shadow:androidx.compose.ui.graphics.Shadow?=null,fontFeatureSettings:String?=null,lineHeight:TextUnit?=null,letterSpacing:TextUnit=TextUnit.Unspecified){
  val base=if(shadow==null)androidx.tv.material3.LocalTextStyle.current else androidx.tv.material3.LocalTextStyle.current.copy(shadow=shadow)

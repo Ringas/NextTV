@@ -34,23 +34,40 @@ internal fun moveHomeGrid(
  scope: CoroutineScope,
  reduceMotion: () -> Boolean,
 ): Boolean {
+  // 长按移动时每帧都要定位目标：先解析 key 的索引后缀，避免对几万条频道做线性扫描和字符串拼接。
+  fun indexOfKey(key:String):Int {
+   val suffix=key.substringAfterLast('#').toIntOrNull()
+   if(suffix!=null&&suffix in all.indices&&channelKey(all[suffix].id,suffix)==key)return suffix
+   return all.indexOfFirst{c->c.id==key}
+  }
+  fun isFocused(index:Int):Boolean {
+   val focus=currentFocusId()
+   return focus==channelKey(all[index].id,index)||focus==all[index].id
+  }
   val anchor=gridInput.target?:currentFocusId()
   // Duplicate channel ids exist across sources; always resolve by the unique item key first.
-  val start=all.indices.firstOrNull{i->channelKey(all[i].id,i)==anchor}?.takeIf{it>=0}
-   ?:all.indexOfFirst{c->c.id==anchor}
+  val start=indexOfKey(anchor)
   if(start<0){InputTrace.log("move start<0 target=${gridInput.target} focus=${currentFocusId()}");return false}
   if(action==InputAction.UP&&start<columns){gridInput.job?.cancel();gridInput.target=null;return false}
   val target=gridFocusTarget(start,all.size,columns,action)?:return true
   val key=channelKey(all[target].id,target)
   gridInput.target=key
   val margin=12*density
-  fun complete(item:LazyGridItemInfo,layout:LazyGridLayoutInfo)=item.offset.y>=layout.viewportStartOffset+margin-1&&item.offset.y+item.size.height<=layout.viewportEndOffset-margin+1
+  val rowGap=(if(columns==1)6f else 16f)*density
+  fun complete(item:LazyGridItemInfo,layout:LazyGridLayoutInfo):Boolean{
+   val top=item.offset.y
+   val bottom=top+item.size.height
+   // 到达滚动边界时，贴边但完整可见的条目也算就绪，否则第一行/最后一行永远无法聚焦。
+   val topOk=top>=layout.viewportStartOffset+margin-1||(!grid.canScrollBackward&&top>=layout.viewportStartOffset-1)
+   val bottomOk=bottom<=layout.viewportEndOffset-margin+1||(!grid.canScrollForward&&bottom<=layout.viewportEndOffset+1)
+   return topOk&&bottomOk
+  }
   val vertical = action == InputAction.UP || action == InputAction.DOWN
   fun distance(top: Float, height: Float, layout: LazyGridLayoutInfo): Float {
    val start = layout.viewportStartOffset + margin
    val end = layout.viewportEndOffset - margin
    val anchor = if (vertical) secondFocusRow(
-    height, 16 * density,
+    height, rowGap,
     (layout.viewportEndOffset - layout.viewportStartOffset).toFloat(), margin
    ) else null
    val delta = when {
@@ -85,17 +102,17 @@ internal fun moveHomeGrid(
      val elapsed=if(previousFrame==0L).016f else (frame-previousFrame)/1_000_000_000f
      previousFrame=frame
      val goal=gridInput.target?:break
-     val goalIndex=(all.indices.firstOrNull{i->channelKey(all[i].id,i)==goal}?:all.indexOfFirst{c->c.id==goal});if(goalIndex<0)break
+     val goalIndex=indexOfKey(goal);if(goalIndex<0)break
      if(ready(goalIndex)){
       runCatching{requester(goalIndex)?.requestFocus()}
-      if(currentFocusId()==goal)break
+      if(isFocused(goalIndex))break
       if(++stalled>=30)break
       continue
      }
      val layout=grid.layoutInfo
      val firstItem=layout.visibleItemsInfo.firstOrNull()?:break
      val actual=layout.visibleItemsInfo.firstOrNull{it.index==goalIndex}
-     val stride=(layout.visibleItemsInfo.firstOrNull{it.index/columns>firstItem.index/columns}?.let{it.offset.y-firstItem.offset.y}?:firstItem.size.height+16*density).toFloat()
+     val stride=(layout.visibleItemsInfo.firstOrNull{it.index/columns>firstItem.index/columns}?.let{it.offset.y-firstItem.offset.y}?:firstItem.size.height+rowGap).toFloat()
      val top=actual?.offset?.y?.toFloat()?:firstItem.offset.y+(goalIndex/columns-firstItem.index/columns)*stride
      val height=actual?.size?.height?:firstItem.size.height
      val distance=distance(top,height.toFloat(),layout)
@@ -108,7 +125,8 @@ internal fun moveHomeGrid(
      // Focus stays on complete same-column rows; this never pins an off-screen
      // old cell or requests a clipped target while the viewport catches up.
      val updated=grid.layoutInfo
-     val currentIndex=all.indexOfFirst{it.id==currentFocusId()}.coerceAtLeast(0)
+     val currentIndex=indexOfKey(currentFocusId()).coerceAtLeast(0)
+     val currentChannelId=all.getOrNull(currentIndex)?.id
      var candidate:LazyGridItemInfo?=null
      for(item in updated.visibleItemsInfo){
       if(item.index%columns==goalIndex%columns&&item.index in minOf(currentIndex,goalIndex)..maxOf(currentIndex,goalIndex)&&complete(item,updated)){
@@ -116,7 +134,7 @@ internal fun moveHomeGrid(
       }
      }
      val nextIndex=candidate?.index
-     if(nextIndex!=null&&all[nextIndex].id!=currentFocusId()&&gridInput.target==goal&&!InteractionStyle.pointer)runCatching{requester(nextIndex)?.requestFocus()}
+     if(nextIndex!=null&&all[nextIndex].id!=currentChannelId&&gridInput.target==goal&&!InteractionStyle.pointer)runCatching{requester(nextIndex)?.requestFocus()}
     }
    }
   }

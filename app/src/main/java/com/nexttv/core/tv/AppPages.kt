@@ -94,13 +94,14 @@ import java.util.UUID
    TvButton("下移",Modifier.fillMaxWidth().focusRequester(operationRequests.getValue("下移")),onFocus={operationEntry="下移"},onClick={val id=chosen!!.id;scope.launch{app.channels.moveSourceAsync(id,1);revision++;onChanged()};dialog=""})
    TvButton("编辑",Modifier.fillMaxWidth().focusRequester(operationRequests.getValue("编辑")),onFocus={operationEntry="编辑"},onClick={editorParent="操作";dialog="编辑"})
    TvButton(if(chosen!!.enabled)"停用"else"启用",Modifier.fillMaxWidth().focusRequester(operationRequests.getValue("状态")),onFocus={operationEntry="状态"},onClick={save(chosen!!.copy(enabled=!chosen!!.enabled));dialog=""})
-   TvButton("删除",Modifier.fillMaxWidth().focusRequester(operationRequests.getValue("删除")),onFocus={operationEntry="删除"},onClick={dialog="删除"})
+   Box(Modifier.fillMaxWidth().padding(vertical=4.dp).height(.5.dp).background(NextTvStyle.Divider))
+   TvButton("删除",Modifier.fillMaxWidth().focusRequester(operationRequests.getValue("删除")),kind="danger",onFocus={operationEntry="删除"},onClick={dialog="删除"})
   }
   "删除"->TvDialog("删除订阅？",{dialog="操作"},width=420.dp){
    val cancel=remember{androidx.compose.ui.focus.FocusRequester()}
    LaunchedEffect(Unit){withFrameNanos{};cancel.requestFocus()}
    AppText("删除“${chosen!!.name}”及其频道？不会删除订阅服务器上的内容。",Modifier.weight(1f,false).appVerticalScroll(rememberScrollState()),color=NextTvStyle.Text,fontSize=InteractionStyle.body)
-   Row(horizontalArrangement=Arrangement.spacedBy(10.dp)){TvButton("保留订阅",Modifier.focusRequester(cancel),onClick={dialog="操作"});TvButton("删除订阅",kind="danger",onClick={val id=chosen!!.id;scope.launch{app.channels.removeSourceAsync(id);revision++;onChanged();dialog=""}})}
+   Row(Modifier.fillMaxWidth(),horizontalArrangement=Arrangement.spacedBy(10.dp,Alignment.End),verticalAlignment=Alignment.CenterVertically){TvButton("保留订阅",Modifier.focusRequester(cancel),kind="button",onClick={dialog="操作"});TvButton("删除订阅",kind="danger",onClick={val id=chosen!!.id;scope.launch{app.channels.removeSourceAsync(id);revision++;onChanged();dialog=""}})}
   }
   "添加"->AddressInputDialog("",epg=false,onDismiss={closeAdd()},onConfirm={input->
    val parsed=runCatching{parseNamedSubscriptionAddress(input)}.getOrNull()

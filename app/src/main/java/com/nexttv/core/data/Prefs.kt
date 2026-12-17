@@ -240,8 +240,8 @@ class Prefs(context: Context) {
 
     /**
      * Fuzzy merge level: standard (default) / off / loose. Exact identity is always
-     * merged. Standard also requires the same measured resolution, so a 4K feed is
-     * never folded into its 720p namesake.
+     * merged. Merging is name/id based and does not gate on resolution, so different
+     * qualities of the same channel fold into one card.
      */
     var mergeSimilarModeRaw by textSetting("merge_channels_similar", "standard")
 

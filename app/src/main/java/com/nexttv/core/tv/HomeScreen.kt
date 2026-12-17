@@ -401,8 +401,10 @@ import com.nexttv.observeGridDraws
       onCategoryClick={contentFocus();first.requestFocus();dialog="分类"}
      )
 
-     CompositionLocalProvider(androidx.compose.foundation.gestures.LocalBringIntoViewSpec provides MinimalFocusVisibility) {
-     LazyVerticalGrid(GridCells.Fixed(columns),flingBehavior=appFlingBehavior(),state=grid,modifier=Modifier.fillMaxSize().continuousWheel(grid).observeGridDraws(grid),contentPadding=PaddingValues(start=homeHorizontal.dp,end=homeHorizontal.dp,top=14.dp,bottom=28.dp),horizontalArrangement=Arrangement.spacedBy(20.dp),verticalArrangement=Arrangement.spacedBy(16.dp)){
+     MotionFocusVisibility(app.prefs.reduceMotion) {
+     val listLayout=!app.prefs.gridMode
+     val homeListGap=if(listLayout)8f else 16f
+     LazyVerticalGrid(GridCells.Fixed(columns),flingBehavior=appFlingBehavior(),state=grid,modifier=Modifier.fillMaxSize().continuousWheel(grid).observeGridDraws(grid),contentPadding=if(listLayout)PaddingValues(start=homeHorizontal.dp,end=homeHorizontal.dp,top=8.dp,bottom=8.dp)else PaddingValues(start=homeHorizontal.dp,end=homeHorizontal.dp,top=14.dp,bottom=28.dp),horizontalArrangement=Arrangement.spacedBy(20.dp),verticalArrangement=Arrangement.spacedBy(homeListGap.dp)){
       itemsIndexed(all,key={i,c->channelKey(c.id,i)}){index,c->
        HomeChannelTile(
         channel=c,index=index,count=all.size,columns=columns,tab=tab,focusers=focusers,

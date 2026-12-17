@@ -7,7 +7,6 @@ import android.content.ClipData
 import android.content.ClipboardManager
 import android.os.Build
 import android.view.KeyEvent
-import android.widget.Toast
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
@@ -21,6 +20,7 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.RowScope
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxHeight
+import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
@@ -48,6 +48,7 @@ import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.TextUnit
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.media3.common.C
@@ -67,7 +68,7 @@ import java.util.Locale
 /*
  * 播放详情（设计稿 v3）三个状态共用一套底板：
  *  - 默认层在播：三张汇总卡（分辨率 / 码率 / 解码）+ 视频 / 音频 / 播放 三块
- *  - 默认层失败：汇总卡留空值（未出画 / 未出画 / 软解·试了 N 次）+ 失败原因块
+ *  - 默认层失败：汇总卡留空值（未出画 / 未出画 / 软解·回退 N 次）+ 失败原因块
  *  - 诊断层：起播阶段（总耗时 + 三段进度 + 细分注解）+ 稳定性 / 线路与协议 / 运行环境
  *
  * 底板口径（设计稿标注）：白色 4% 填充、圆角 14dp；区块头 44、行高 38、块底留白 14；
@@ -136,21 +137,31 @@ internal fun PlaybackDetailsDialog(engine: PlaybackSession, onDismiss: () -> Uni
         }
     }
     val screen = LocalConfiguration.current
-    val fontScale = LocalDensity.current.fontScale.coerceAtLeast(1f)
-    // 弹窗宽度、高度上限、内边距都随系统字号一起放宽；内容仍可纵向滚动，
-    // 卡片与行高按同一倍率增长，字号放大后文字不再被固定高度裁切。
-    val panelWidth = (screen.screenWidthDp - 48f).coerceAtLeast(240f).coerceAtMost(660f * fontScale)
-    val panelHeight = dialogMaxHeightDp(screen.screenHeightDp, fontScale)
-    val outerPad = 22f * fontScale
+    // 弹窗外部尺寸只跟随真实字号倍率，避免默认字号下把屏幕占满；
+    // 但内部文字仍会按排版视口倍率渲染，所以内容行高/间距必须用实际渲染倍率，
+    // 否则卡片和行高会比文字小一圈，分辨率/码率/解码等值会被裁切。
+    val outerFontScale = LocalBaseFontScale.current.coerceAtLeast(1f)
+    val textFontScale = LocalDensity.current.fontScale.coerceAtLeast(1f)
+    val panelWidth = (screen.screenWidthDp - 48f).coerceAtLeast(240f).coerceAtMost(660f * outerFontScale)
+    val panelHeight = minOf((screen.screenHeightDp - 48f).coerceAtLeast(120f), 480f * outerFontScale)
+    val outerPad = 22f * outerFontScale
     val contentWidth = (panelWidth - outerPad * 2f).coerceAtLeast(120f)
-    val contentBudget = panelHeight - outerPad - 5f * fontScale - 10f * fontScale -
-        InteractionStyle.heading.value * 1.3f * fontScale
-    val scale = minOf(contentWidth / (580f * fontScale), contentBudget / 368f).coerceIn(.72f, 1.08f)
-    val layoutScale = scale * fontScale
+    val contentBudget = panelHeight - outerPad - 5f * outerFontScale - 10f * outerFontScale -
+        InteractionStyle.heading.value * 1.3f * textFontScale
+    val scale = minOf(contentWidth / (580f * outerFontScale), contentBudget / 368f).coerceIn(.72f, 1.08f)
+    val detailScale = scale.coerceAtLeast(.85f)
+    val layoutScale = scale * textFontScale
     val detailScroll = rememberScrollState()
     val detailFocus = remember { FocusRequester() }
     val step = with(LocalDensity.current) { (44.dp * layoutScale).toPx() }
     var diagnosticsOpen by remember(engine) { mutableStateOf(false) }
+    var copied by remember { mutableStateOf(false) }
+    LaunchedEffect(copied) {
+        if (copied) {
+            delay(1800)
+            copied = false
+        }
+    }
 
     fun navigate(keyCode: Int): Boolean {
         if (!TvInput.vertical(keyCode)) return false
@@ -163,13 +174,14 @@ internal fun PlaybackDetailsDialog(engine: PlaybackSession, onDismiss: () -> Uni
         onDismiss,
         width = 660.dp,
         onKeyboardNavigate = ::navigate,
-        titleScale = scale,
-        bottomPadding = 5.dp * fontScale,
+        titleScale = detailScale,
+        bottomPadding = 5.dp * outerFontScale,
+        maxHeight = 480.dp,
         titleTrailing = {
             AppText(
                 if (diagnosticsOpen) "按 OK 收起" else "返回关闭",
                 color = NextTvStyle.Muted,
-                fontSize = 9.5.sp * scale,
+                fontSize = InteractionStyle.captionSmall,
                 maxLines = 1,
             )
         },
@@ -179,7 +191,7 @@ internal fun PlaybackDetailsDialog(engine: PlaybackSession, onDismiss: () -> Uni
         fun copyDiagnostics() {
             val clipboard = context.getSystemService(ClipboardManager::class.java)
             clipboard?.setPrimaryClip(ClipData.newPlainText("NextTV 播放诊断", snapshot.copyText))
-            Toast.makeText(context, "诊断信息已复制", Toast.LENGTH_SHORT).show()
+            copied = true
         }
 
         LaunchedEffect(hostView, inWindow) {
@@ -215,18 +227,19 @@ internal fun PlaybackDetailsDialog(engine: PlaybackSession, onDismiss: () -> Uni
             return native.action == KeyEvent.ACTION_DOWN && navigate(native.keyCode)
         }
 
-        Column(Modifier.weight(1f).fillMaxWidth()) {
+        Box(Modifier.weight(1f).fillMaxWidth()) {
+            Column(Modifier.fillMaxSize()) {
             AppText(
                 snapshot.subtitle,
                 Modifier.fillMaxWidth(),
                 color = NextTvStyle.Muted,
-                fontSize = 9.5.sp * scale,
+                fontSize = 9.5f.detailSp(scale, 10f),
                 maxLines = 2,
                 overflow = TextOverflow.Ellipsis,
             )
             Spacer(Modifier.height(6.dp * layoutScale))
             Row(
-                Modifier.fillMaxWidth().height((68.dp * layoutScale).coerceAtLeast(58.dp * fontScale)),
+                Modifier.fillMaxWidth().height((68.dp * layoutScale).coerceAtLeast(58.dp * textFontScale)),
                 horizontalArrangement = Arrangement.spacedBy(8.dp * layoutScale),
             ) {
                 SummaryCard(snapshot.resolution, Modifier.weight(1f).fillMaxHeight(), scale)
@@ -265,9 +278,26 @@ internal fun PlaybackDetailsDialog(engine: PlaybackSession, onDismiss: () -> Uni
                 onToggle = { diagnosticsOpen = !diagnosticsOpen },
                 onCopy = { copyDiagnostics() },
             )
+            }
+            if (copied) {
+                AppText(
+                    "诊断信息已复制",
+                    Modifier.align(Alignment.BottomCenter)
+                        .padding(bottom = 42.dp * layoutScale)
+                        .readingSurface(RoundedCornerShape(InteractionStyle.radius))
+                        .padding(horizontal = 16.dp, vertical = 8.dp),
+                    color = NextTvStyle.Text,
+                    fontSize = InteractionStyle.caption,
+                    fontWeight = FontWeight.Medium,
+                    maxLines = 1,
+                )
+            }
         }
     }
 }
+
+private fun Float.detailSp(scale: Float, floor: Float): TextUnit =
+    maxOf(floor, this * scale.coerceAtLeast(.85f)).sp
 
 @Composable
 private fun SummaryCard(metric: MetricCard, modifier: Modifier, scale: Float) {
@@ -277,7 +307,7 @@ private fun SummaryCard(metric: MetricCard, modifier: Modifier, scale: Float) {
         modifier
             .clip(shape)
             .background(NextTvStyle.DetailCardFill)
-            .border(1.dp, NextTvStyle.DetailCardStroke, shape),
+            .border(.75.dp, NextTvStyle.DetailCardStroke, shape),
     ) {
         Box(Modifier.width((2f * unit).dp).fillMaxHeight().background(metric.tone.copy(alpha = .62f)))
         Column(Modifier.weight(1f).padding(start = (10f * unit).dp, end = (10f * unit).dp, top = (8f * unit).dp, bottom = (8f * unit).dp)) {
@@ -286,7 +316,7 @@ private fun SummaryCard(metric: MetricCard, modifier: Modifier, scale: Float) {
                     metric.label,
                     Modifier.weight(1f),
                     color = NextTvStyle.Muted,
-                    fontSize = 9.5.sp * scale,
+                    fontSize = 9.5f.detailSp(scale, 10f),
                     maxLines = 1,
                 )
                 MetricGlyph(metric.glyph, metric.tone, unit)
@@ -295,7 +325,7 @@ private fun SummaryCard(metric: MetricCard, modifier: Modifier, scale: Float) {
             AppText(
                 metric.value,
                 color = metric.tone,
-                fontSize = 18.sp * scale,
+                fontSize = 18f.detailSp(scale, 15f),
                 fontWeight = FontWeight.Bold,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
@@ -303,7 +333,7 @@ private fun SummaryCard(metric: MetricCard, modifier: Modifier, scale: Float) {
             AppText(
                 metric.context,
                 color = NextTvStyle.Muted,
-                fontSize = 9.sp * scale,
+                fontSize = 9f.detailSp(scale, 10f),
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
             )
@@ -365,12 +395,13 @@ private fun DetailBlock(block: Block, scale: Float) {
         Modifier.fillMaxWidth()
             .clip(shape)
             .background(NextTvStyle.DetailCardFill)
+            .border(.75.dp, NextTvStyle.DetailCardStroke, shape)
             .padding(horizontal = (14f * unit).dp, vertical = (8f * unit).dp),
     ) {
         AppText(
             block.title,
             color = NextTvStyle.Text,
-            fontSize = 9.5.sp * scale,
+            fontSize = 9.5f.detailSp(scale, 10f),
             fontWeight = FontWeight.Bold,
             maxLines = 1,
         )
@@ -391,7 +422,7 @@ private fun FactCell(fact: Fact, modifier: Modifier, scale: Float) {
         AppText(
             fact.label,
             color = NextTvStyle.Muted,
-            fontSize = 9.5.sp * scale,
+            fontSize = 9.5f.detailSp(scale, 10f),
             maxLines = 1,
         )
         Spacer(Modifier.width((10f * unit).dp))
@@ -399,7 +430,7 @@ private fun FactCell(fact: Fact, modifier: Modifier, scale: Float) {
             fact.value,
             Modifier.weight(1f),
             color = if (fact.tone == Color.Unspecified) NextTvStyle.Text else fact.tone,
-            fontSize = 12.5.sp * scale,
+            fontSize = 12.5f.detailSp(scale, 11f),
             maxLines = 1,
             overflow = TextOverflow.Ellipsis,
         )
@@ -416,18 +447,19 @@ private fun StartupBlock(startup: Startup, scale: Float) {
         Modifier.fillMaxWidth()
             .clip(shape)
             .background(NextTvStyle.DetailCardFill)
+            .border(.75.dp, NextTvStyle.DetailCardStroke, shape)
             .padding(horizontal = (14f * unit).dp, vertical = (9f * unit).dp),
     ) {
-        AppText("起播阶段", color = NextTvStyle.Text, fontSize = 9.5.sp * scale, fontWeight = FontWeight.Bold, maxLines = 1)
+        AppText("起播阶段", color = NextTvStyle.Text, fontSize = 9.5f.detailSp(scale, 10f), fontWeight = FontWeight.Bold, maxLines = 1)
         Spacer(Modifier.height((6f * unit).dp))
         Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.Bottom) {
             Column(Modifier.weight(.30f)) {
-                AppText("首帧耗时", color = NextTvStyle.Muted, fontSize = 9.5.sp * scale, maxLines = 1)
+                AppText("首帧耗时", color = NextTvStyle.Muted, fontSize = 9.5f.detailSp(scale, 10f), maxLines = 1)
                 Spacer(Modifier.height((2f * unit).dp))
                 AppText(
                     if (startup.failed && startup.totalMs <= 0L) "失败" else secondsValue(startup.totalMs),
                     color = if (startup.failed && startup.totalMs <= 0L) NextTvStyle.Error else NextTvStyle.Text,
-                    fontSize = 18.sp * scale,
+                    fontSize = 18f.detailSp(scale, 15f),
                     fontWeight = FontWeight.Bold,
                     maxLines = 1,
                 )
@@ -442,9 +474,9 @@ private fun StartupBlock(startup: Startup, scale: Float) {
                 .clip(RoundedCornerShape((3f * unit).dp))
                 .background(NextTvStyle.DetailTrack),
         ) {
-            if (startup.prepareMs > 0L) PhaseBarSegment(startup.prepareMs, NextTvStyle.SpecWarmText)
-            if (startup.pullMs > 0L) PhaseBarSegment(startup.pullMs, NextTvStyle.Accent)
-            if (startup.frameMs > 0L) PhaseBarSegment(startup.frameMs, NextTvStyle.SpecCoolText)
+            if (startup.prepareMs > 0L) PhaseBarSegment(startup.prepareMs, NextTvStyle.PhasePrepare)
+            if (startup.pullMs > 0L) PhaseBarSegment(startup.pullMs, NextTvStyle.PhasePull)
+            if (startup.frameMs > 0L) PhaseBarSegment(startup.frameMs, NextTvStyle.PhaseFrame)
         }
         if (startup.note.isNotBlank()) {
             Spacer(Modifier.height((6f * unit).dp))
@@ -452,7 +484,7 @@ private fun StartupBlock(startup: Startup, scale: Float) {
                 startup.note,
                 Modifier.fillMaxWidth(),
                 color = NextTvStyle.Muted,
-                fontSize = 9.sp * scale,
+                fontSize = 9f.detailSp(scale, 10f),
                 maxLines = 2,
                 overflow = TextOverflow.Ellipsis,
             )
@@ -464,9 +496,9 @@ private fun StartupBlock(startup: Startup, scale: Float) {
 private fun PhaseColumn(label: String, value: String, modifier: Modifier, scale: Float) {
     val unit = scale * LocalDensity.current.fontScale.coerceAtLeast(1f)
     Column(modifier) {
-        AppText(label, color = NextTvStyle.Muted, fontSize = 9.5.sp * scale, maxLines = 1)
+        AppText(label, color = NextTvStyle.Muted, fontSize = 9.5f.detailSp(scale, 10f), maxLines = 1)
         Spacer(Modifier.height((2f * unit).dp))
-        AppText(value, color = NextTvStyle.Text, fontSize = 12.5.sp * scale, fontWeight = FontWeight.SemiBold, maxLines = 1)
+        AppText(value, color = NextTvStyle.Text, fontSize = 12.5f.detailSp(scale, 11f), fontWeight = FontWeight.SemiBold, maxLines = 1)
     }
 }
 
@@ -493,7 +525,7 @@ private fun DiagnosticsBar(
         Modifier.fillMaxWidth().height((28.dp * unit).coerceAtLeast(24.dp * fontScale))
             .clip(shape)
             .background(NextTvStyle.DetailCardFill)
-            .border(1.dp, NextTvStyle.DetailCardStroke, shape)
+            .border(.75.dp, NextTvStyle.DetailCardStroke, shape)
             .pointerInput(open) {
                 detectTapGestures(
                     onTap = { toggle() },
@@ -503,13 +535,13 @@ private fun DiagnosticsBar(
             .padding(horizontal = (12f * unit).dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        AppText(if (open) "播放诊断" else "诊断信息", color = NextTvStyle.Text, fontSize = 9.5.sp * scale, fontWeight = FontWeight.Bold, maxLines = 1)
+        AppText(if (open) "播放诊断" else "诊断信息", color = NextTvStyle.Text, fontSize = 9.5f.detailSp(scale, 10f), fontWeight = FontWeight.Bold, maxLines = 1)
         Spacer(Modifier.width((8f * unit).dp))
         AppText(
             text,
             Modifier.weight(1f),
             color = NextTvStyle.Muted,
-            fontSize = 9.sp * scale,
+            fontSize = 9f.detailSp(scale, 10f),
             maxLines = 1,
             overflow = TextOverflow.Ellipsis,
         )
@@ -517,7 +549,7 @@ private fun DiagnosticsBar(
         AppText(
             if (open) "OK 收起 · 长按复制" else "OK 展开 · 长按复制",
             color = NextTvStyle.AccentText,
-            fontSize = 9.sp * scale,
+            fontSize = 9f.detailSp(scale, 10f),
             fontWeight = FontWeight.Medium,
             maxLines = 1,
         )

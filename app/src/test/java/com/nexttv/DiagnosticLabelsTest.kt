@@ -11,7 +11,7 @@ import org.junit.Test
 class DiagnosticLabelsTest {
     @Test
     fun serverErrorBecomesSourceFaultWithStatus() {
-        val summary = failureSummary("InvalidResponseCodeException", "源站异常，稍后重试（HTTP 503）")
+        val summary = failureSummary("InvalidResponseCodeException", "源站异常，请稍后重试（HTTP 503）")
         assertEquals("源站故障", summary.category)
         assertEquals("503", summary.status)
     }
@@ -25,7 +25,7 @@ class DiagnosticLabelsTest {
 
     @Test
     fun decodeFailureIsDeviceNotSource() {
-        val summary = failureSummary("UNSUPPORTED_VIDEO video/hevc", "当前设备暂无可用视频解码器")
+        val summary = failureSummary("UNSUPPORTED_VIDEO video/hevc", "当前设备没有可用的视频解码器")
         assertEquals("设备不支持", summary.category)
         assertEquals(null, summary.status)
     }
@@ -33,7 +33,7 @@ class DiagnosticLabelsTest {
     @Test
     fun timeoutAndRefusalKeepSeparateWording() {
         assertEquals("连接超时", failureSummary("SocketTimeoutException", "连接或读取播放源超时").category)
-        assertEquals("线路受限", failureSummary("InvalidResponseCodeException", "这条线路被拒绝访问（HTTP 403）").category)
+        assertEquals("线路受限", failureSummary("InvalidResponseCodeException", "线路拒绝访问（HTTP 403）").category)
     }
 
     @Test

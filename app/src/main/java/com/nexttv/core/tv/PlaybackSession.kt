@@ -55,6 +55,11 @@ class PlaybackSession(private val context:Context,initial:Channel,private val sc
  private var decoderContext=""
  private val audioRecoveryAttempts get()=playbackRecovery.audioRecoveryAttempts
  private var activePlayer by mutableStateOf<ExoPlayer?>(null)
+ /** 会话创建时按初始线路预建的播放器；首次 attempt 配置一致时直接复用。 */
+ private var pristinePlayer:ExoPlayer?=null
+ private var pristineContext=""
+ private var pristinePrefs=DecoderPreferences()
+ private var pristinePin:Pair<Int,Int>?=null
  val player:ExoPlayer get()=checkNotNull(activePlayer)
  var routeIndex by mutableIntStateOf(0);private set
  val routeCount get()=current.playbackRoutes.size
@@ -71,7 +76,7 @@ class PlaybackSession(private val context:Context,initial:Channel,private val sc
  var loading by mutableStateOf(false);private set
  var quietRecovery by mutableStateOf(false);private set
  var error by mutableStateOf("");private set
- /** 与 error 分开的常驻说明（如模拟器超高清出不了画面），只在新台/离开时清除。 */
+ /** 与 error 分开的常驻说明（设备解不出超高清画面），只在新台/离开时清除。 */
  var uhdNote by mutableStateOf<String?>(null);private set
  /**
   * 自动跳台时的说明（A122）：只在这个台全坏、正自动跳到下一个时出现，白字无框，
@@ -142,8 +147,6 @@ class PlaybackSession(private val context:Context,initial:Channel,private val sc
  /** 当前这条线路这次起播的时刻，分轮窗口从这里算。 */
  private var routeAttemptAt=0L
  private var uhdSettleJob:Job?=null
- /** 模拟器上的超高清「假出画」提示，只挂一次。 */
- private var uhdNoticeJob:Job?=null
  /** Remembers the chosen policy per line so other channels/routes keep their own. */
  fun chooseAspect(mode:Int){
   val value=mode.coerceIn(0,ASPECT_MAX)
@@ -270,11 +273,11 @@ class PlaybackSession(private val context:Context,initial:Channel,private val sc
   }
  }
  // 观众自己按左右键（或在线路选择里点）选中的线路。为真时这条线路的命运由观众
- // 决定：它挂了就如实说「该线路暂时不可用」，不许自动换到别的线路，也不许被
+ // 决定：它挂了就如实说「此线路暂不可用」，不许自动换到别的线路，也不许被
  // 竞速结果顶掉。出画或换台后自动失效。
  private var manualPick=false
- // 这次换台试过哪几条线。全试完仍然没画面时，文案要说「这个台的所有线路都
- // 暂时不可用」，而不是把最后一条的异常类名（例如「播放时发生未知错误」）
+ // 这次换台试过哪几条线。全试完仍然没画面时，文案要说「该频道所有线路均
+ // 暂不可用」，而不是把最后一条的异常类名（例如「播放时发生未知错误」）
  // 当成结论丢给观众。
  private val triedRoutes=mutableSetOf<Int>()
  // 观众是不是明确点了一个台（列表/侧栏），而不是在上下键连按翻台。
@@ -353,6 +356,22 @@ class PlaybackSession(private val context:Context,initial:Channel,private val sc
   if(closed||serial!=tuneSerial||recovering||!foreground)return
   recordFailure(code,message)
   failed(message,serial,definitive)
+ }
+ /** 当前频道/线路/已解析格式是否属于超高清；返回 4000/2160/0。 */
+ private fun currentUhdHeight(format:Format?=null):Int{
+  val route=current.playbackRoutes.getOrNull(routeIndex)
+  val px=route?.routePixels?:0L
+  val fmtW=maxOf(format?.width?.takeIf{it>0}?:0,lastVideoFormat?.width?.takeIf{it>0}?:0)
+  val fmtH=maxOf(format?.height?.takeIf{it>0}?:0,lastVideoFormat?.height?.takeIf{it>0}?:0)
+  return UhdNotice.uhdHeight(px,current.name,fmtW,fmtH,videoWidth,videoHeight,uhd)
+ }
+ /** 设备确实解不出超高清：不论硬解还是允许的软解都失败后，统一收口到这一句。 */
+ private fun failUhdUnsupported(serial:Int,code:String,height:Int,format:Format?=lastVideoFormat){
+  if(closed||serial!=tuneSerial||recovering||!foreground)return
+  val message=UhdNotice.deviceUnsupported(height)
+  failureInfo=FailureInfo(code,message,format)
+  noHopThisTune=true
+  failWithReason(code,message,serial,true)
  }
  private var audioDecoderName=""
  internal val videoDecoderLabel get()=decoderName
@@ -543,10 +562,7 @@ class PlaybackSession(private val context:Context,initial:Channel,private val sc
   /** 首帧只结算一次。三条独立信号（Player.Listener、AnalyticsListener、看门狗状态判定）
    *  都进来，任何一路送到就算已出画——实测过播放器已经在播、会话却收不到首帧回调，
    *  30 秒后被看门狗误判超时并自动跳台。 */
-  private fun markFirstFrame(target:ExoPlayer,serial:Int){if(closed||serial!=tuneSerial||rendered)return;manualPick=false;rendered=true;failureInfo=null;surfaceHasFrame=true;error="";uhdNote=null;uhdNoticeJob?.cancel();autoHopNote=null;softNotice=null;recovering=false;quietRecovery=false;recordVideoAspect(target.videoSize.width,target.videoSize.height,target.videoSize.pixelWidthHeightRatio);quietRecovery=false;currentRoute?.let(RouteHealth::markPlaybackSuccess);RouteFailureJournal.clear(routeKey(current,routeIndex));recentFailures.clear();recoveryBudget.pause();lastVideoFormat=target.videoFormat;target.videoFormat?.let{decoderHistory.success(routeKey(current,routeIndex),it.sampleMimeType.orEmpty(),decoderName)};lastGoodRoutes[current.id]=routeKey(current,routeIndex);preloadPool.releaseBorrowed();val frameNow=android.os.SystemClock.elapsedRealtime();firstFrameAt=frameNow;firstFrameMs=frameNow-tuneStarted;RouteTiming.record(routeKey(current,routeIndex),(firstByteAt-tuneStarted).coerceAtLeast(0),firstFrameMs,true);runCatching{android.util.Log.w("ZapStat","ch=${current.number} ${current.name} ff=$firstFrameMs pull=$startupPullMillis dec=$startupDecodeMillis hit=${if(tuneWarmHit)1 else 0} ready=${if(tuneWarmReady)1 else 0} res=${videoWidth}x${videoHeight} route=$routeIndex routeN=${current.playbackRoutes.size} pl=${if(manifestAt>tuneStarted)manifestAt-tuneStarted else -1} seg=${if(firstSegmentAt>tuneStarted)firstSegmentAt-tuneStarted else -1} hdr=${displayHdrLabel(context)} srcColor=${colorInfoLogLabel(target.videoFormat?.colorInfo)} dispMode=${currentDisplayModeLabel(context)} pcm=${if(pcmForced)1 else 0} devpcm=${if(AudioOutputPolicy.shouldForcePcm(context))1 else 0} uhd=${if(videoPinSize!=null)1 else 0}")};timeoutJob?.cancel();loadingJob?.cancel();loading=false;stableJob?.cancel();stableJob=scope.launch{delay(30000);if(!closed&&serial==tuneSerial&&target.isPlaying){exhausted.clear();recoveryBudget.reset();videoFailedRoutes.clear();resetAutoHopWindow();recovery.reset(routeIndex);replayRecovery.reset(replayRoutes().indexOf(routeIndex))}};warmJob?.cancel()
-  // 模拟器上的 4K/8K 会「报出画但屏幕全黑」：软解出了帧，Surface 却不显示。等 6 s
-  // 确认还在播、也还没有别的提示，就给一句说明，别让黑屏变成无信息。
-  if(uhd&&onEmulator){uhdNoticeJob?.cancel();uhdNoticeJob=scope.launch{delay(6_000);if(!closed&&serial==tuneSerial&&rendered&&foreground&&error.isBlank()&&uhdNote==null){uhdNote=UhdNotice.EMULATOR_NO_PICTURE;runCatching{android.util.Log.i("ZapRound","emulator uhd fake frame res=${videoWidth}x$videoHeight")}}}}
+  private fun markFirstFrame(target:ExoPlayer,serial:Int){if(closed||serial!=tuneSerial||rendered)return;manualPick=false;rendered=true;failureInfo=null;surfaceHasFrame=true;error="";uhdNote=null;autoHopNote=null;softNotice=null;recovering=false;quietRecovery=false;recordVideoAspect(target.videoSize.width,target.videoSize.height,target.videoSize.pixelWidthHeightRatio);quietRecovery=false;currentRoute?.let(RouteHealth::markPlaybackSuccess);RouteFailureJournal.clear(routeKey(current,routeIndex));recentFailures.clear();recoveryBudget.pause();lastVideoFormat=target.videoFormat;target.videoFormat?.let{decoderHistory.success(routeKey(current,routeIndex),it.sampleMimeType.orEmpty(),decoderName)};lastGoodRoutes[current.id]=routeKey(current,routeIndex);preloadPool.releaseBorrowed();val frameNow=android.os.SystemClock.elapsedRealtime();firstFrameAt=frameNow;firstFrameMs=frameNow-tuneStarted;RouteTiming.record(routeKey(current,routeIndex),(firstByteAt-tuneStarted).coerceAtLeast(0),firstFrameMs,true);runCatching{android.util.Log.w("ZapStat","ch=${current.number} ${current.name} ff=$firstFrameMs pull=$startupPullMillis dec=$startupDecodeMillis hit=${if(tuneWarmHit)1 else 0} ready=${if(tuneWarmReady)1 else 0} res=${videoWidth}x${videoHeight} route=$routeIndex routeN=${current.playbackRoutes.size} pl=${if(manifestAt>tuneStarted)manifestAt-tuneStarted else -1} seg=${if(firstSegmentAt>tuneStarted)firstSegmentAt-tuneStarted else -1} hdr=${displayHdrLabel(context)} srcColor=${colorInfoLogLabel(target.videoFormat?.colorInfo)} dispMode=${currentDisplayModeLabel(context)} pcm=${if(pcmForced)1 else 0} devpcm=${if(AudioOutputPolicy.shouldForcePcm(context))1 else 0} uhd=${if(videoPinSize!=null)1 else 0}")};timeoutJob?.cancel();loadingJob?.cancel();loading=false;stableJob?.cancel();stableJob=scope.launch{delay(30000);if(!closed&&serial==tuneSerial&&target.isPlaying){exhausted.clear();recoveryBudget.reset();videoFailedRoutes.clear();resetAutoHopWindow();recovery.reset(routeIndex);replayRecovery.reset(replayRoutes().indexOf(routeIndex))}};warmJob?.cancel()
    if(uhd){
     uhdSettled=false;uhdSettleJob?.cancel();clearWarm()
     uhdSettleJob=scope.launch{
@@ -599,7 +615,16 @@ class PlaybackSession(private val context:Context,initial:Channel,private val sc
   override fun onTracksChanged(tracks:Tracks){if(valid()){
    if(foreground&&!recovering&&!offline()){
     val video=unsupportedTrackFormat(tracks,C.TRACK_TYPE_VIDEO)
-    if(video!=null){videoFailedRoutes+=routeIndex;if(!((if(replay!=null)replayRoutes()else current.playbackRoutes.indices.toList()).all{it in videoFailedRoutes}&&trySoftwareVideo(video))){failWithReason("UNSUPPORTED_VIDEO "+video.sampleMimeType,"当前设备没有可用的视频解码器",serial,true)};return}
+    if(video!=null){
+     videoFailedRoutes+=routeIndex
+     val allFailed=(if(replay!=null)replayRoutes()else current.playbackRoutes.indices.toList()).all{it in videoFailedRoutes}
+     if(!(allFailed&&trySoftwareVideo(video))){
+      val uhdHeight=currentUhdHeight(video)
+      if(uhdHeight>0)failUhdUnsupported(serial,"UNSUPPORTED_VIDEO "+video.sampleMimeType,uhdHeight,video)
+      else failWithReason("UNSUPPORTED_VIDEO "+video.sampleMimeType,"当前设备没有可用的视频解码器",serial,true)
+     }
+     return
+    }
     unsupportedAudioFormat(tracks)?.let{format->
      // 声道/音轨自适应：这条轨既不能直通、本机也解不了时，先换到同频道里
      // 一条真能出声的音轨（常见是 AAC 主音轨），而不是直接判「无可用音轨解码器」。
@@ -626,9 +651,15 @@ class PlaybackSession(private val context:Context,initial:Channel,private val sc
    }
    recordFailure(e.errorCodeName+(http?.let{" HTTP $it"}?:""),message)
    val format=(e as? ExoPlaybackException)?.rendererFormat?:lastVideoFormat
+   val decodeError=e.errorCode in setOf(PlaybackException.ERROR_CODE_DECODER_INIT_FAILED,PlaybackException.ERROR_CODE_DECODER_QUERY_FAILED,PlaybackException.ERROR_CODE_DECODING_FAILED,PlaybackException.ERROR_CODE_DECODING_FORMAT_EXCEEDS_CAPABILITIES,PlaybackException.ERROR_CODE_DECODING_FORMAT_UNSUPPORTED)
+   val videoDecode=decodeError&&format?.sampleMimeType?.startsWith("video/")==true
+   val uhdHeight=if(videoDecode&&!rendered)currentUhdHeight(format) else 0
    failureInfo=FailureInfo(e.errorCodeName,message,format)
    val definitive=isDefinitiveRouteFailure(e)
-   if(!tryDecoderRecovery(e))failed(message,serial,definitive)
+   if(!tryDecoderRecovery(e)){
+    if(uhdHeight>0)failUhdUnsupported(serial,"UHD_DECODE_FAIL ${e.errorCodeName}",uhdHeight,format)
+    else failed(message,serial,definitive)
+   }
   }}
  }
  /**
@@ -673,6 +704,18 @@ class PlaybackSession(private val context:Context,initial:Channel,private val sc
   network.register(networkCallback)
   active=this
   app.channels.onChannelsChanged={scope.launch{updateChannelRoutes()}}
+  // 多线路事前竞速会把首次 attempt 推迟到 0.7 秒之后，而播放页在组合阶段就会读取
+  // player；先按初始线路把播放器建好，保证 activePlayer 从会话创建起就非空。
+  val initialIndex=preferredRoute(initial)
+  routeIndex=initialIndex
+  decoderContext=decoderKey(initial,initialIndex)
+  decoderPreferences=modePreferences()
+  pinHint=UhdPinHint.resolve(initial.name,initial.playbackRoutes.getOrNull(initialIndex)?.channelName,initial.playbackRoutes.getOrNull(initialIndex)?.resolution)
+  activePlayer=makePlayer()
+  pristinePlayer=activePlayer
+  pristineContext=decoderContext
+  pristinePrefs=decoderPreferences
+  pristinePin=videoPinSize
   tune(initial)
   rateJob=scope.launch{while(isActive){delay(1000);bytesPerSecond=synchronized(this@PlaybackSession){val now=android.os.SystemClock.elapsedRealtime();val b=byteCount;byteCount=0;val rate=transferWindow.add(b,now-rateSampleAt);rateSampleAt=now;rate}}}
  }
@@ -767,19 +810,10 @@ class PlaybackSession(private val context:Context,initial:Channel,private val sc
     val routePixels=routeNow?.routePixels?:0L
     val uhdRoute=routePixels>=3840L*2160L
     // 8K 台的线路清单里常声明成 4K（7680 只在解码后才知道），台名里写着 8K
-    // 的就按 8K 说话，免得观众在黑屏上看到「这条 4K 线路太慢」。
-    val name8k=current.name.contains("8K",ignoreCase=true)
-    val uhdLabel=if(routePixels>=7680L*4320L||name8k)4000 else if(uhdRoute)2160 else 0
+    // 的就按 8K 说话，免得观众在黑屏上看到「4K 线路较慢」。
+    val uhdLabel=UhdNotice.uhdHeight(routePixels,current.name,lastVideoFormat?.width?.takeIf{it>0}?:0,lastVideoFormat?.height?.takeIf{it>0}?:0,videoWidth,videoHeight,uhd)
     if(!rendered&&lastDataAt==started){
      val waited=now-routeAttemptAt
-     // 数据在流、画面始终没有：这不是「慢」，是这台设备解不出来。12 s 足够
-     // 覆盖真机能播的 4K（冷会话实测 1.6–1.9 s），再等只是让人对着黑屏。
-     if(uhdLabel>0&&waited>=12_000L&&videoWidth<=0){
-      noHopThisTune=true
-      runCatching{android.util.Log.w("ZapRound","ch=${current.number} ${current.name} uhd no frame res=$routePixels waited=${waited}ms bytes=${bytes}")}
-      failWithReason("UHD_UNSUPPORTED res=$routePixels",UhdNotice.deviceUnsupported(uhdLabel),serial,true)
-      return@launch
-     }
      // 超高清先不说话，等到 8 s 还没画面再给一句「正在等」，避免正常起播时闪字。
      if(uhdLabel>0&&waited>=UhdNotice.WAIT_NOTICE_MS&&error.isBlank()&&softNotice==null){
       error=UhdNotice.waiting(uhdLabel)
@@ -800,16 +834,15 @@ class PlaybackSession(private val context:Context,initial:Channel,private val sc
     }
     val failure=FirstFrameWatchdogPolicy.failure(now-started,now-lastDataAt,firstFrameBudgetMs)
     if(failure!=null){
-     // 8K 走到这里说明真的没解出来：这时才下结论，并且不替观众自动跳台。
-     if(videoHeight>=4000){
-      noHopThisTune=true
-      failWithReason("UHD_8K res=${videoWidth}x$videoHeight",UhdNotice.deviceUnsupported(4000),serial,true)
-     }else if(uhdRoute&&videoWidth<=0&&(current.playbackRoutes.size<=1||tuneContacts>=2)){
-      // 4K 的「这条能播出来、但本机解不了」：画面上从来没有报过视频尺寸，
-      // 而且该试的 4K 线路已经试过（单线路台或已换过一条）。这时的黑屏不是
-      // 线路慢，是这台设备没有能用的 4K 硬解——如实告诉观众，不让他干等。
-      noHopThisTune=true
-      failWithReason("UHD_UNSUPPORTED res=$routePixels",UhdNotice.deviceUnsupported(2160),serial,true)
+     // 上游真的没数据（FIRST_FRAME_NO_DATA）是线路问题，不是设备解不出来；
+     // 只有数据已经到了、但硬解/允许的软解都出不了画面，才落到超高清不支持。
+     val dataArrived=failure.code!="FIRST_FRAME_NO_DATA"
+     val uhdUnsupported=dataArrived&&uhdLabel>0&&(current.playbackRoutes.size<=1||tuneContacts>=2)
+     if(uhdUnsupported){
+      val height=if(uhdLabel>=4000)4000 else 2160
+      val code=if(height>=4000)"UHD_8K res=${videoWidth}x$videoHeight" else "UHD_UNSUPPORTED res=$routePixels"
+      runCatching{android.util.Log.w("ZapRound","ch=${current.number} ${current.name} uhd decode exhausted res=${videoWidth}x$videoHeight routePx=$routePixels waited=${now-started}ms code=${failure.code} dec=$decoderName sw=$softwareDecoder")}
+      failUhdUnsupported(serial,code,height,lastVideoFormat)
      }else failWithReason(failure.code,failure.message,serial)
      return@launch
     }
@@ -996,7 +1029,7 @@ class PlaybackSession(private val context:Context,initial:Channel,private val sc
   // 徽标闪一下又弹回上一条，看起来就是「切不了线路」。
   manualPick=userPicked
   retuneJob?.cancel();requestedAutoplay=autoplay
-  timeoutJob?.cancel();retryJob?.cancel();prepareJob?.cancel();stableJob?.cancel();uhdNoticeJob?.cancel()
+  timeoutJob?.cancel();retryJob?.cancel();prepareJob?.cancel();stableJob?.cancel()
   // 「这台设备不支持超高清」是上一路流的结论，不能跟着压到新画面上：换台、换线路、
   // 原地重试一开始，先把这句撤下来。新的一路如果同样出不来，它会自己再报一次。
   uhdNote=null
@@ -1057,16 +1090,19 @@ class PlaybackSession(private val context:Context,initial:Channel,private val sc
   val serial=tuneSerial
   tuneStarted=android.os.SystemClock.elapsedRealtime();firstFrameMs=0;failureInfo=null;firstByteAt=0;manifestAt=0;firstSegmentAt=0;tuneWarmHit=false;tuneWarmReady=false;readyAt=0;firstFrameAt=0;videoSampleAt=0;decoderInitAt=0;decoderInitMs=0;lastRebufferAt=0;peakVideoBitrate=0;lastLoadMs=0;statsListener=null;rebufferCount=0;downgradedThisTune=false
   val old=activePlayer
+  val pristine=old!=null&&old===pristinePlayer
+  pristinePlayer=null
+  val reusePristine=pristine&&nextDecoderContext==pristineContext&&decoderPreferences==pristinePrefs&&videoPinSize==pristinePin
   // Burst retarget: the outgoing tune has not produced a frame yet, so nothing
   // is on screen from it. Keep that player and hand it the new media source;
   // rebuilding it for every press cost a player + audio-track + surface re-init
   // and was most of the extra landing latency of a burst.
   // forceReuse：同一线路的静默重试复用当前播放器，只换 MediaSource，
   // 不再「新建一只 player + 再打一次网关」——那是把一次 503 放大成三次的原因。
-  val reuse=reuseEligible&&old!=null&&(retargetInFlight||forceReuse)
+  val reuse=reusePristine||(reuseEligible&&old!=null&&(retargetInFlight||forceReuse))
   retargetInFlight=false
   val cached=if(replay==null&&decoderPreferences.defaultSelection)preloadPool.take(channel.id,index)else null
-  val target=if(reuse){retargetReuses++;checkNotNull(old)} else makePlayer()
+  val target=if(reuse){if(!reusePristine)retargetReuses++;checkNotNull(old)} else makePlayer()
   activePlayer=target;surfaceHasFrame=false
   resetFrameRateEstimate()
   if(cached!=null){warmHits++;if(cached.ready)warmReadyHits++}else warmMisses++
@@ -1197,7 +1233,7 @@ class PlaybackSession(private val context:Context,initial:Channel,private val sc
   // 请求」），原地再打一次只是读它的缓存，白白拖掉 1 秒起播预算。
   current.playbackRoutes.getOrNull(routeIndex)?.let{ if(com.nexttv.StreamFormatGuard.isSuspect(it.url))return false }
   // 单线路频道没有备线可换，退避必须更耐心：第一次完全静默等 1.5 s（实测网关
-  // 1 s 内就恢复），第二次才显示「源暂时繁忙，正在重试」，第三次仍失败才把
+  // 1 s 内就恢复），第二次才显示「线路无响应，正在重试」，第三次仍失败才把
   // 真实错误（例如 HTTP 503）交给界面。多线路频道有竞速/换线兜底，退避仍然用
   // 250/700 ms，避免把用户的换台动作拖慢。
   val single=current.playbackRoutes.size<=1
@@ -1230,6 +1266,18 @@ class PlaybackSession(private val context:Context,initial:Channel,private val sc
  }
  private fun failed(message:String,serial:Int,definitive:Boolean=false){RouteTiming.record(routeKey(current,routeIndex),(firstByteAt-tuneStarted).coerceAtLeast(0),-1,false);
   if(closed||serial!=tuneSerial||recovering||!foreground)return
+  // 设备解不出超高清是终态结论：不再按源站繁忙重试，也不自动跳台，直接把
+  // 「该设备不支持超高清，请换台或换线路」留在屏幕上。多线路台先让 failed()
+  // 把其它线路走完，全部都不行才落到这句。
+  val uhdUnsupported=message==UhdNotice.DEVICE_UNSUPPORTED
+  if(uhdUnsupported&&(replay!=null||routeCount<=1)){
+   timeoutJob?.cancel();loadingJob?.cancel();sameRouteJob?.cancel();retryJob?.cancel();loading=false
+   ready=false;quietRecovery=false;recovering=false
+   player.pause()
+   uhdNote=message
+   error=message
+   return
+  }
   // 已经出过图（这一台真的播出过画面）时的失败，是「播出当中掉了一下」，不是
   // 「这台不能播」：HLS 切段、上游偶发 5xx、被上游踢连接都会抛一次 onPlayerError。
   // 旧逻辑会一路落到「所有线路都暂时不可用」再 pause()，屏幕上是这一台冻住的画面，
@@ -1270,7 +1318,7 @@ class PlaybackSession(private val context:Context,initial:Channel,private val sc
   }
   // 规则 4：429/5xx 立即止血。冷却期内不换线、不跳台、不探测、不预热，
   // 冷却结束再从原来那条线路续上——限额被打穿正是「被拒之后还在猛打」造成的。
-  if(replay==null&&!hadFrame&&GatewayCooldown.cooling()){
+  if(replay==null&&!hadFrame&&!uhdUnsupported&&GatewayCooldown.cooling()){
    val wait=GatewayCooldown.remainingMs()
    recovering=false;quietRecovery=false;ready=false
    loadingJob?.cancel();timeoutJob?.cancel();sameRouteJob?.cancel();loading=false
@@ -1280,7 +1328,7 @@ class PlaybackSession(private val context:Context,initial:Channel,private val sc
    return
   }
   // 规则 3：每台 3 次上游接触封顶，兜底另给 1 次。到顶之后不再换线、不再跳台。
-  if(replay==null&&!hadFrame&&!StartupBudget.canSwitch(tuneContacts)){
+  if(replay==null&&!hadFrame&&!uhdUnsupported&&!StartupBudget.canSwitch(tuneContacts)){
    loadingJob?.cancel();timeoutJob?.cancel();sameRouteJob?.cancel();loading=false
    ready=false;quietRecovery=false;recovering=false
    if(StartupBudget.canFallback(fallbackUsed)){
@@ -1372,6 +1420,7 @@ class PlaybackSession(private val context:Context,initial:Channel,private val sc
   if(nextChannel!=null){if(definitive)autoChannelHops++ else softChannelHops++}
   if(nextRoute==null&&nextChannel==null){
    quietRecovery=false;player.pause()
+   if(uhdUnsupported){uhdNote=message;error=message;return}
    // 用户看到的是「播放源服务器异常（HTTP 503）」这种技术码，但它其实只说明上游
    // 网关这会儿忙。码留在 ZapFail 日志里给排查用，界面上说人话。
    val busy=message.contains("HTTP 5")||message.contains("HTTP 429")
@@ -1601,5 +1650,5 @@ class PlaybackSession(private val context:Context,initial:Channel,private val sc
   else if(waitingForNetwork)resumeAfterNetworkWait()
   else{recoveryBudget.reset();if(player.playbackState==Player.STATE_IDLE||player.playerError!=null||(!ready&&!rendered)){pendingPosition=if(replay!=null)resumePosition else null;attempt(current,routeIndex,resumeMain)}else if(resumeMain){player.play();if(!ready)watch(tuneSerial);warmJob=scope.launch{delay(150);warm()}}}
  }
- fun release(){retuneJob?.cancel();network.unregister(networkCallback);stableJob?.cancel();uhdSettleJob?.cancel();if(active===this){active=null;app.channels.onChannelsChanged=null};closed=true;rateJob?.cancel();loadingJob?.cancel();timeoutJob?.cancel();prepareJob?.cancel();warmJob?.cancel();raceJob?.cancel();RouteRacer.cancelActiveProbes();retryJob?.cancel();player.release();clearWarm();preloadPool.release()}
+ fun release(){retuneJob?.cancel();network.unregister(networkCallback);stableJob?.cancel();uhdSettleJob?.cancel();if(active===this){active=null;app.channels.onChannelsChanged=null};closed=true;rateJob?.cancel();loadingJob?.cancel();timeoutJob?.cancel();prepareJob?.cancel();warmJob?.cancel();raceJob?.cancel();RouteRacer.cancelActiveProbes();retryJob?.cancel();activePlayer?.release();clearWarm();preloadPool.release()}
 }

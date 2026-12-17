@@ -22,7 +22,13 @@ internal fun Modifier.readingSurface(shape: Shape): Modifier = panelSurface(shap
 
 /** Modal sheets are the only layer allowed a soft shadow, so they read above the scrim. */
 internal fun Modifier.dialogSurface(shape: Shape): Modifier =
-    shadow(18.dp, shape, clip = false, ambientColor = Color.Black.copy(alpha = .35f), spotColor = Color.Black.copy(alpha = .45f))
+    shadow(
+        NextTvStyle.DialogShadowElevation,
+        shape,
+        clip = false,
+        ambientColor = NextTvStyle.DialogShadowAmbient,
+        spotColor = NextTvStyle.DialogShadowSpot,
+    )
         .background(NextTvStyle.Surface, shape)
         .border(.75.dp, NextTvStyle.PlayerInfoBorder, shape)
 

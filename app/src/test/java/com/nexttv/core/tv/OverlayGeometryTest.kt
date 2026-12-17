@@ -12,4 +12,20 @@ class OverlayGeometryTest {
  @Test fun groupLabelFitsWithoutNestedPadding(){for(w in listOf(960f,1106f,1248f)){for(fs in listOf(1f,1.3f,1.5f)){val group=browserWidths(w,fs).group;assertTrue("w=$w fs=$fs group=$group",group-24f-20f>=6*16f*fs)}}
  }
  @Test fun dialogHeightGrowsWithFontScaleWithinWindow(){assertEquals(480f,dialogMaxHeightDp(540,1f),.01f);assertTrue(dialogMaxHeightDp(540,1.5f)>480f);assertTrue(dialogMaxHeightDp(540,1.5f)<=540f-48f);assertEquals(120f,dialogMaxHeightDp(120,1f),.01f)}
+ @Test fun listLogoSizesAdaptToScreenAndChannelWidth(){
+  val tv=listLogoSize(1280f,browserWidths(1248f).channel)
+  assertEquals(62.4f,tv.height,.1f);assertEquals(99.84f,tv.width,.1f)
+  val small=listLogoSize(960f,browserWidths(928f).channel)
+  assertTrue(small.width<tv.width)
+  val large=listLogoSize(1920f,browserWidths(1888f).channel)
+  assertEquals(75f,large.height,.01f);assertEquals(120f,large.width,.01f)
+  val narrow=listLogoSize(608f,browserWidths(576f).channel)
+  assertTrue(narrow.width<=browserWidths(576f).channel*.30f+.01f)
+ }
+ @Test fun infoLogoAdaptsToPanelWidthAndFontScale(){
+  val tv=infoLogoSize(1280f*.78f)
+  assertEquals(63.9f,tv.height,.1f);assertEquals(105.43f,tv.width,.1f)
+  assertEquals(64f,infoLogoSize(1920f*.78f).height,.01f)
+  assertTrue(infoLogoSize(1280f*.78f,1.3f).height>tv.height)
+ }
 }

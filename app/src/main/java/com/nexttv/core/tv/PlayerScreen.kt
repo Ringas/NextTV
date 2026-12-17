@@ -316,7 +316,7 @@ val digitCapacity=remember(app.channels.revision,app.channels.displayRevision){c
    )
   }
   Box(Modifier.fillMaxSize().pointerInput(Unit){awaitPointerEventScope{var secondaryHeld=false;while(true){val event=awaitPointerEvent(PointerEventPass.Initial);if(event.type==PointerEventType.Press&&event.buttons.isSecondaryPressed){secondaryHeld=true;showBars(true)};if(secondaryHeld){event.changes.forEach{it.consume()};if(event.type==PointerEventType.Release)secondaryHeld=false};if(actionsVisible&&(event.type==PointerEventType.Press||event.type==PointerEventType.Scroll))deadline=System.currentTimeMillis()+InteractionStyle.actionsMillis}}}.pointerInput(side,bars){detectTapGestures(onLongPress={showBars(true)},onTap={if(side||actionsVisible)dismissOverlays()else openSide()})})
-  if((engine.loading||(engine.ready&&!engine.rendered))&&!(engine.quietRecovery&&engine.surfaceHasFrame)&&engine.error.isBlank())Column(Modifier.align(Alignment.Center).padding(horizontal=36.dp,vertical=24.dp),horizontalAlignment=Alignment.CenterHorizontally){if(app.prefs.reduceMotion)AppText("◌",fontSize=InteractionStyle.title,color=androidx.compose.ui.graphics.Color.White)else TvLoadingRing(Modifier.size(42.dp));AppText("正在连接…",shadow=androidx.compose.ui.graphics.Shadow(Color.Black,androidx.compose.ui.geometry.Offset(0f,1f),4f),fontSize=InteractionStyle.body,color=androidx.compose.ui.graphics.Color.White,modifier=Modifier.padding(top=12.dp))}
+  if((engine.loading||(engine.ready&&!engine.rendered))&&!(engine.quietRecovery&&engine.surfaceHasFrame)&&engine.error.isBlank())Column(Modifier.align(Alignment.Center).widthIn(max=620.dp).padding(horizontal=28.dp,vertical=22.dp),horizontalAlignment=Alignment.CenterHorizontally){if(app.prefs.reduceMotion)AppText("◌",fontSize=InteractionStyle.title,color=NextTvStyle.Text)else TvLoadingRing(Modifier.size(42.dp));AppText("正在连接…",fontSize=InteractionStyle.body,color=NextTvStyle.Text,modifier=Modifier.padding(top=12.dp))}
   if(engine.error.isNotBlank()){
    val errorTitle=playbackErrorTitle(engine.error)
    Column(Modifier.align(Alignment.Center).widthIn(max=620.dp).readingSurface(RoundedCornerShape(InteractionStyle.panelRadius)).padding(horizontal=28.dp,vertical=22.dp),horizontalAlignment=Alignment.CenterHorizontally){
@@ -330,14 +330,14 @@ val digitCapacity=remember(app.channels.revision,app.channels.displayRevision){c
   val clockMode=app.prefs.playerClockMode
   // A clock the viewer explicitly turned on is not an action overlay: information
   // panels (side rail, dialogs, channel digits) must not make it disappear.
-  if(engine.error.isBlank())engine.uhdNote?.let{note->Column(Modifier.align(Alignment.Center).padding(horizontal=36.dp,vertical=24.dp),horizontalAlignment=Alignment.CenterHorizontally){AppText(note,textAlign=androidx.compose.ui.text.style.TextAlign.Center,shadow=androidx.compose.ui.graphics.Shadow(Color.Black,androidx.compose.ui.geometry.Offset(0f,1f),4f),fontSize=InteractionStyle.body,color=androidx.compose.ui.graphics.Color.White)}}
-  // A122：自动跳台的说明用常规字色、不加底板（不是错误卡）；跳到的那台一出画就撤下。
-  if(engine.error.isBlank())engine.autoHopNote?.let{note->Column(Modifier.align(Alignment.Center).padding(horizontal=36.dp,vertical=24.dp),horizontalAlignment=Alignment.CenterHorizontally){AppText(note,textAlign=androidx.compose.ui.text.style.TextAlign.Center,shadow=androidx.compose.ui.graphics.Shadow(Color.Black,androidx.compose.ui.geometry.Offset(0f,1f),4f),fontSize=InteractionStyle.body,color=androidx.compose.ui.graphics.Color.White)}}
+  if(engine.error.isBlank())engine.uhdNote?.let{note->PlayerCenterNotice(note,Modifier.align(Alignment.Center).padding(horizontal=36.dp))}
+  // A122：自动跳台的说明用常规提示卡；跳到的那台一出画就撤下。
+  if(engine.error.isBlank())engine.autoHopNote?.let{note->PlayerCenterNotice(note,Modifier.align(Alignment.Center).padding(horizontal=36.dp))}
   if(engine.error.isBlank()&&engine.ready&&playerClockVisible(clockMode,hudTick))PlayerPersistentHud(hudTick,Modifier.align(Alignment.TopEnd).padding(top=18.dp,end=26.dp))
   if(side)key(engine.current.sourceId,sideGeneration){ChannelSidePanel(engine.current,groupRef[0],sideGeneration,onGroup={groupRef[0]=it},onSelect={if(it.id!=engine.current.id)engine.tune(it);side=false;root.requestFocus()},controller=browserController,onCloseAll={dismissOverlays()},playingReplay=engine.replay!=null,playingPaused=engine.ready&&!engine.player.playWhenReady,onProgram={c,p->if(engine.playReplay(c,p)){side=false;root.requestFocus()}else if(System.currentTimeMillis() in p.start until p.stop){engine.tune(c);side=false;root.requestFocus()}else if(p.desc.isNotBlank()){selectedProgram=p;dialog="节目详情"}else notice=if(p.start>System.currentTimeMillis())"节目尚未开始"else"该节目暂不支持回放"},modifier=Modifier.align(Alignment.CenterStart))}
   if(!actionsVisible)seekFeedback?.let{ReplaySeekOverlay(it,Modifier.align(Alignment.BottomCenter))}
   if(digits.isNotBlank())AppText(
-   digits,modifier=Modifier.align(Alignment.Center),color=Color.White,fontSize=InteractionStyle.displayLarge,
+   digits,modifier=Modifier.align(Alignment.Center),color=NextTvStyle.MediaText,fontSize=InteractionStyle.displayLarge,
    fontWeight=FontWeight.Bold,shadow=androidx.compose.ui.graphics.Shadow(Color.Black,androidx.compose.ui.geometry.Offset(0f,1f),4f))
   if(notice==EXIT_NOTICE)ExitNotice(notice)
   else if(notice.isNotBlank())AppText(notice,textAlign=androidx.compose.ui.text.style.TextAlign.Center,color=NextTvStyle.Text,fontSize=InteractionStyle.body,modifier=Modifier.align(Alignment.BottomCenter).padding(bottom=if(bars)with(LocalDensity.current){bottomPanelHeight.toDp()}+12.dp else LocalConfiguration.current.screenHeightDp.dp*.12f).readingSurface(RoundedCornerShape(InteractionStyle.radius)).padding(horizontal=18.dp,vertical=12.dp))
@@ -348,7 +348,8 @@ val digitCapacity=remember(app.channels.revision,app.channels.displayRevision){c
    Column(Modifier.weight(1f,false).appVerticalScroll(rememberScrollState()),verticalArrangement=Arrangement.spacedBy(10.dp)){
     AppText(p?.let{Ui.hhmm(it.start)+"—"+Ui.hhmm(it.stop)}.orEmpty(),color=NextTvStyle.Muted,fontSize=InteractionStyle.caption)
     AppText(p?.desc?.ifBlank{"暂无节目简介"}.orEmpty(),color=NextTvStyle.Text,fontSize=InteractionStyle.body)
-    AppText(if(p!=null&&p.start>System.currentTimeMillis())"节目尚未开始"else "该节目暂无可用回放",color=NextTvStyle.Muted,fontSize=InteractionStyle.caption)
+    val upcoming=p!=null&&p.start>System.currentTimeMillis()
+    AppText(if(upcoming)"节目尚未开始"else "该节目暂无可用回放",color=if(upcoming)NextTvStyle.AccentText else NextTvStyle.Muted,fontSize=InteractionStyle.caption)
    }
   }
   "播放详情"->PlaybackDetailsDialog(engine,onDismiss={dismissOverlays()})
@@ -372,6 +373,10 @@ val digitCapacity=remember(app.channels.revision,app.channels.displayRevision){c
  }
 }
 
+@Composable private fun PlayerCenterNotice(text:String,modifier:Modifier=Modifier){
+ AppText(text,textAlign=androidx.compose.ui.text.style.TextAlign.Center,color=NextTvStyle.Text,fontSize=InteractionStyle.body,modifier=modifier.widthIn(max=620.dp).readingSurface(RoundedCornerShape(InteractionStyle.panelRadius)).padding(horizontal=24.dp,vertical=14.dp))
+}
+
 @Composable private fun PlayerBottomBar(engine:PlaybackSession,now:Long,actionsVisible:Boolean,action:FocusRequester,onActionFocus:(Boolean)->Unit,onAction:(String)->Unit,modifier:Modifier=Modifier){
  val app=App.get();val c=engine.current;val pair=app.epg.nowNext(c);val current=engine.replay?:pair.first
  // A118：连按滚动期间只在信息栏滚目标台的编号+台名，播放器不动（第一下已经在起播，不撤）。
@@ -382,7 +387,6 @@ val digitCapacity=remember(app.channels.revision,app.channels.displayRevision){c
  val replaySeek=remember{FocusRequester()}
  val replayInput=remember(engine.replay?.start){ReplayTimelineInput()}
  val replayActionReturn=remember(engine.replay?.start){arrayOf(action)}
- val identityHeight=64.dp*scale
  val textMeasurer=androidx.compose.ui.text.rememberTextMeasurer()
  val badgeStyle=androidx.tv.material3.LocalTextStyle.current.copy(fontSize=InteractionStyle.micro,fontWeight=FontWeight.Bold,fontFamily=MiSansFamily,lineHeight=InteractionStyle.micro*1.4f)
  val routeDigits=remember(app.channels.revision){app.channels.channels.maxOfOrNull{it.playbackRoutes.size}?.toString()?.length?:1}
@@ -416,19 +420,31 @@ val digitCapacity=remember(app.channels.revision,app.channels.displayRevision){c
   Column(Modifier.align(Alignment.BottomCenter).width(panelWidth).padding(bottom=bottomInset).replayTimelineInput(replayInput,engine.replay!=null&&actionsVisible).onFocusChanged{onActionFocus(it.hasFocus)}.focusGroup().padding(horizontal=0.dp).padding(top=infoPadding,bottom=if(actionsVisible)9.dp else infoPadding)){
    BoxWithConstraints(Modifier.fillMaxWidth()){
     val gap=17.dp
-    val logoWidth=68.dp*scale
+    val uiScale=scale.coerceIn(1f,1.3f)
+    val logoMetrics=remember(maxWidth.value,scale){infoLogoSize(maxWidth.value,scale)}
+    val baseLogoWidth=logoMetrics.width.dp
+    val baseLogoHeight=logoMetrics.height.dp
     // 四个徽标之间有 3 个 4 dp 的间距，起始还有 8 dp 的 padding。以前只留了
     // 9 dp，字号一大、每个徽标都变宽，间距就把最右边那颗挤出去，「立体声」
     // 被压成省略号。这里把间距如实算进去。
     val badgeGap=4.dp
-    val identityWidth=factWidths.fold(0.dp){sum,v->sum+v}+badgeGap*3+8.dp+logoWidth+8.dp
+    val logoTextGap=10.dp*uiScale
+    val fixedIdentityWidth=factWidths.fold(0.dp){sum,v->sum+v}+badgeGap*3+8.dp+logoTextGap
     val clockWidth=132.dp*scale
+    val minProgrammeWidth=200.dp*scale
+    val minLogoWidth=48.dp*uiScale
+    val availableLogoWidth=maxWidth-fixedIdentityWidth-clockWidth-gap*2-minProgrammeWidth
+    val logoWidth=if(availableLogoWidth>=minLogoWidth)minOf(baseLogoWidth,availableLogoWidth)else baseLogoWidth
+    val logoRatio=if(baseLogoWidth>0.dp)(logoWidth/baseLogoWidth).coerceIn(0f,1f)else 1f
+    val logoHeight=baseLogoHeight*logoRatio
+    val identityWidth=fixedIdentityWidth+logoWidth
     val programmeWidth=maxWidth-identityWidth-clockWidth-gap*2
+    val identityHeight=64.dp*scale
     val identity:@Composable (Modifier)->Unit={m->
      Row(m.height(identityHeight),verticalAlignment=Alignment.CenterVertically){
-      PlayerLogo(preview?:c,Modifier.width(logoWidth).height(36.dp*scale))
-      Column(Modifier.weight(1f).height(identityHeight).padding(start=8.dp),verticalArrangement=Arrangement.Center){
-       AppText(Ui.displayName((preview?:c).name),Modifier.fillMaxWidth().height(27.dp*scale),fontSize=InteractionStyle.subheading,fontWeight=FontWeight.SemiBold,color=NextTvStyle.MediaText,maxLines=1,overflow=TextOverflow.Ellipsis,lineHeight=InteractionStyle.subheading*1.2f)
+      PlayerLogo(preview?:c,Modifier.width(logoWidth).height(logoHeight),alignment=Alignment.CenterStart)
+      Column(Modifier.weight(1f).height(identityHeight).padding(start=logoTextGap),verticalArrangement=Arrangement.Center){
+       AppText(Ui.displayName((preview?:c).name),Modifier.fillMaxWidth().height(30.dp*scale),fontSize=InteractionStyle.subheading*1.15f,fontWeight=FontWeight.SemiBold,color=NextTvStyle.MediaText,maxLines=1,overflow=TextOverflow.Ellipsis,lineHeight=InteractionStyle.subheading*1.15f*1.2f)
        Row(Modifier.padding(top=3.dp*scale).height(20.dp*scale),horizontalArrangement=Arrangement.spacedBy(4.dp),verticalAlignment=Alignment.CenterVertically){
         val descriptions=listOf("${engine.routeLabel}，共 ${engine.visibleRouteCount} 条","分辨率 ${facts[1]}","声道 ${facts[2]}","接收速率 ${facts[3]}")
         facts.forEachIndexed{i,value->Box(Modifier.width(factWidths[i]).fillMaxHeight().semantics(mergeDescendants=true){contentDescription=descriptions[i]},contentAlignment=Alignment.CenterStart){InfoBadge(value,tone=when{i==1&&(value.contains("4K")||value.contains("8K"))->BadgeTone.Warm;i==1->BadgeTone.Cool;i==2&&(engine.player.audioFormat?.channelCount?:0)>2->BadgeTone.Cool;else->BadgeTone.Neutral},modifier=Modifier.fillMaxWidth(),horizontalPadding=if(i==3)0.dp else badgePad,bordered=i<3,onMedia=true)}}
@@ -467,7 +483,7 @@ val digitCapacity=remember(app.channels.revision,app.channels.displayRevision){c
    if(actionsVisible){
     val activity=LocalActivity.current as TvActivity
     DisposableEffect(activity){onDispose{activity.quickActionsPointerRegion=null}}
-    Box(Modifier.fillMaxWidth().padding(top=7.dp).height(1.dp).background(NextTvStyle.MediaLine,androidx.compose.foundation.shape.CircleShape))
+    Box(Modifier.fillMaxWidth().padding(top=4.dp).height(1.dp).background(NextTvStyle.MediaLine,androidx.compose.foundation.shape.CircleShape))
     Row(Modifier.fillMaxWidth()
      .onGloballyPositioned{activity.quickActionsPointerRegion=it.boundsInWindow()}
      .horizontalScroll(rememberScrollState(),flingBehavior=appFlingBehavior()).padding(vertical=4.dp),horizontalArrangement=Arrangement.spacedBy(7.dp)){
@@ -492,7 +508,7 @@ val digitCapacity=remember(app.channels.revision,app.channels.displayRevision){c
  TvSurface(modifier.widthIn(min=58.dp).heightIn(min=34.dp).semantics(mergeDescendants=true){contentDescription=description},kind="playerAction",onFocus=onFocus,onClick=onClick){
   val focused=LocalSurfaceFocused.current
   Box(Modifier.align(Alignment.Center).padding(horizontal=10.dp),contentAlignment=Alignment.Center){
-   AppText(label,fontSize=InteractionStyle.caption,fontWeight=FontWeight.Medium,color=if(focused)Color.White else NextTvStyle.MediaMuted,maxLines=1,overflow=TextOverflow.Clip,textAlign=androidx.compose.ui.text.style.TextAlign.Center)
+   AppText(label,fontSize=InteractionStyle.caption,fontWeight=FontWeight.Medium,color=if(focused)NextTvStyle.MediaText else NextTvStyle.MediaMuted,maxLines=1,overflow=TextOverflow.Clip,textAlign=androidx.compose.ui.text.style.TextAlign.Center)
   }
  }
 }

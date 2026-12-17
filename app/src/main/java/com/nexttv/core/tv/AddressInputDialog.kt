@@ -49,20 +49,21 @@ import kotlinx.coroutines.*
   LaunchedEffect(Unit){awaitModalFocusWindow(inputView,inWindowModal);input.requestFocus()}
   LaunchedEffect(editing){if(editing){withFrameNanos{};input.requestFocus();keyboard?.show()}}
   val field:@Composable (Modifier)->Unit={m->
-   TvInputField(draft,{draft=it;error=""},fieldLabel,m.focusRequester(input).onFocusChanged{if(!it.isFocused)editing=false}.focusProperties{up=FocusRequester.Cancel;down=confirmFocus;next=confirmFocus;previous=confirmFocus}.onPreviewKeyEvent{e->if(!editing&&TvInput.action(e.nativeKeyEvent.keyCode)==InputAction.DOWN&&e.nativeKeyEvent.action==android.view.KeyEvent.ACTION_DOWN){confirmFocus.requestFocus();true}else if(TvInput.confirm(e.nativeKeyEvent.keyCode,includeSpace=!editing)&&e.nativeKeyEvent.action==android.view.KeyEvent.ACTION_DOWN){editing=true;true}else false}.pointerInput(Unit){awaitEachGesture{awaitFirstDown(requireUnconsumed=false);editing=true;waitForUpOrCancellation()}},singleLine=true,readOnly=!editing,keyboardOptions=androidx.compose.foundation.text.KeyboardOptions(showKeyboardOnFocus=false))
+   TvInputField(draft,{draft=it;error=""},fieldLabel,m.focusRequester(input).onFocusChanged{if(!it.isFocused)editing=false}.focusProperties{up=FocusRequester.Cancel;down=confirmFocus;next=confirmFocus;previous=confirmFocus}.onPreviewKeyEvent{e->if(!editing&&TvInput.action(e.nativeKeyEvent.keyCode)==InputAction.DOWN&&e.nativeKeyEvent.action==android.view.KeyEvent.ACTION_DOWN){confirmFocus.requestFocus();true}else if(TvInput.confirm(e.nativeKeyEvent.keyCode,includeSpace=!editing)&&e.nativeKeyEvent.action==android.view.KeyEvent.ACTION_DOWN){editing=true;true}else false}.pointerInput(Unit){awaitEachGesture{awaitFirstDown(requireUnconsumed=false);editing=true;waitForUpOrCancellation()}},singleLine=true,readOnly=!editing,keyboardOptions=androidx.compose.foundation.text.KeyboardOptions(showKeyboardOnFocus=false),isError=error.isNotBlank())
   }
   val confirmButton:@Composable ()->Unit={
-   TvButton(confirmLabel,Modifier.focusRequester(confirmFocus).focusProperties{up=input;previous=input;next=input;down=FocusRequester.Cancel;left=FocusRequester.Cancel;right=FocusRequester.Cancel},onClick={val valid=runCatching{normalizeAddressInput(draft,kind)}.getOrNull();if(valid==null)error="请输入完整的 HTTP/HTTPS 地址"else onConfirm(valid)})
+   TvButton(confirmLabel,Modifier.focusRequester(confirmFocus).focusProperties{up=input;previous=input;next=input;down=FocusRequester.Cancel;left=FocusRequester.Cancel;right=FocusRequester.Cancel},kind="primary",onClick={val valid=runCatching{normalizeAddressInput(draft,kind)}.getOrNull();if(valid==null)error="请输入完整的 HTTP/HTTPS 地址"else onConfirm(valid)})
   }
   val stacked=LocalConfiguration.current.screenWidthDp<600
-  val compact=LocalConfiguration.current.screenWidthDp<1000||LocalDensity.current.fontScale>1.1f
+  val compact=LocalConfiguration.current.screenWidthDp<1000||LocalBaseFontScale.current>1.1f
   // Restore the pre-Alpha.88 layout: the QR code, instructions and status stay
   // visible while editing; only the keyboard may compress the dialog.
   Column(Modifier.fillMaxWidth().weight(1f,false).appVerticalScroll(rememberScrollState()).padding(12.dp)){
    val qr:@Composable ()->Unit={
    var bitmap by remember(address){mutableStateOf<android.graphics.Bitmap?>(null)}
    LaunchedEffect(address){if(address.startsWith("http"))bitmap=withContext(Dispatchers.Default){QrCode.render(address,480)}}
-   Box(Modifier.size(if(compact)144.dp else 180.dp).clip(androidx.compose.foundation.shape.RoundedCornerShape(InteractionStyle.radius)).background(androidx.compose.ui.graphics.Color.White),contentAlignment=Alignment.Center){
+   val qrShape=androidx.compose.foundation.shape.RoundedCornerShape(InteractionStyle.radius)
+   Box(Modifier.size(if(compact)160.dp else 200.dp).clip(qrShape).background(androidx.compose.ui.graphics.Color.White).border(.75.dp,NextTvStyle.PlayerInfoBorder,qrShape),contentAlignment=Alignment.Center){
     val rendered=bitmap
     if(rendered!=null)Image(rendered.asImageBitmap(),"$fieldLabel 输入二维码",Modifier.fillMaxSize())
     else AppText(if(status.isBlank())"正在生成二维码…"else"请手动输入",textAlign=androidx.compose.ui.text.style.TextAlign.Center,fontSize=InteractionStyle.caption,color=NextTvStyle.QrInk)

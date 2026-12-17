@@ -87,7 +87,7 @@ private typealias SettingsEntry = SettingsRowData
    SettingsEntry(UPDATE_SUBSCRIPTIONS,if(app.updatingAll)"正在更新…"else"","立即刷新全部已启用订阅与节目单；失败时保留原有数据。",{app.refreshSubscriptionsAndGuide()},false),
    SettingsEntry("自动更新","","设置订阅和节目单的自动更新时机。",{focusCategory();subpage="自动更新";scope.launch{navigation.scroll.scrollTo(0);withFrameNanos{};contentRequests["$category/启动时更新订阅"]?.requestFocus()}}))
   category=="频道"->listOf(
-   SettingsEntry("频道合并",mergeModeLabel(p.mergeSimilarMode),"名称相近的频道合并为一张卡，不同清晰度保持分开。",{edit="频道合并"},false),
+   SettingsEntry("频道合并",mergeModeLabel(p.mergeSimilarMode),"按名称合并相近频道。",{edit="频道合并"},false),
    SettingsEntry("频道布局",if(p.gridMode)"网格"else"列表","首页频道以网格或列表显示。",{edit="频道布局"}),
    SettingsEntry("频道预览",if(p.channelPreviews)"开启"else"关闭","焦点停稳后静音预览频道；会增加网络与解码开销。",{p.channelPreviews=!p.channelPreviews;changed()},false))
   category=="外观"->listOf(
@@ -180,15 +180,15 @@ private typealias SettingsEntry = SettingsRowData
  if(edit.isNotBlank())StableDialogHost({if(edit=="节目单地址")edit="节目单来源"else dismissEdit()},transitionKey=edit){when(edit){
   "节目单来源"->TvDialog(edit,{dismissEdit()}){
    AppText(if(p.epgUrl.isBlank())"当前使用订阅自带节目单"else"当前使用自定义节目单",color=NextTvStyle.Text,fontSize=InteractionStyle.body)
-   TvButton("自定义节目单",Modifier.fillMaxWidth(),onClick={edit="节目单地址"})
-   if(p.epgUrl.isNotBlank())TvButton("恢复自动",Modifier.fillMaxWidth(),onClick={p.epgUrl="";changed();app.refreshEpg();dismissEdit()})
+   TvButton("自定义节目单",Modifier.fillMaxWidth(),kind="primary",onClick={edit="节目单地址"})
+   if(p.epgUrl.isNotBlank())TvButton("恢复自动",Modifier.fillMaxWidth(),kind="button",onClick={p.epgUrl="";changed();app.refreshEpg();dismissEdit()})
   }
   "节目单地址"->AddressInputDialog(p.epgUrl,epg=true,onDismiss={edit="节目单来源"},onConfirm={p.epgUrl=it;changed();app.refreshEpg();dismissEdit()})
   "换台预加载"->ChoiceDialog(edit,listOf("关闭","下一台","上一台","上下台").mapIndexed{i,t->ChoiceOption("$i",t)},"${p.preloadMode}",{dismissEdit()}){p.preloadMode=it.toInt();PlaybackSession.active?.applyPreloadSetting();changed();dismissEdit()}
   START_PAGE->ChoiceDialog(edit,listOf(ChoiceOption("home",HOME_PAGE),ChoiceOption("live",LIVE_PAGE)),if(p.startLive)"live"else"home",{dismissEdit()}){p.startLive=it=="live";changed();dismissEdit()}
   "频道合并"->ChoiceDialog(edit,listOf(
    ChoiceOption("off","关闭","不合并相似频道"),
-   ChoiceOption("standard","标准","合并名称相近且画质相同的频道"),
+   ChoiceOption("standard","标准","合并名称相近的频道"),
    ChoiceOption("loose","宽松","更宽松地合并，可能误合并相邻频道")
   ),p.mergeSimilarMode.name.lowercase(),{dismissEdit()},singleLineDetails=true){p.mergeSimilarModeRaw=it;scope.launch{app.channels.rebuildChannelsAsync()};changed();dismissEdit()}
   "频道布局"->ChoiceDialog(edit,listOf(ChoiceOption("grid","网格"),ChoiceOption("list","列表")),if(p.gridMode)"grid"else"list",{dismissEdit()}){p.gridMode=it=="grid";changed();dismissEdit()}
@@ -198,18 +198,21 @@ private typealias SettingsEntry = SettingsRowData
   "时间显示"->ChoiceDialog(edit,listOf(ChoiceOption("0","隐藏","不显示右上角时间"),ChoiceOption("1","始终显示","播放时始终显示右上角时间"),ChoiceOption("2","每小时显示","每小时整点显示 ${PLAYER_CLOCK_WINDOW_MS/1000} 秒"),ChoiceOption("3","每半小时显示","每小时 00 分和 30 分显示 ${PLAYER_CLOCK_WINDOW_MS/1000} 秒")),"${p.playerClockMode}",{dismissEdit()}){p.playerClockMode=it.toInt();changed();dismissEdit()}
   REQUEST_PARAMETERS->NetworkRequestDialog({dismissEdit()}){ua,ref->p.defaultUserAgent=ua;p.defaultReferer=ref;changed();dismissEdit()}
   "清除缓存"->TvDialog(edit,{dismissEdit()}){
+   val cancel=remember{FocusRequester()}
    val confirm=remember{FocusRequester()}
-   var confirmFocused by remember{mutableStateOf(false)}
-   LaunchedEffect(Unit){withFrameNanos{};withFrameNanos{};runCatching{confirm.requestFocus()}}
+   LaunchedEffect(Unit){withFrameNanos{};withFrameNanos{};runCatching{cancel.requestFocus()}}
    AppText("将清除频道、节目单、播放源备份、台标缓存和线路失败记录，不会删除订阅、收藏或设置。当前占用 ${CacheStore.format(cacheBytes)}。",Modifier.weight(1f,false).appVerticalScroll(rememberScrollState()),color=NextTvStyle.Text,fontSize=InteractionStyle.body)
-   TvButton("确定",modifier=Modifier.focusRequester(confirm).onFocusChanged{confirmFocused=it.isFocused},selected=confirmFocused,kind="danger",onClick={
-    scope.launch{
-     cacheBytes=withContext(Dispatchers.IO){CacheStore.clear(view.context)}
-     app.epg.clearMemoryCache()
-     cacheBytes=withContext(Dispatchers.IO){CacheStore.usage(view.context)}
-     changed();dismissEdit()
-    }
-   })
+   Row(Modifier.fillMaxWidth(),horizontalArrangement=Arrangement.spacedBy(10.dp,Alignment.End),verticalAlignment=Alignment.CenterVertically){
+    TvButton("取消",Modifier.focusRequester(cancel),kind="button",onClick={dismissEdit()})
+    TvButton("清除缓存",Modifier.focusRequester(confirm),kind="danger",onClick={
+     scope.launch{
+      cacheBytes=withContext(Dispatchers.IO){CacheStore.clear(view.context)}
+      app.epg.clearMemoryCache()
+      cacheBytes=withContext(Dispatchers.IO){CacheStore.usage(view.context)}
+      changed();dismissEdit()
+     }
+    })
+   }
   }
  }}
 }
@@ -262,7 +265,7 @@ internal fun formatWindowResolution(width:Int,height:Int):String=if(width>0&&hei
    field("Referer",ref,{ref=it},first,null,second)
    field("User-Agent",ua,{ua=it},second,first,save)
   }
-  TvButton("保存",Modifier.focusRequester(save).focusEdges(down=true,left=true,right=true).focusProperties{up=second;previous=second;down=FocusRequester.Cancel;left=FocusRequester.Cancel;right=FocusRequester.Cancel;next=first},onClick={onSave(ua.trim().ifBlank{com.nexttv.core.data.Prefs.DEFAULT_UA},ref.trim())})
+  TvButton("保存",Modifier.focusRequester(save).focusEdges(down=true,left=true,right=true).focusProperties{up=second;previous=second;down=FocusRequester.Cancel;left=FocusRequester.Cancel;right=FocusRequester.Cancel;next=first},kind="primary",onClick={onSave(ua.trim().ifBlank{com.nexttv.core.data.Prefs.DEFAULT_UA},ref.trim())})
  }
 }
 

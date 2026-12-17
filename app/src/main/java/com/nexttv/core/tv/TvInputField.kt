@@ -40,6 +40,7 @@ internal fun TvInputField(
     readOnly: Boolean = false,
     singleLine: Boolean = true,
     keyboardOptions: KeyboardOptions = KeyboardOptions(showKeyboardOnFocus = false),
+    isError: Boolean = false,
 ) {
     val interaction = remember { MutableInteractionSource() }
     val focused by interaction.collectIsFocusedAsState()
@@ -50,6 +51,12 @@ internal fun TvInputField(
     val topInset = (8f * fontScale).dp
     val labelSize = InteractionStyle.body.value + (InteractionStyle.caption.value - InteractionStyle.body.value) * labelProgress
     val shape = RoundedCornerShape(InteractionStyle.radius)
+    val borderColor = when {
+        isError -> NextTvStyle.Error
+        focused -> NextTvStyle.Accent
+        else -> NextTvStyle.Stroke
+    }
+    val borderWidth = if (focused || isError) 1.5.dp else 1.dp
     BasicTextField(
         value = value,
         onValueChange = onValueChange,
@@ -70,7 +77,7 @@ internal fun TvInputField(
                     Modifier
                         .matchParentSize()
                         .padding(top = topInset)
-                        .border(1.dp, if (focused) NextTvStyle.Muted else NextTvStyle.Stroke, shape),
+                        .border(borderWidth, borderColor, shape),
                 )
                 Box(Modifier.matchParentSize().padding(start = 12.dp, top = topInset)) {
                     BasicText(
@@ -81,7 +88,11 @@ internal fun TvInputField(
                             .background(NextTvStyle.Surface)
                             .padding(horizontal = 4.dp),
                         style = TextStyle(
-                            color = if (focused) NextTvStyle.Text else NextTvStyle.Muted,
+                            color = when {
+                                isError -> NextTvStyle.Error
+                                focused -> NextTvStyle.Text
+                                else -> NextTvStyle.Muted
+                            },
                             fontSize = labelSize.sp,
                             fontFamily = FontFamily.SansSerif,
                             lineHeight = labelSize.sp,

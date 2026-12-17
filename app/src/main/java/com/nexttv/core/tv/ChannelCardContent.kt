@@ -7,6 +7,7 @@ import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.remember
 import androidx.compose.ui.*
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
@@ -80,14 +81,20 @@ internal fun channelCoverMark(name: String): String {
 
 /** Keep the same artwork tint each time a channel enters the viewport. */
 @Composable internal fun ChannelCardContent(c:Channel,caption:String,favorite:Boolean,showFavorite:Boolean,list:Boolean,preview:Boolean=false,previewRunning:Boolean=false,previewSlot:Int=0){
- if(list)Row(Modifier.fillMaxWidth().heightIn(min=76.dp).padding(horizontal=16.dp,vertical=8.dp),verticalAlignment=Alignment.CenterVertically){
-  Box(Modifier.width(52.dp).height(40.dp)){PlayerLogo(c,Modifier.fillMaxSize());if(preview)ChannelPreview(c,previewRunning,previewSlot,Modifier.fillMaxSize())}
-  Column(Modifier.weight(1f).padding(horizontal=12.dp),verticalArrangement=Arrangement.spacedBy(4.dp)){
-   AppText(Ui.displayName(c.name),fontSize=InteractionStyle.body,fontWeight=FontWeight.SemiBold,maxLines=1,overflow=TextOverflow.Ellipsis)
-   AppText(caption,fontSize=InteractionStyle.caption,color=NextTvStyle.Muted,maxLines=1,overflow=TextOverflow.Ellipsis)
+ if(list){
+  val screenWidth=androidx.compose.ui.platform.LocalConfiguration.current.screenWidthDp.toFloat()
+  val fontScale=LocalDensity.current.fontScale
+  val listLogo=remember(screenWidth,fontScale){listLogoSizeForScreen(screenWidth,fontScale)}
+  val listLogoWidth=listLogo.width.dp;val listLogoHeight=listLogo.height.dp
+  Row(Modifier.fillMaxWidth().heightIn(min=maxOf(64.dp,(listLogo.height+4f).dp)).padding(horizontal=12.dp,vertical=2.dp),verticalAlignment=Alignment.CenterVertically){
+  Box(Modifier.width(listLogoWidth).height(listLogoHeight)){PlayerLogo(c,Modifier.fillMaxSize());if(preview)ChannelPreview(c,previewRunning,previewSlot,Modifier.fillMaxSize())}
+  Column(Modifier.weight(1f).padding(horizontal=10.dp),verticalArrangement=Arrangement.spacedBy(3.dp)){
+   AppText(Ui.displayName(c.name),fontSize=InteractionStyle.body*1.12f,fontWeight=FontWeight.SemiBold,maxLines=1,overflow=TextOverflow.Ellipsis)
+   AppText(caption,fontSize=InteractionStyle.caption*1.05f,color=NextTvStyle.Muted,maxLines=1,overflow=TextOverflow.Ellipsis)
   }
   if(favorite&&showFavorite)AppText("★",Modifier.padding(end=8.dp),fontSize=InteractionStyle.caption,color=NextTvStyle.AccentText)
   ChannelNumberBadge(c)
+ }
  } else Column(Modifier.fillMaxWidth()) {
   val focused = LocalSurfaceFocused.current
   Column {

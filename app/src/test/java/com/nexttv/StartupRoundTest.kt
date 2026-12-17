@@ -96,12 +96,16 @@ class StartupRoundTest {
         // 4K / 8K / 模拟器共用一句：观众只需要知道放不出超高清、换台或换线路。
         assertEquals("该设备不支持超高清，请换台或换线路", UhdNotice.deviceUnsupported(2160))
         assertEquals("该设备不支持超高清，请换台或换线路", UhdNotice.deviceUnsupported(4320))
-        assertEquals("该设备不支持超高清，请换台或换线路", UhdNotice.EMULATOR_NO_PICTURE)
         assertEquals("4K 起播较慢，请稍候", UhdNotice.waiting(2160))
         assertEquals("8K 起播较慢，请稍候", UhdNotice.waiting(4320))
         assertEquals("4K 线路较慢，正在切换", UhdNotice.routeSlow(2160))
         assertEquals("8K 线路较慢，正在切换", UhdNotice.routeSlow(4320))
         assertTrue(UhdNotice.isEightK(4320))
         assertFalse(UhdNotice.isEightK(2160))
+        assertEquals(2160, UhdNotice.uhdHeight(3840L * 2160, "江苏卫视4K"))
+        assertEquals(2160, UhdNotice.uhdHeight(0, "普通台", formatWidth = 3840, formatHeight = 2160))
+        assertEquals(4000, UhdNotice.uhdHeight(0, "CCTV 8K"))
+        assertEquals(4000, UhdNotice.uhdHeight(0, "普通台", videoHeight = 4320))
+        assertEquals(0, UhdNotice.uhdHeight(1920L * 1080, "普通台", videoWidth = 1920, videoHeight = 1080))
     }
 }

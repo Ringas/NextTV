@@ -34,7 +34,7 @@ import com.nexttv.core.data.RouteHealth
    LaunchedEffect(Unit){awaitModalFocusWindow(inputView,inWindowModal);copyFocus.requestFocus()}
    AppText("完整地址",color=NextTvStyle.Muted,fontSize=InteractionStyle.caption)
    AppText(route.url,Modifier.weight(1f,false).appVerticalScroll(rememberScrollState()),color=NextTvStyle.Text,fontSize=InteractionStyle.body)
-   TvButton("复制地址",Modifier.focusRequester(copyFocus),onClick={
+   TvButton("复制地址",Modifier.focusRequester(copyFocus),kind="primary",onClick={
     (context.getSystemService(android.content.Context.CLIPBOARD_SERVICE)as android.content.ClipboardManager).setPrimaryClip(android.content.ClipData.newPlainText("线路地址",route.url));onDismiss()
    })
   }

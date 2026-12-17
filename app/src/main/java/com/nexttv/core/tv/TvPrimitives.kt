@@ -58,13 +58,15 @@ object NextTvStyle {
  val AccentText get()=tone(0xFFB9D0FF,0xFF1D4F9E)
  val MediaBadge get()=tone(0xD9161A20,0xE6FFFFFF)
  val QrInk=Color(0xFF1D2633)
- val Disabled get()=tone(0xFF6B7480,0xFF8A94A3)
+ val Disabled get()=tone(0xFF7C8694,0xFF667085)
  val Accent get()=tone(0xFF7FA8FF,0xFF2F5FBD)
  val Stroke get()=tone(0xFF2A303A,0xFFD7DDE5)
- val Focus get()=tone(0x1FF4EFE6,0x14101318)
+ val Focus get()=tone(0x24F4EFE6,0x24101318)
  val Selected get()=tone(0xFF1B2028,0xFFEAF0F7)
- val RowSelected get()=tone(0x14F3EFE6,0x10101318)
+ val RowSelected get()=tone(0x17F3EFE6,0x1A101318)
  val SettingFocus get()=tone(0x12F3EFE6,0x0C101318)
+ val FocusRing get()=tone(0xFFF3EFE6,0xFF2F5FBD)
+ val DangerFocusFill get()=tone(0x2EFF8A80,0x1FA32B22)
  val Surface get()=tone(0xFF1B2028,0xFFFFFFFF)
  val Button get()=tone(0xFF222831,0xFFEEF1F5)
  val Pressed get()=tone(0xFF2A303A,0xFFDCE7F4)
@@ -79,9 +81,12 @@ object NextTvStyle {
  val SpecNeutralFill get()=tone(0x14FFFFFF,0x121B2A3A)
  val SpecNeutralStroke get()=tone(0x26FFFFFF,0x2B1B2A3A)
  // 播放详情底板：深色保持半透明白，浅色换成浅灰卡面与可见描边，避免白底上看不见分区。
- val DetailCardFill get()=tone(0x0AFFFFFF,0xFFF7F8FA)
- val DetailCardStroke get()=tone(0x0FFFFFFF,0xFFDCE3EC)
+ val DetailCardFill get()=tone(0x0FFFFFFF,0xFFF7F8FA)
+ val DetailCardStroke get()=tone(0x1AFFFFFF,0xFFDCE3EC)
  val DetailTrack get()=tone(0x14FFFFFF,0xFFE4E9F0)
+ val PhasePrepare get()=tone(0xFFF0D9A8,0xFFC9862B)
+ val PhasePull get()=tone(0xFF7FA8FF,0xFF3B6FC4)
+ val PhaseFrame get()=tone(0xFFB9D0FF,0xFF3C7FA8)
  val SpecWarmFill get()=tone(0x1FFFF4D6,0xFFFFF1DF)
  val SpecWarmStroke get()=tone(0x4DFFCF80,0xFFE2A45D)
  val SpecWarmText get()=tone(0xFFF0D9A8,0xFF8A4B00)
@@ -96,7 +101,10 @@ object NextTvStyle {
  val Live get()=tone(0xFFFF5F57,0xFFC63A35)
  val TabActive get()=Ivory
  val OnTabActive get()=tone(0xFF0A0C10,0xFFF7F8FA)
- val Scrim=Color(0x66000000)
+ val Scrim get()=tone(0x99000000,0x52000000)
+ val DialogShadowAmbient get()=tone(0x59000000,0x1F000000)
+ val DialogShadowSpot get()=tone(0x73000000,0x2E000000)
+ val DialogShadowElevation get()=if(light)10.dp else 18.dp
  // Player chrome sits on a cinematic black scrim in both themes, so it never follows theme ink.
  val MediaText=Color(0xFFF4F6F8)
  val MediaMuted=Color(0xB8FFFFFF)
@@ -136,9 +144,10 @@ internal val LocalSurfaceFocused=compositionLocalOf{false}
  val interactions=remember{MutableInteractionSource()}
  val hovered by interactions.collectIsHoveredAsState()
  val pressed by interactions.collectIsPressedAsState()
- val radius=when(kind){"setting","side"->InteractionStyle.sideRadius;"card","list","source"->InteractionStyle.cardRadius;"nav"->InteractionStyle.badgeRadius;"quick","playerAction","playerRow","channelRow"->InteractionStyle.badgeRadius;"button","action","chip","danger","category"->InteractionStyle.controlRadius;"categoryRow"->InteractionStyle.badgeRadius;"text","date"->InteractionStyle.badgeRadius;else->InteractionStyle.radius}
+ val radius=when(kind){"setting","side"->InteractionStyle.sideRadius;"card","list","source"->InteractionStyle.cardRadius;"nav"->InteractionStyle.badgeRadius;"quick","playerAction","playerRow","channelRow"->InteractionStyle.badgeRadius;"primary","button","action","chip","danger","category"->InteractionStyle.controlRadius;"categoryRow"->InteractionStyle.badgeRadius;"text","date"->InteractionStyle.badgeRadius;else->InteractionStyle.radius}
  val background=when{
   kind=="nav"||kind=="category"->Color.Transparent
+  kind=="primary"->if(pressed)NextTvStyle.Ivory.copy(alpha=.86f)else NextTvStyle.Ivory
   kind=="playerAction"&&pressed->NextTvStyle.MediaPressed
   kind=="playerAction"&&(visibleFocus||(hovered&&InteractionStyle.pointer))->NextTvStyle.MediaFocus
   kind=="playerAction"->Color.Transparent
@@ -152,7 +161,7 @@ internal val LocalSurfaceFocused=compositionLocalOf{false}
   (kind=="channelRow"||kind=="playerRow")&&(visibleFocus||selected)->NextTvStyle.RowSelected
   kind=="setting"&&visibleFocus->NextTvStyle.SettingFocus
   !enabled->NextTvStyle.DisabledSurface
-  kind=="danger"&&(visibleFocus||selected||(hovered&&InteractionStyle.pointer))->NextTvStyle.Focus
+  kind=="danger"&&(visibleFocus||selected||(hovered&&InteractionStyle.pointer))->NextTvStyle.DangerFocusFill
   kind=="danger"->Color.Transparent
   pressed->NextTvStyle.Pressed
   kind=="setting"&&selected->NextTvStyle.TabActive
@@ -165,11 +174,12 @@ internal val LocalSurfaceFocused=compositionLocalOf{false}
  }
  val foreground=when{
   !enabled->NextTvStyle.Disabled
-  kind=="danger"->if(visibleFocus||selected)NextTvStyle.Ivory else NextTvStyle.Error
+  kind=="primary"->NextTvStyle.OnTabActive
+  kind=="danger"->NextTvStyle.Error
   kind=="category"->if(selected)NextTvStyle.Ivory else NextTvStyle.Muted
-  kind=="categoryRow"->if(selected)NextTvStyle.Ivory else NextTvStyle.Muted
+  kind=="categoryRow"->if(selected||visibleFocus)NextTvStyle.Ivory else NextTvStyle.Muted
   kind=="date"->if(visibleFocus||selected)NextTvStyle.Ivory else NextTvStyle.Muted
-  kind=="text"->if(visibleFocus||selected)NextTvStyle.Ivory else NextTvStyle.Muted
+  kind=="text"->if(visibleFocus||selected)NextTvStyle.Ivory else NextTvStyle.Text
   kind=="playerAction"->if(visibleFocus)Color.White else NextTvStyle.MediaMuted
   kind=="setting"&&selected->NextTvStyle.OnTabActive
   kind=="nav"->if(selected||visibleFocus)NextTvStyle.Text else NextTvStyle.Muted
@@ -213,14 +223,15 @@ internal val LocalSurfaceFocused=compositionLocalOf{false}
   }.drawWithCache{
    val outline=shape.createOutline(size,layoutDirection,this)
    val line=when(kind){"button","action","chip","danger","source"->NextTvStyle.PlayerInfoBorder;"choice"->if(selected)NextTvStyle.PlayerInfoBorder else Color.Transparent;else->Color.Transparent}
-   val ring=(focusRing&&visibleFocus&&kind=="card")||(kind=="danger"&&(visibleFocus||selected))
+   val ring=(focusRing&&visibleFocus&&(kind=="card"||kind=="primary"||kind=="button"||kind=="action"||kind=="chip"))||(kind=="danger"&&(visibleFocus||selected))
+   val ringColor=if(kind=="danger")NextTvStyle.Error else NextTvStyle.FocusRing
    onDrawBehind{
     val paintedFill=if(visibleFocus)background.copy(alpha=background.alpha*(.8f+.2f*emphasis.value))else background
     drawOutline(outline,paintedFill)
     val bar=2.dp.toPx()
     val barHeight=(size.height-bar*4).coerceAtLeast(1f)
     when{
-     ring->drawOutline(outline,NextTvStyle.Ivory.copy(alpha=.92f),style=androidx.compose.ui.graphics.drawscope.Stroke(width=InteractionStyle.focusRing.toPx()))
+     ring->drawOutline(outline,ringColor.copy(alpha=.92f),style=androidx.compose.ui.graphics.drawscope.Stroke(width=InteractionStyle.focusRing.toPx()))
      kind=="category"&&selected->drawRoundRect(NextTvStyle.Ivory.copy(alpha=.9f),topLeft=androidx.compose.ui.geometry.Offset(0f,bar*2),size=androidx.compose.ui.geometry.Size(bar,barHeight),cornerRadius=androidx.compose.ui.geometry.CornerRadius(bar/2))
      kind=="categoryRow"&&selected->drawRoundRect(NextTvStyle.Ivory.copy(alpha=.9f),topLeft=androidx.compose.ui.geometry.Offset(0f,bar*2),size=androidx.compose.ui.geometry.Size(bar,barHeight),cornerRadius=androidx.compose.ui.geometry.CornerRadius(bar/2))
      kind=="channelRow"&&(selected||visibleFocus)->drawRoundRect(NextTvStyle.Ivory.copy(alpha=.9f),topLeft=androidx.compose.ui.geometry.Offset(0f,bar*2),size=androidx.compose.ui.geometry.Size(bar,barHeight),cornerRadius=androidx.compose.ui.geometry.CornerRadius(bar/2))
@@ -235,10 +246,10 @@ internal val LocalSurfaceFocused=compositionLocalOf{false}
  }
 
 }
-@Composable fun TvButton(label:String,modifier:Modifier=Modifier,selected:Boolean=false,kind:String="text",enabled:Boolean=true,onFocus:(()->Unit)?=null,focusReturn:FocusRequester?=null,horizontalPadding:Dp?=null,maxLines:Int=1,onClick:()->Unit){
+@Composable fun TvButton(label:String,modifier:Modifier=Modifier,selected:Boolean=false,kind:String="text",enabled:Boolean=true,onFocus:(()->Unit)?=null,focusReturn:FocusRequester?=null,horizontalPadding:Dp?=null,maxLines:Int=1,fontSize:TextUnit=InteractionStyle.body,onClick:()->Unit){
  val bare=kind=="text"||kind=="danger"
  TvSurface(modifier.widthIn(min=if(bare)0.dp else if(kind=="chip")64.dp else 80.dp).heightIn(min=if(bare)32.dp else if(kind=="chip"||kind=="action")36.dp else 44.dp),kind,selected,onFocus,enabled=enabled,focusReturn=focusReturn,onClick=onClick){
-  Box(Modifier.align(Alignment.Center).padding(horizontal=horizontalPadding?:if(bare)8.dp else if(kind=="chip")16.dp else 18.dp,vertical=if(bare)3.dp else if(kind=="action")5.dp else 9.dp),contentAlignment=Alignment.Center){AppText(label,textAlign=androidx.compose.ui.text.style.TextAlign.Center,fontSize=InteractionStyle.body,maxLines=maxLines,overflow=androidx.compose.ui.text.style.TextOverflow.Ellipsis)}
+  Box(Modifier.align(Alignment.Center).padding(horizontal=horizontalPadding?:if(bare)8.dp else if(kind=="chip")16.dp else 18.dp,vertical=if(bare)3.dp else if(kind=="action")5.dp else 9.dp),contentAlignment=Alignment.Center){AppText(label,textAlign=androidx.compose.ui.text.style.TextAlign.Center,fontSize=fontSize,maxLines=maxLines,overflow=androidx.compose.ui.text.style.TextOverflow.Ellipsis)}
  }
 }
 /**
@@ -340,13 +351,15 @@ internal val LocalStableDialogHost=staticCompositionLocalOf{false}
   }
  }
  if(LocalModalController.current!=null)AppModalContent(render)
- else Dialog(onDismissRequest={if(session.disposed)activity?.continueBackAfterDialog()else latestDismiss()},properties=androidx.compose.ui.window.DialogProperties(usePlatformDefaultWidth=false)){render()}
+ else Dialog(onDismissRequest={if(session.disposed)activity?.continueBackAfterDialog()else latestDismiss()},properties=androidx.compose.ui.window.DialogProperties(usePlatformDefaultWidth=false)){Box(Modifier.fillMaxSize().background(NextTvStyle.Scrim)){render()}}
 
 }
 
-@Composable fun TvDialog(title:String,onDismiss:()->Unit,onKeyboardDismiss:(()->Unit)?=null,width:Dp=520.dp,onKeyboardNavigate:((Int)->Boolean)?=null,keyboardSession:Int=0,denseLayout:Boolean=keyboardSession>0,titleScale:Float=1f,titleTrailing:(@Composable RowScope.()->Unit)?=null,bottomPadding:Dp?=null,content:@Composable ColumnScope.()->Unit){
+@Composable fun TvDialog(title:String,onDismiss:()->Unit,onKeyboardDismiss:(()->Unit)?=null,width:Dp=520.dp,onKeyboardNavigate:((Int)->Boolean)?=null,keyboardSession:Int=0,denseLayout:Boolean=keyboardSession>0,titleScale:Float=1f,titleTrailing:(@Composable RowScope.()->Unit)?=null,bottomPadding:Dp?=null,maxHeight:Dp=480.dp,content:@Composable ColumnScope.()->Unit){
  val embedded=LocalStableDialogHost.current
- val fontScale=LocalDensity.current.fontScale.coerceAtLeast(1f)
+ // 弹窗尺寸只跟随真实字号倍率（系统字号 × 应用界面字号），不再叠加排版视口倍率，
+ // 否则默认字号下弹窗也会整体放大一圈。
+ val fontScale=LocalBaseFontScale.current.coerceAtLeast(1f)
  val inWindow=LocalInWindowModal.current||LocalModalController.current!=null
  val session=remember{DialogWindowSession()}
  DisposableEffect(Unit){onDispose{session.disposed=true}}
@@ -416,12 +429,12 @@ internal val LocalStableDialogHost=staticCompositionLocalOf{false}
   androidx.activity.compose.BackHandler{if(imeHiding){if(imeSettled)latestDismiss()else dismissAfterIme=true}else if(imeVisible){hideInput()}else latestDismiss()}
   // 弹窗里的选项列表通常只有几行：用最小可见滚动，避免全局"第二行锚点"在上下移动焦点时
   // 把整列选项反复推来推去，看起来像列表/备选项在抖。
-  CompositionLocalProvider(LocalBringIntoViewSpec provides MinimalFocusVisibility){
+  MotionFocusVisibility(com.nexttv.core.App.get().prefs.reduceMotion){
    val screenConfig=androidx.compose.ui.platform.LocalConfiguration.current
    val outerPad=(if(dense)12f else 22f)*fontScale
    val gap=(if(dense)6f else 10f)*fontScale
    val availableHeight=(screenConfig.screenHeightDp.dp-(if(dense)8.dp else 48.dp)).coerceAtLeast(120.dp)
-   val dialogMaxHeight=minOf(availableHeight,480.dp*fontScale)
+   val dialogMaxHeight=minOf(availableHeight,maxHeight*fontScale)
    val dialogMaxWidth=(screenConfig.screenWidthDp.dp-48.dp).coerceAtLeast(240.dp)
    Column(Modifier.semantics{isTraversalGroup=true;paneTitle=title}.onPreInterceptKeyBeforeSoftKeyboard{handleKey(it.nativeKeyEvent)}.onPreviewKeyEvent{handleKey(it.nativeKeyEvent)}.width(minOf(width*fontScale,dialogMaxWidth)).heightIn(max=dialogMaxHeight).then(if(embedded)Modifier else Modifier.dialogSurface(RoundedCornerShape(InteractionStyle.panelRadius))).padding(start=outerPad.dp,top=outerPad.dp,end=outerPad.dp,bottom=bottomPadding?:outerPad.dp),verticalArrangement=Arrangement.spacedBy(gap.dp)){
     if(title.isNotBlank())Row(Modifier.fillMaxWidth(),verticalAlignment=Alignment.Top){
@@ -433,5 +446,5 @@ internal val LocalStableDialogHost=staticCompositionLocalOf{false}
   }
  }
  val align=if(denseLayout)Alignment.TopCenter else Alignment.Center
- if(embedded)body()else if(LocalModalController.current!=null)AppModalContent{CenteredDialogContent({latestBackDismiss()},alignment=align){body()}}else Dialog(onDismissRequest={if(session.disposed||dismissing)hostActivity?.continueBackAfterDialog()else{dismissing=true;latestOnDismiss()}},properties=androidx.compose.ui.window.DialogProperties(usePlatformDefaultWidth=false,dismissOnClickOutside=true,dismissOnBackPress=true)){CenteredDialogContent({latestBackDismiss()},alignment=align){body()}}
+ if(embedded)body()else if(LocalModalController.current!=null)AppModalContent{CenteredDialogContent({latestBackDismiss()},alignment=align){body()}}else Dialog(onDismissRequest={if(session.disposed||dismissing)hostActivity?.continueBackAfterDialog()else{dismissing=true;latestOnDismiss()}},properties=androidx.compose.ui.window.DialogProperties(usePlatformDefaultWidth=false,dismissOnClickOutside=true,dismissOnBackPress=true)){Box(Modifier.fillMaxSize().background(NextTvStyle.Scrim)){CenteredDialogContent({latestBackDismiss()},alignment=align){body()}}}
 }

@@ -93,35 +93,36 @@ private fun channelRowKey(channel:Channel,index:Int)=channel.id+"@"+index
  val scale=androidx.compose.ui.platform.LocalDensity.current.fontScale
  val uiScale=scale.coerceAtLeast(1f)
  val density=androidx.compose.ui.platform.LocalDensity.current
- val logoWidth=(width.value*.14f).coerceIn(24f,44f).coerceAtMost(width.value*.4f).dp
+ val screenWidth=androidx.compose.ui.platform.LocalConfiguration.current.screenWidthDp.toFloat()
+ val listLogo=remember(screenWidth,width,scale){listLogoSize(screenWidth,width.value,scale)}
+ val logoWidth=listLogo.width.dp
+ val logoHeight=listLogo.height.dp
+ // 固定显示 3 行频道：行高与台标匹配，3 行加 2 处 2dp 间距与 2dp 底部内边距。
+ val channelRowHeight=maxOf(44f*uiScale,listLogo.height+4f).dp
+ val candidateListHeight=channelRowHeight*3+6.dp
  // The rail is only a few rows tall. Keep focused rows minimally visible instead
  // of applying the global second-row anchor, which makes entry and navigation
  // appear to bounce vertically.
- CompositionLocalProvider(LocalBringIntoViewSpec provides MinimalFocusVisibility){
+ val reducedMotion=com.nexttv.core.App.get().prefs.reduceMotion
+ MotionFocusVisibility(reducedMotion){
  Box(Modifier.width(width).fillMaxHeight().playerSidebarSurface{with(density){width.toPx()}}){
   Column(Modifier.fillMaxSize().padding(horizontal=12.dp,vertical=12.dp)){
-   Row(Modifier.fillMaxWidth().padding(start=10.dp),verticalAlignment=Alignment.Top){
-    Box(Modifier.padding(top=2.dp).width(34.dp).height(28.dp).clip(RoundedCornerShape(6.dp)).background(NextTvStyle.Badge,RoundedCornerShape(6.dp)),contentAlignment=Alignment.Center){
-     PlayerLogo(candidate,Modifier.fillMaxSize())
-    }
-    Column(Modifier.weight(1f).padding(start=8.dp)){
-     AppText("频道与节目单",fontSize=InteractionStyle.captionSmall,color=NextTvStyle.Muted,maxLines=1)
-     AppText(Ui.displayName(candidate.name),fontSize=InteractionStyle.display,fontWeight=androidx.compose.ui.text.font.FontWeight.SemiBold,maxLines=2,overflow=TextOverflow.Ellipsis)
-    }
+   Row(Modifier.fillMaxWidth(),verticalAlignment=Alignment.CenterVertically){
+    AppText("频道与节目单",fontSize=InteractionStyle.heading,fontWeight=androidx.compose.ui.text.font.FontWeight.SemiBold,maxLines=1)
    }
    Spacer(Modifier.height(8.dp))
-   LazyColumn(flingBehavior=appFlingBehavior(),state=list,modifier=Modifier.fillMaxWidth().heightIn(max=(156f*uiScale).dp).continuousWheel(list),contentPadding=PaddingValues(bottom=2.dp),verticalArrangement=Arrangement.spacedBy(2.dp)){
+   LazyColumn(flingBehavior=appFlingBehavior(),state=list,modifier=Modifier.fillMaxWidth().height(candidateListHeight).continuousWheel(list),contentPadding=PaddingValues(bottom=2.dp),verticalArrangement=Arrangement.spacedBy(2.dp)){
     itemsIndexed(channels,key={i,it->channelRowKey(it,i)}){index,c->
      val rowKey=channelRowKey(c,index)
      val request=remember(rowKey){FocusRequester()}
-     DisposableEffect(rowKey){requests[c.id]=request;onDispose{if(requests[c.id]===request)requests.remove(c.id)}}
-     TvSurface(Modifier.fillMaxWidth().heightIn(min=44.dp*uiScale).focusRequester(request).focusEdges(up=index==0,down=index==channels.lastIndex).focusProperties{canFocus=enabled&&region==BrowserRegion.CHANNELS;if(index==0)up=FocusRequester.Cancel;if(index==channels.lastIndex)down=FocusRequester.Cancel},kind="categoryRow",selected=c.id==candidate.id&&!InteractionStyle.pointer,onFocus={onChannelFocus(c)},onClick={onChannelClick(c)}){
-      Row(Modifier.fillMaxWidth().padding(horizontal=12.dp,vertical=6.dp),verticalAlignment=Alignment.CenterVertically){
-       val slot=Modifier.width(logoWidth).height(38.dp)
+     DisposableEffect(rowKey){requests[rowKey]=request;onDispose{if(requests[rowKey]===request)requests.remove(rowKey)}}
+     TvSurface(Modifier.fillMaxWidth().height(channelRowHeight).focusRequester(request).focusEdges(up=index==0,down=index==channels.lastIndex).focusProperties{canFocus=enabled&&region==BrowserRegion.CHANNELS;if(index==0)up=FocusRequester.Cancel;if(index==channels.lastIndex)down=FocusRequester.Cancel},kind="categoryRow",selected=c.id==candidate.id&&!InteractionStyle.pointer,onFocus={onChannelFocus(c)},onClick={onChannelClick(c)}){
+      Row(Modifier.fillMaxWidth().fillMaxHeight().padding(horizontal=10.dp,vertical=2.dp),verticalAlignment=Alignment.CenterVertically){
+       val slot=Modifier.width(logoWidth).height(logoHeight)
        val numberText=c.number.toString().padStart(3,'0')
        if(showLogos)PlayerLogo(c,slot,fallback=numberText)
        else Box(slot,contentAlignment=Alignment.Center){if(numberText.isNotBlank())AppText(numberText,fontSize=InteractionStyle.captionSmall,color=NextTvStyle.Muted,maxLines=1,fontFeatureSettings="tnum")}
-       AppText(Ui.displayName(c.name),Modifier.weight(1f).padding(start=8.dp),fontSize=InteractionStyle.body,maxLines=1,overflow=TextOverflow.Ellipsis)
+       AppText(Ui.displayName(c.name),Modifier.weight(1f).padding(start=8.dp),fontSize=InteractionStyle.body,color=NextTvStyle.Text,maxLines=1,overflow=TextOverflow.Ellipsis)
       }
      }
     }
@@ -146,7 +147,7 @@ private fun channelRowKey(channel:Channel,index:Int)=channel.id+"@"+index
    Spacer(Modifier.height(4.dp))
    if(programs.isEmpty())Box(Modifier.fillMaxWidth().weight(1f),contentAlignment=Alignment.Center){AppText("暂无节目单",fontSize=InteractionStyle.body,color=NextTvStyle.Muted,textAlign=androidx.compose.ui.text.style.TextAlign.Center)}
    else LazyColumn(flingBehavior=appFlingBehavior(),state=epgList,modifier=Modifier.fillMaxWidth().weight(1f).continuousWheel(epgList),contentPadding=PaddingValues(bottom=4.dp),verticalArrangement=Arrangement.spacedBy(2.dp)){
-    itemsIndexed(programs,key={_,it->"${it.channelKey}:${it.start}:${it.stop}"}){index,p->
+    itemsIndexed(programs,key={i,it->"${it.channelKey}:${it.start}:${it.stop}:$i"}){index,p->
      val request=remember(p.start){FocusRequester()}
      DisposableEffect(p.start,request){epgRequests[p.start]=request;onDispose{if(epgRequests[p.start]===request)epgRequests.remove(p.start)}}
      val live=now in p.start until p.stop
@@ -224,14 +225,17 @@ private suspend fun LazyListState.revealFocusRow(index: Int, animated: Boolean =
  val latestChannels by rememberUpdatedState(channels)
  val list=rememberLazyListState((channels.indexOfFirst{it.id==current.id}.coerceAtLeast(0)-2).coerceAtLeast(0))
  LaunchedEffect(app.channels.revision,app.channels.displayRevision){if(sourceChannels.isEmpty())onCloseAll()else if(activeGroup!=null&&activeGroup !in categories){activeGroup=null;onGroup(null)}}
- var candidateId by remember{mutableStateOf(current.id)}
- val candidate=channels.firstOrNull{it.id==candidateId}?:channels.firstOrNull()?:current
- val epgChannelList=remember(channels){LazyListState((channels.indexOfFirst{it.id==candidateId}-2).coerceAtLeast(0))}
+ // 候选台状态不在组合期直接读取：主频道列表长按移动时只让选中行重组，
+ // 不再每次换行都把整块侧栏与节目单的 remember 全部重算。
+ val candidateIdState=remember{mutableStateOf(current.id)}
+ fun candidateFor(id:String):Channel=latestChannels.firstOrNull{it.id==id}?:latestChannels.firstOrNull()?:current
+ val epgChannelList=remember(channels){LazyListState((channels.indexOfFirst{it.id==current.id}-2).coerceAtLeast(0))}
  val epgChannelRequests=remember(channels){mutableStateMapOf<String,FocusRequester>()}
  val requests=remember{mutableStateMapOf<String,FocusRequester>()};val groupRequests=remember(categories){categories.map{FocusRequester()}}
  // 节目单只在节目单面板打开时计算：频道列长按快速移动时，每次候选台变化都去查
  // availableDays/programsForDay 会把侧边栏拖慢，表现为焦点框不跟手。
  val epgOpen=navigation.pane==BrowserPane.PROGRAMMES
+ val candidate=if(epgOpen)channels.firstOrNull{it.id==candidateIdState.value}?:channels.firstOrNull()?:current else current
  val days=remember(candidate.id,app.epg.revision,now,epgOpen){if(epgOpen)app.epg.availableDays(candidate)else emptyList()}
  LaunchedEffect(days,epgOpen){if(epgOpen&&epgDay !in days)epgDay=0}
  val epgPrograms=remember(candidate.id,epgDay,app.epg.revision,now,epgOpen){if(epgOpen)app.epg.programsForDay(candidate,epgDay)else emptyList()}
@@ -256,7 +260,7 @@ private suspend fun LazyListState.revealFocusRow(index: Int, animated: Boolean =
  }
  val epgRequests=remember{mutableStateMapOf<Long,FocusRequester>()}
  val browserActivity=checkNotNull(androidx.activity.compose.LocalActivity.current as? TvActivity)
- val diagnostics by rememberUpdatedState({org.json.JSONObject().put("epgDay",epgDay).put("pane",navigation.pane.wire).put("region",navigation.region.wire).put("group",activeGroup?:"").put("candidate",candidate.id).put("playing",current.id).put("epgFirst",epgList.firstVisibleItemIndex).put("epgOffset",epgList.firstVisibleItemScrollOffset).put("channelFirst",list.firstVisibleItemIndex).put("channelOffset",list.firstVisibleItemScrollOffset)})
+ val diagnostics by rememberUpdatedState({org.json.JSONObject().put("epgDay",epgDay).put("pane",navigation.pane.wire).put("region",navigation.region.wire).put("group",activeGroup?:"").put("candidate",candidateIdState.value).put("playing",current.id).put("epgFirst",epgList.firstVisibleItemIndex).put("epgOffset",epgList.firstVisibleItemScrollOffset).put("channelFirst",list.firstVisibleItemIndex).put("channelOffset",list.firstVisibleItemScrollOffset)})
  DisposableEffect(browserActivity){browserActivity.browserDiagnostics={diagnostics()};onDispose{browserActivity.browserDiagnostics=null}}
  var focusJob by remember{mutableStateOf<Job?>(null)}
  var groupScrollJob by remember{mutableStateOf<Job?>(null)}
@@ -264,7 +268,7 @@ private suspend fun LazyListState.revealFocusRow(index: Int, animated: Boolean =
   withFrameNanos{}
   val choices=latestChannels
   val index=choices.indexOfFirst{it.id==id}.takeIf{it>=0}?:choices.indexOfFirst{it.id==current.id}.coerceAtLeast(0);val target=choices.getOrNull(index)?:return@launch
-  candidateId=target.id
+  candidateIdState.value=target.id
   snapshotFlow{list.layoutInfo.totalItemsCount>0}.first{it}
   list.revealFocusRow(index,animated=!reducedMotion)
   snapshotFlow{list.layoutInfo.visibleItemsInfo.any{it.index==index}&&requests.containsKey(target.id)}.first{it}
@@ -279,13 +283,15 @@ private suspend fun LazyListState.revealFocusRow(index: Int, animated: Boolean =
   // the last channels appear to jump once their sheet is mounted.
   // 只有"从频道列进入节目单"（entry）才需要对齐上方频道列表；左右切日期时
   // 焦点在节目单里，再动一次频道列表只会表现为"上面抖一下"。
+  val candidateId=candidateIdState.value
   val channelAt=latestChannels.indexOfFirst{it.id==candidateId}
   if(channelAt>=0&&entry){
    snapshotFlow{epgChannelList.layoutInfo.visibleItemsInfo.isNotEmpty()}.first{it}
-   epgChannelList.scrollToItem((channelAt-2).coerceAtLeast(0))
+   // 上方频道栏只有约两行高，滚到 channelAt-2 会把当前频道顶到第三行外。
+   epgChannelList.scrollToItem(channelAt)
    snapshotFlow{epgChannelList.layoutInfo.visibleItemsInfo.any{it.index==channelAt}}.first{it}
   }
-  val programs=app.epg.programsForDay(candidate,epgDay)
+  val programs=app.epg.programsForDay(candidateFor(candidateId),epgDay)
   if(programs.isNotEmpty())snapshotFlow{latestEpgList.layoutInfo.visibleItemsInfo.isNotEmpty()}.first{it}
   val layout=latestEpgList.layoutInfo
   val visible=layout.visibleItemsInfo.filter{it.offset>=layout.viewportStartOffset+layout.beforeContentPadding&&it.offset+it.size<=layout.viewportEndOffset-layout.afterContentPadding}
@@ -325,14 +331,14 @@ private suspend fun LazyListState.revealFocusRow(index: Int, animated: Boolean =
    // The EPG keeps focus on its programme list. Left/right switch the day
    // directly; up/down stay inside the programme list. Only BACK leaves it.
    BrowserRegion.PROGRAMMES->if(delta!=0)selectDate(delta)
-   BrowserRegion.CHANNELS->if(delta<0)focusChannel(candidateId,closeAdjacent=true)else focusEpg(preferLive=true,entry=true)
+   BrowserRegion.CHANNELS->if(delta<0)focusChannel(candidateIdState.value,closeAdjacent=true)else focusEpg(preferLive=true,entry=true)
    BrowserRegion.GROUPS->Unit
   }
   return
  }
- when(navigation.horizontal(delta,app.epg.programsForDay(candidate,epgDay).isEmpty())){
+ when(navigation.horizontal(delta,app.epg.programsForDay(candidateFor(candidateIdState.value),epgDay).isEmpty())){
   BrowserMove.NONE->Unit
-  BrowserMove.CHANNELS->focusChannel(candidate.id,closeAdjacent=true)
+  BrowserMove.CHANNELS->focusChannel(candidateFor(candidateIdState.value).id,closeAdjacent=true)
   BrowserMove.GROUPS->openGroups()
   BrowserMove.PROGRAMMES->if(navigation.region==BrowserRegion.CHANNELS)openEpg()else focusEpg()
   BrowserMove.DATES->focusDates()
@@ -342,7 +348,7 @@ private suspend fun LazyListState.revealFocusRow(index: Int, animated: Boolean =
   val region=navigation.region
   val index:Int?;val old:Int;val request:FocusRequester?
   when(region){
-   BrowserRegion.CHANNELS->{old=channels.indexOfFirst{it.id==candidateId};index=list.visibleFocusIndex(old);request=index?.let{channels.getOrNull(it)?.id?.let{requests[it]}}}
+   BrowserRegion.CHANNELS->{old=channels.indexOfFirst{it.id==candidateIdState.value};index=list.visibleFocusIndex(old);request=index?.let{channels.getOrNull(it)?.id?.let{requests[it]}}}
    BrowserRegion.GROUPS->{old=groupFocus;index=groupList.visibleFocusIndex(old);request=index?.let{groupRequests.getOrNull(it)}}
    BrowserRegion.PROGRAMMES->{old=epgPrograms.indexOfFirst{it.start==epgFocusStart};index=epgList.visibleFocusIndex(old);request=index?.let{epgPrograms.getOrNull(it)?.start?.let{epgRequests[it]}}}
    BrowserRegion.DATES->{old=days.indexOf(dateFocus);index=dateList.visibleFocusIndex(old);request=index?.let{days.getOrNull(it)?.let{dateRequests[it]}}}
@@ -354,7 +360,7 @@ private suspend fun LazyListState.revealFocusRow(index: Int, animated: Boolean =
  fun backPane():Boolean{
   focusJob?.cancel()
   if(navigation.pane==BrowserPane.PROGRAMMES){
-   focusChannel(candidateId,closeAdjacent=true)
+   focusChannel(candidateIdState.value,closeAdjacent=true)
    return true
   }
   onCloseAll()
@@ -377,12 +383,13 @@ private suspend fun LazyListState.revealFocusRow(index: Int, animated: Boolean =
  LaunchedEffect(controller.pending){if(controller.pending!=0){val delta=controller.pending;controller.pending=0;horizontal(delta)}}
  DisposableEffect(Unit){onDispose{focusJob?.cancel();groupScrollJob?.cancel()}}
  val paneFocusManager=androidx.compose.ui.platform.LocalFocusManager.current
+ // 主频道列表与分组列表沿用全局“第二行锚点”；只有节目单面板内部使用最小可见滚动。
  BoxWithConstraints(modifier.fillMaxSize().padding(16.dp).onPreviewKeyEvent { e->
   if(e.nativeKeyEvent.action!=K.ACTION_DOWN)return@onPreviewKeyEvent false
   if(e.nativeKeyEvent.keyCode==K.KEYCODE_TAB){paneFocusManager.moveFocus(if(e.nativeKeyEvent.isShiftPressed)androidx.compose.ui.focus.FocusDirection.Up else androidx.compose.ui.focus.FocusDirection.Down);return@onPreviewKeyEvent true}
   if(navigation.pane==BrowserPane.PROGRAMMES){
    val action=TvInput.action(e.nativeKeyEvent.keyCode)
-   if(action==InputAction.DOWN&&(navigation.region==BrowserRegion.DATES||(navigation.region==BrowserRegion.CHANNELS&&candidateId==channels.lastOrNull()?.id))){focusEpg();return@onPreviewKeyEvent true}
+   if(action==InputAction.DOWN&&(navigation.region==BrowserRegion.DATES||(navigation.region==BrowserRegion.CHANNELS&&candidateIdState.value==channels.lastOrNull()?.id))){focusEpg();return@onPreviewKeyEvent true}
    if(navigation.region==BrowserRegion.PROGRAMMES&&epgPrograms.isNotEmpty()){
     if(action==InputAction.UP&&epgFocusStart==epgPrograms.first().start)return@onPreviewKeyEvent true
     if(action==InputAction.DOWN&&epgFocusStart==epgPrograms.last().start)return@onPreviewKeyEvent true
@@ -392,8 +399,12 @@ private suspend fun LazyListState.revealFocusRow(index: Int, animated: Boolean =
   if(direction!=null){horizontal(direction);true}else false
  }){
   val showLogos=app.prefs.showChannelLogos
-  val widths=browserWidths(maxWidth.value,fontScale=androidx.compose.ui.platform.LocalDensity.current.fontScale)
+  val fontScale=androidx.compose.ui.platform.LocalDensity.current.fontScale
+  val widths=browserWidths(maxWidth.value,fontScale=fontScale)
   val groupWidth=widths.group.dp;val channelWidth=widths.channel.dp
+  val screenWidth=androidx.compose.ui.platform.LocalConfiguration.current.screenWidthDp.toFloat()
+  val listLogo=remember(screenWidth,fontScale){listLogoSizeForScreen(screenWidth,fontScale)}
+  val listLogoWidth=listLogo.width.dp;val listLogoHeight=listLogo.height.dp
   val hintWidth=(18.dp*androidx.compose.ui.platform.LocalDensity.current.fontScale).coerceIn(18.dp,30.dp)
   val reduced=app.prefs.reduceMotion
   val anchor=if(navigation.pane.wire=="groups")groupWidth else 0.dp
@@ -405,18 +416,21 @@ private suspend fun LazyListState.revealFocusRow(index: Int, animated: Boolean =
   Box(Modifier.width(panelWidth).fillMaxHeight().playerSidebarSurface{with(browserDensity){panelExtent.value.dp.toPx()}})
   if(navigation.pane.wire!="epg")AnimatedVisibility(visible=navigation.pane.wire=="groups",enter=fadeIn(tween(if(reduced)0 else 120)),exit=fadeOut(tween(if(reduced)0 else 100))){Column(Modifier.width(groupWidth).fillMaxHeight().padding(12.dp)){
    BrowserHeading(app.channels.sources.firstOrNull{it.id==sourceId}?.name?:"订阅",inset=0.dp)
-   LazyColumn(flingBehavior=appFlingBehavior(),state=groupList,modifier=Modifier.continuousWheel(groupList),contentPadding=PaddingValues(vertical=12.dp),verticalArrangement=Arrangement.spacedBy(4.dp)){itemsIndexed(categories){i,g->TvButton(g?:"全部频道",Modifier.fillMaxWidth().focusEdges(up=i==0,down=i==categories.lastIndex).focusProperties{canFocus=navigation.region.wire=="groups";if(i==0)up=FocusRequester.Cancel;if(i==categories.lastIndex)down=FocusRequester.Cancel}.focusRequester(groupRequests[i]),selected=g==activeGroup,kind="playerRow",horizontalPadding=10.dp,maxLines=2,onFocus={if(navigation.region==BrowserRegion.GROUPS){groupFocus=i;if(activeGroup!=g){activeGroup=g;onGroup(g);candidateId=sourceChannels.firstOrNull{g==null||it.groupName==g}?.id.orEmpty();if(list.firstVisibleItemIndex!=0||list.firstVisibleItemScrollOffset!=0){groupScrollJob?.cancel();groupScrollJob=scope.launch{list.scrollToItem(0)}}}}},onClick={groupFocus=i;activeGroup=g;onGroup(g);candidateId=sourceChannels.firstOrNull{g==null||it.groupName==g}?.id.orEmpty();navigation=BrowserNavigation.Groups})}}
+   LazyColumn(flingBehavior=appFlingBehavior(),state=groupList,modifier=Modifier.continuousWheel(groupList),contentPadding=PaddingValues(vertical=12.dp),verticalArrangement=Arrangement.spacedBy(4.dp)){itemsIndexed(categories){i,g->TvButton(g?:"全部频道",Modifier.fillMaxWidth().focusEdges(up=i==0,down=i==categories.lastIndex).focusProperties{canFocus=navigation.region.wire=="groups";if(i==0)up=FocusRequester.Cancel;if(i==categories.lastIndex)down=FocusRequester.Cancel}.focusRequester(groupRequests[i]),selected=g==activeGroup,kind="playerRow",horizontalPadding=10.dp,maxLines=2,fontSize=InteractionStyle.body*1.125f,onFocus={if(navigation.region==BrowserRegion.GROUPS){groupFocus=i;if(activeGroup!=g){activeGroup=g;onGroup(g);candidateIdState.value=sourceChannels.firstOrNull{g==null||it.groupName==g}?.id.orEmpty();if(list.firstVisibleItemIndex!=0||list.firstVisibleItemScrollOffset!=0){groupScrollJob?.cancel();groupScrollJob=scope.launch{list.scrollToItem(0)}}}}},onClick={groupFocus=i;activeGroup=g;onGroup(g);candidateIdState.value=sourceChannels.firstOrNull{g==null||it.groupName==g}?.id.orEmpty();navigation=BrowserNavigation.Groups})}}
   }
   }
   Column(Modifier.offset{IntOffset(with(browserDensity){anchorPosition.value.dp.roundToPx()},0)}.width(channelWidth).fillMaxHeight().padding(start=12.dp,top=12.dp,end=hintWidth+2.dp,bottom=12.dp)){
    BrowserHeading(activeGroup?:if(app.channels.sources.count{it.enabled}>1)"本订阅全部频道"else"全部频道")
-   LazyColumn(flingBehavior=appFlingBehavior(),state=list,modifier=Modifier.continuousWheel(list),contentPadding=PaddingValues(start=12.dp,end=2.dp,top=12.dp,bottom=12.dp),verticalArrangement=Arrangement.spacedBy(4.dp)){
+   BoxWithConstraints(Modifier.fillMaxWidth().weight(1f)){
+    // 一屏严格 8 行：按实际列表视口反推行高，避免第 9 行露出半截。
+    val channelListRowHeight=((maxHeight.value-12f-7f*4f)/8f).coerceAtLeast(maxOf(64f,listLogo.height+4f)).dp
+    LazyColumn(flingBehavior=appFlingBehavior(),state=list,modifier=Modifier.fillMaxSize().continuousWheel(list),contentPadding=PaddingValues(start=12.dp,end=2.dp,top=12.dp,bottom=0.dp),verticalArrangement=Arrangement.spacedBy(4.dp)){
     itemsIndexed(channels,key={i,it->channelRowKey(it,i)}){index,c->val request=remember(c.id){FocusRequester()}
      DisposableEffect(c.id){requests[c.id]=request;onDispose{if(requests[c.id]===request)requests.remove(c.id)}}
-     TvSurface(Modifier.fillMaxWidth().semantics{stateDescription=if(c.id==current.id)if(playingPaused)"已暂停"else if(playingReplay)"正在播放回放"else"正在播放直播"else if(c.id==candidate.id)"正在浏览"else""}.heightIn(min=64.dp).focusEdges(up=index==0,down=index==channels.lastIndex).focusProperties{canFocus=navigation.region.wire=="channels";if(index==0)up=FocusRequester.Cancel;if(index==channels.lastIndex)down=FocusRequester.Cancel}.onPreviewKeyEvent{e->if(e.nativeKeyEvent.action==android.view.KeyEvent.ACTION_DOWN&&e.nativeKeyEvent.keyCode==android.view.KeyEvent.KEYCODE_DPAD_RIGHT){candidateId=c.id;openEpg();true}else false}.focusRequester(request),kind="channelRow",selected=c.id==candidate.id&&!InteractionStyle.pointer,onFocus={if(navigation.region.wire=="channels")candidateId=c.id},onClick={onSelect(c)}){
-      Row(Modifier.fillMaxWidth().padding(horizontal=10.dp,vertical=8.dp),verticalAlignment=Alignment.CenterVertically){
-       if(showLogos)PlayerLogo(c,Modifier.width(widths.logo.dp).height(38.dp))
-       Column(Modifier.weight(1f).padding(start=if(showLogos)10.dp else 0.dp)){
+     TvSurface(Modifier.fillMaxWidth().semantics{stateDescription=if(c.id==current.id)if(playingPaused)"已暂停"else if(playingReplay)"正在播放回放"else"正在播放直播"else if(c.id==candidateIdState.value)"正在浏览"else""}.height(channelListRowHeight).focusEdges(up=index==0,down=index==channels.lastIndex).focusProperties{canFocus=navigation.region.wire=="channels";if(index==0)up=FocusRequester.Cancel;if(index==channels.lastIndex)down=FocusRequester.Cancel}.onPreviewKeyEvent{e->if(e.nativeKeyEvent.action==android.view.KeyEvent.ACTION_DOWN&&e.nativeKeyEvent.keyCode==android.view.KeyEvent.KEYCODE_DPAD_RIGHT){candidateIdState.value=c.id;openEpg();true}else false}.focusRequester(request),kind="channelRow",selected=c.id==candidateIdState.value&&!InteractionStyle.pointer,onFocus={if(navigation.region.wire=="channels")candidateIdState.value=c.id},onClick={onSelect(c)}){
+      Row(Modifier.fillMaxWidth().fillMaxHeight().padding(horizontal=8.dp,vertical=2.dp),verticalAlignment=Alignment.CenterVertically){
+       if(showLogos)PlayerLogo(c,Modifier.width(listLogoWidth).height(listLogoHeight))
+       Column(Modifier.weight(1f).padding(start=if(showLogos)8.dp else 0.dp)){
         Row(verticalAlignment=Alignment.CenterVertically){AppText(Ui.displayName(c.name),Modifier.weight(1f),fontSize=InteractionStyle.body,color=NextTvStyle.Text,maxLines=1,overflow=TextOverflow.Ellipsis);if(c.id==current.id)AppText(if(playingPaused)"Ⅱ"else"▶",Modifier.padding(start=6.dp).semantics{contentDescription=if(playingPaused)"已暂停"else if(playingReplay)"正在播放回放"else"正在播放"},fontSize=InteractionStyle.caption,color=NextTvStyle.AccentText)}
         val program=remember(c,app.epg.revision,now){app.epg.nowNext(c).first}
         AppText(program?.title?:"暂无节目信息",fontSize=InteractionStyle.caption,color=NextTvStyle.Muted,maxLines=1,overflow=TextOverflow.Ellipsis)
@@ -426,6 +440,7 @@ private suspend fun LazyListState.revealFocusRow(index: Int, animated: Boolean =
       }
      }
     }
+   }
    }
   }
   if(navigation.pane.wire!="epg")BrowserEdgeHint(hintWidth,Modifier.offset{IntOffset(with(browserDensity){(anchorPosition.value.dp+channelWidth-hintWidth-2.dp).roundToPx()},0)})
@@ -438,7 +453,7 @@ private suspend fun LazyListState.revealFocusRow(index: Int, animated: Boolean =
    ProgrammeSideSheet(
     width=channelWidth,candidate=candidate,channels=channels,showLogos=showLogos,list=epgChannelList,requests=epgChannelRequests,
     programs=epgPrograms,epgList=epgList,epgRequests=epgRequests,days=days,dateList=dateList,dateRequests=dateRequests,epgDay=epgDay,now=now,region=navigation.region,
-    onChannelFocus={c->if(navigation.pane==BrowserPane.PROGRAMMES){navigation=BrowserNavigation(BrowserPane.PROGRAMMES,BrowserRegion.CHANNELS);candidateId=c.id}},
+    onChannelFocus={c->if(navigation.pane==BrowserPane.PROGRAMMES){navigation=BrowserNavigation(BrowserPane.PROGRAMMES,BrowserRegion.CHANNELS);candidateIdState.value=c.id}},
     onChannelClick=onSelect,
     onProgramFocus={p->if(navigation.pane==BrowserPane.PROGRAMMES){navigation=BrowserNavigation.Programmes;epgFocusStart=p.start}},
     onProgramClick=onProgram,
@@ -450,5 +465,5 @@ private suspend fun LazyListState.revealFocusRow(index: Int, animated: Boolean =
  }
 
  // Group selection updates candidates; wait for new LazyColumn keys instead of old focus references.
- LaunchedEffect(activeGroup){if(navigation.region.wire=="channels"&&navigation.pane.wire=="channels")focusChannel(candidateId)}
+ LaunchedEffect(activeGroup){if(navigation.region.wire=="channels"&&navigation.pane.wire=="channels")focusChannel(candidateIdState.value)}
 }
