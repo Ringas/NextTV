@@ -31,6 +31,16 @@ internal fun displayHdrLabel(context: Context): String {
     return labels.joinToString("/").ifEmpty { "none" }
 }
 
+/** 当前物理显示输出模式（如 3840x2160@60），用于日志与播放详情的「屏幕输出」。 */
+internal fun currentDisplayModeLabel(context: Context): String {
+    val mode = runCatching {
+        (context.getSystemService(Context.DISPLAY_SERVICE) as? DisplayManager)
+            ?.getDisplay(Display.DEFAULT_DISPLAY)
+            ?.mode
+    }.getOrNull() ?: return "unknown"
+    return displayModeText(mode.physicalWidth, mode.physicalHeight, mode.refreshRate)
+}
+
 /** 4K and above. Keep this definition in one place so probes/preload/surface agree. */
 internal fun isUhdVideo(width: Int, height: Int): Boolean =
     height >= 2160 || width >= 3840

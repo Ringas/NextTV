@@ -279,7 +279,8 @@ val digitCapacity=remember(app.channels.revision,app.channels.displayRevision){c
   // 1080p 的台（uhdPin 被清、prePin 为空）才恢复默认。
   val playerActivity=context as? TvActivity
   val uhdDisplay=engine.uhd||engine.videoPinSize!=null
-  LaunchedEffect(uhdDisplay,playerActivity){DisplayModeAligner.align(playerActivity,uhdDisplay)}
+  val videoFrameRate=engine.videoFrameRate
+  LaunchedEffect(uhdDisplay,videoFrameRate,playerActivity){DisplayModeAligner.align(playerActivity,uhdDisplay,videoFrameRate)}
   DisposableEffect(playerActivity){onDispose{DisplayModeAligner.align(playerActivity,false)}}
   PlaybackVideoFrame(engine.aspect,engine.videoAspect){
    // True hardware UHD only: never pin Surface on emulator or when software is

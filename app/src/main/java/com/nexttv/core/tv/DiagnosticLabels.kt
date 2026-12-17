@@ -1,5 +1,7 @@
 package com.nexttv.core.tv
 
+import androidx.media3.common.C
+import androidx.media3.common.ColorInfo
 import java.util.Locale
 
 /**
@@ -84,6 +86,62 @@ internal fun failureDisplay(
         },
     )
 }
+
+/**
+ * 源色彩元数据的完整一行（日志取证用）：space/transfer/range/位深/HDR 静态元数据。
+ * 用于区分「源没带 HLG/HDR10 标记」与「电视/HWC 没进 HDR 通路」。
+ */
+internal fun colorInfoLogLabel(info: ColorInfo?): String {
+    if (info == null) return "none"
+    val space = when (info.colorSpace) {
+        C.COLOR_SPACE_BT709 -> "bt709"
+        C.COLOR_SPACE_BT2020 -> "bt2020"
+        C.COLOR_SPACE_BT601 -> "bt601"
+        else -> "unknown"
+    }
+    val transfer = when (info.colorTransfer) {
+        C.COLOR_TRANSFER_ST2084 -> "st2084"
+        C.COLOR_TRANSFER_HLG -> "hlg"
+        C.COLOR_TRANSFER_SDR -> "sdr"
+        else -> "unknown"
+    }
+    val range = when (info.colorRange) {
+        C.COLOR_RANGE_FULL -> "full"
+        C.COLOR_RANGE_LIMITED -> "limited"
+        else -> "unset"
+    }
+    val luma = info.lumaBitdepth.takeIf { it > 0 }?.toString() ?: "unset"
+    val chroma = info.chromaBitdepth.takeIf { it > 0 }?.toString() ?: "unset"
+    val hdrStatic = if (info.hdrStaticInfo != null) 1 else 0
+    return "space=$space/transfer=$transfer/range=$range/luma=$luma/chroma=$chroma/hdrStatic=$hdrStatic"
+}
+
+/**
+ * 播放详情里的「源色彩」短说：HDR10/HLG/SDR + BT.2020/BT.709 + 位深。
+ * 源没有带色彩元数据时明确写「未标注」，不冒充 SDR。
+ */
+internal fun sourceColorLabel(info: ColorInfo?): String {
+    val transfer = when (info?.colorTransfer) {
+        C.COLOR_TRANSFER_ST2084 -> "HDR10"
+        C.COLOR_TRANSFER_HLG -> "HLG"
+        C.COLOR_TRANSFER_SDR -> "SDR"
+        else -> ""
+    }
+    if (transfer.isBlank()) return "未标注"
+    return buildList {
+        add(transfer)
+        when (info?.colorSpace) {
+            C.COLOR_SPACE_BT2020 -> add("BT.2020")
+            C.COLOR_SPACE_BT709 -> add("BT.709")
+            C.COLOR_SPACE_BT601 -> add("BT.601")
+        }
+        info?.lumaBitdepth?.takeIf { it > 0 }?.let { add("${it}bit") }
+    }.joinToString(" · ")
+}
+
+/** 物理显示输出模式的日志写法：3840x2160@60。 */
+internal fun displayModeText(width: Int, height: Int, refreshRate: Float): String =
+    "${width}x${height}@${refreshRate.toInt()}"
 
 /** 秒值按中文写：设计稿里是「1.2 秒」，不是「1.2 s」。 */
 internal fun secondsValue(ms: Long): String =

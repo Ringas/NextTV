@@ -551,6 +551,7 @@ private fun PlaybackSession.detailSnapshot(displayLabel: String): DetailSnapshot
     val height = video?.height ?: 0
     val tier = if (height > 0) resolutionLabel(height) else "—"
     val transfer = transferName(video?.colorInfo)
+    val sourceColor = sourceColorLabel(video?.colorInfo)
     val subtitle = listOfNotNull(
         current.group.takeIf { it.isNotBlank() } ?: Ui.displayName(current.name),
         tier.takeIf { it != "—" },
@@ -607,7 +608,7 @@ private fun PlaybackSession.detailSnapshot(displayLabel: String): DetailSnapshot
             listOf(
                 FactRow(
                     Fact("格式", notedText(videoFormatLabel(video), deadNote)),
-                    Fact("色彩", notedText(transfer.ifBlank { "—" }, deadNote)),
+                    Fact("源色彩", notedText(sourceColor, deadNote)),
                 ),
                 FactRow(Fact("画面比例", notedText(ratioLabel(width, height), deadNote))),
             ),
@@ -699,9 +700,9 @@ private fun PlaybackSession.detailSnapshot(displayLabel: String): DetailSnapshot
     val environment = Block(
         "运行环境",
         listOf(
-            FactRow(Fact("显示输出", transfer.ifBlank { "SDR" }), Fact("渲染", playbackRenderHostLabel(aspect, uhd, decodedSoftware))),
+            FactRow(Fact("源色彩", sourceColor), Fact("渲染", playbackRenderHostLabel(aspect, uhd, decodedSoftware))),
+            FactRow(Fact("屏幕输出", displayLabel), Fact("屏幕HDR", displayHdrCapability)),
             FactRow(Fact("设备", Build.SUPPORTED_ABIS.firstOrNull() ?: "—"), Fact("播放器", "ExoPlayer ${MediaLibraryInfo.VERSION}")),
-            FactRow(Fact("屏幕", displayLabel)),
         ),
     )
 
@@ -740,7 +741,7 @@ private fun PlaybackSession.detailSnapshot(displayLabel: String): DetailSnapshot
         appendLine("NextTV 播放诊断")
         appendLine("频道：$subtitle")
         appendLine("线路：$routeText · $protocol")
-        appendLine("视频：格式 ${videoFormatLabel(video)}，色彩 ${transfer.ifBlank { "—" }}，比例 ${ratioLabel(width, height)}")
+        appendLine("视频：格式 ${videoFormatLabel(video)}，源色彩 $sourceColor，比例 ${ratioLabel(width, height)}")
         appendLine("音频：${audioCodecLabel(audio?.sampleMimeType) ?: "—"}，${audioChannel.ifBlank { "—" }}，输出 $outputLabel")
         appendLine("起播：总计 $startupMs，准备 ${millisValue(startupPrepareMillis)}，拉流 ${millisValue(startup.pullMs)}，首帧 ${millisValue(startupFrameMillis)}")
         appendLine("细分：${startup.note}")
@@ -779,12 +780,12 @@ private fun videoFormatLabel(video: Format?): String {
     return listOfNotNull(name, profile).joinToString(" ")
 }
 
-/** 色彩只说观众认识的那三层：HDR10 / HLG / SDR。 */
+/** 色彩只说观众认识的那三层：HDR10 / HLG / SDR；源没带元数据时返回空串，不冒充 SDR。 */
 private fun transferName(info: ColorInfo?): String = when (info?.colorTransfer) {
     C.COLOR_TRANSFER_ST2084 -> "HDR10"
     C.COLOR_TRANSFER_HLG -> "HLG"
     C.COLOR_TRANSFER_SDR -> "SDR"
-    else -> if (info == null) "" else "SDR"
+    else -> ""
 }
 
 /** 「3 次 · 4.2 秒」；一次都没卡过的时候不挂一个空的时长尾巴。 */

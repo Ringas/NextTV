@@ -69,10 +69,9 @@ internal class AspectRatioVideoLayout(context: Context) : FrameLayout(context) {
             // A SurfaceView can be recreated (density/frame change) without
             // Media3 knowing. Re-attach now that the surface is real; a player
             // attached before recreation would otherwise never get a frame.
-            android.util.Log.w("NextTvPlane", "surfaceCreated pinned=${pinnedSize?.let { "${it.first}x${it.second}" } ?: "none"}")
-            // A103：解码器第一次 setOutputSurface 时 holder 必须已经是 4K。
-            // 等 onVideoSizeChanged 再改会留下 -1010，之后帧进不了厂商视频层。
-            if (forceSurface) pinnedSize?.let { runCatching { holder.setFixedSize(it.first, it.second) } }
+            // A229：SurfaceView 自己会沿用 requested size 创建新 Surface，
+            // 这里不再重复 setFixedSize（同尺寸几何请求会打断厂商视频层）。
+            android.util.Log.w("NextTvPlane", "surfaceCreated pinned=${pinnedSize?.let { "${it.first}x${it.second}" } ?: "none"} applied=${appliedPin?.let { "${it.first}x${it.second}" } ?: "none"}")
             if (hostMode == true) return
             hostMode = null
             syncHost()
@@ -148,6 +147,27 @@ internal class AspectRatioVideoLayout(context: Context) : FrameLayout(context) {
 
     /** A103：本条线路已确认的超高清尺寸，钉住 holder，换线路也不松手。 */
     private var pinnedSize: Pair<Int, Int>? = null
+    /**
+     * A229：最近一次真正下发给 holder 的固定尺寸（null = 布局尺寸）。
+     * 同一尺寸只下发一次——configure()/syncHost()/surfaceCreated()/setVideoSize()
+     * 过去会在起播最敏感的几十毫秒里重复下发同尺寸 setFixedSize。
+     */
+    private var appliedPin: Pair<Int, Int>? = null
+
+    /** 所有 holder 几何请求的唯一出口：同尺寸不重复下发。 */
+    private fun applyPin(size: Pair<Int, Int>?, reason: String) {
+        if (size == null) {
+            if (appliedPin == null) return
+            appliedPin = null
+            runCatching { surface.holder.setSizeFromLayout() }
+            android.util.Log.w("NextTvPlane", "pin layout ← $reason")
+            return
+        }
+        if (appliedPin == size) return
+        appliedPin = size
+        runCatching { surface.holder.setFixedSize(size.first, size.second) }
+        android.util.Log.w("NextTvPlane", "pin ${size.first}x${size.second} → $reason")
+    }
 
     init {
         setBackgroundColor(Color.BLACK)
@@ -187,8 +207,14 @@ internal class AspectRatioVideoLayout(context: Context) : FrameLayout(context) {
         // 1080p 绑过一次 surface（setPortMode … err -1010），4K 帧从此只能走
         // GPU 合成（9–10fps）。预钉之后解码器第一次绑 surface 就是 4K buffer。
         if (nextPin != null) {
-            runCatching { surface.holder.setFixedSize(nextPin.first, nextPin.second) }
-            android.util.Log.w("NextTvPlane", "pin ${nextPin.first}x${nextPin.second} → configure")
+            // A103 主修：在播放器接手之前把 holder 钉成已确认的超高清尺寸。
+            // setVideoSize() 只在 onVideoSizeChanged 之后跑，那时解码器已经按
+            // 1080p 绑过一次 surface（setPortMode … err -1010），4K 帧从此只能走
+            // GPU 合成（9–10fps）。预钉之后解码器第一次绑 surface 就是 4K buffer。
+            applyPin(nextPin, "configure")
+        } else {
+            // 从超高清切到普通/软解线路时把固定尺寸还回布局尺寸。
+            applyPin(null, "configure")
         }
         syncHost()
     }
@@ -210,18 +236,13 @@ internal class AspectRatioVideoLayout(context: Context) : FrameLayout(context) {
         // 1080p buffer，这条路径在 mt5879 上会持续丢帧。软解/模拟器不钉（x86 栈
         // 会报首帧但合成全黑）。1080p 及以下仍走布局尺寸，保持原行为。
         if (forceSurface) {
-            // A227：尺寸已经在 configure() 里预钉成同一个值时，这里再调一次
-            // setFixedSize 是多余的几何请求——它正好落在首帧刚出来、厂商视频层
-            // 刚打开的那几十毫秒里（电视日志：53.805 打开厂商窗口，53.851 又打一次
-            // setFixedSize）。同一尺寸重复下发不改变 buffer，但会让 SurfaceView 栈
-            // 走一遍几何变更，在 4K 起播最敏感的窗口里完全不值得。
-            if (pinnedSize != (width to height)) {
-                pinnedSize = width to height
-                runCatching { surface.holder.setFixedSize(width, height) }
-                android.util.Log.w("NextTvPlane", "setVideoSize ${width}x$height pin")
-            }
+            // A227/A229：尺寸已经在 configure() 里预钉成同一个值时不再下发；
+            // 真正需要变更时也只经由 applyPin 下发一次。
+            pinnedSize = width to height
+            applyPin(width to height, "setVideoSize")
         } else {
-            runCatching { surface.holder.setSizeFromLayout() }
+            pinnedSize = null
+            applyPin(null, "setVideoSize")
         }
         // 这里不能再调 syncHost()：setVideoSize 是解码器刚报出格式的瞬间，
         // 此时换宿主等于在出帧前把 surface 从解码器手里抽走，表现就是永远等不到
@@ -252,12 +273,11 @@ internal class AspectRatioVideoLayout(context: Context) : FrameLayout(context) {
             // setSizeFromLayout()，holder 先被设回布局尺寸、随后才钉回 4K，
             // 中间那一次错误配置就是 MS_OMX_HEVCDEC Error Code 的来源。
             pinnedSize = nextPin
-            runCatching { surface.holder.setFixedSize(nextPin.first, nextPin.second) }
-            android.util.Log.w("NextTvPlane", "reset keep pin ${nextPin.first}x${nextPin.second}")
+            applyPin(nextPin, "reset")
         } else {
-            if (videoWidth == 0 && videoHeight == 0 && pinnedSize == null) { requestLayout(); return }
+            if (pinnedSize == null && appliedPin == null) { requestLayout(); return }
             pinnedSize = null
-            runCatching { surface.holder.setSizeFromLayout() }
+            applyPin(null, "reset")
         }
         requestLayout()
     }
@@ -375,7 +395,7 @@ internal class AspectRatioVideoLayout(context: Context) : FrameLayout(context) {
         videoWidth = 0
         videoHeight = 0
         pinnedSize = null
-        runCatching { surface.holder.setSizeFromLayout() }
+        applyPin(null, "release")
     }
 
     /** Which host child is the active video sink; independent of layer show/hide. */
@@ -432,9 +452,8 @@ internal class AspectRatioVideoLayout(context: Context) : FrameLayout(context) {
         // attached and let surfaceCreated() call back into syncHost() when valid.
         if (!wantTexture && !surface.holder.surface.isValid) return
         if (!wantTexture) {
-            // A103：bind 之前再把尺寸补一次。SurfaceView 重建（display 模式切换、
-            // 密度变化）会把 fixed size 丢掉，只靠 configure 那一次不够。
-            pinnedSize?.let { runCatching { surface.holder.setFixedSize(it.first, it.second) } }
+            // A229：尺寸已经由 configure()/reset 下发过时这里不再重复 setFixedSize。
+            applyPin(pinnedSize, "syncHost")
         }
         android.util.Log.w("NextTvPlane", "syncHost texture=$wantTexture pinned=${pinnedSize?.let { "${it.first}x${it.second}" } ?: "none"}")
         if (hostMode == wantTexture) {
@@ -461,11 +480,15 @@ internal class AspectRatioVideoLayout(context: Context) : FrameLayout(context) {
     fun rePinSize(pin: Pair<Int, Int>? = null): Boolean {
         val size = pin ?: pinnedSize ?: (videoWidth to videoHeight).takeIf { it.first > 0 && it.second > 0 }
         if (size == null) return false
+        // A229：不再 setSizeFromLayout() + setFixedSize() 连做两次几何变更——
+        // 那两次变更落在播放中的厂商视频层上，在 TCL 上会把 overlay 拆掉。
+        // holder 已经钉在这个尺寸上时什么也不做（同尺寸重复下发本来就是空操作）。
+        if (appliedPin == size) return true
         val ok = runCatching {
-            surface.holder.setSizeFromLayout()
-            surface.holder.setFixedSize(size.first, size.second)
+            applyPin(size, "rePin")
             requestLayout()
-        }.isSuccess
+            appliedPin == size
+        }.getOrDefault(false)
         if (ok) pinnedSize = size
         return ok
     }
@@ -497,8 +520,9 @@ internal class AspectRatioVideoLayout(context: Context) : FrameLayout(context) {
         runCatching { removeView(old) }
         val fresh = createSurface()
         surface = fresh
+        appliedPin = null
         addView(fresh, 0, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.MATCH_PARENT))
-        pinnedSize?.let { runCatching { fresh.holder.setFixedSize(it.first, it.second) } }
+        pinnedSize?.let { applyPin(it, "rebuild") }
         hostMode = null
         attachedPlayer = target
         syncHost()
