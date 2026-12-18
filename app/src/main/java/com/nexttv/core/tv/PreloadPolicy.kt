@@ -4,12 +4,20 @@ internal object PreloadPolicy {
  const val MAX_CHANNELS=3
  const val MAX_ROUTES=3
  const val ATTEMPT_TIMEOUT_MS=4_000L
+ /** 深度加载探针（[PlaybackPreloader.deepLoadProbe]）单独给更长的窗口。 */
+ const val DEEP_ATTEMPT_TIMEOUT_MS=12_000L
  const val DIRECTION_TIMEOUT_MS=14_000L
  const val SHALLOW_TIMEOUT_MS=8_000L
  /** 第 3 层真播到首帧的耐心上限。 */
  const val DEEP_PLAY_TIMEOUT_MS=10_000L
- /** 第 2 层只留清单和开头一小段分片，不建完整会话。 */
- const val LIGHT_BUFFER_MS=1_000L
+ /**
+  * 第 2 层只留清单和开头一小段分片，不建完整会话。
+  *
+  * 目标时长必须盖住「一个分片」：HLS 常见 2–6 秒一片，只预热 1 秒时播放器
+  * 拿到手的缓存还没到片尾，换台后仍要等下一片才能出画，命中就等于没命中。
+  * 取 2 秒是折中——能覆盖短分片，1080p 下不过多占 1–2 MB，且仍明显小于整片。
+  */
+ const val LIGHT_BUFFER_MS=2_000L
  const val FAILURE_TTL_MS=20_000L
  /** Lets a route-health transition settle before the preload plan is locked. */
  const val PLAN_SETTLE_MS=150L

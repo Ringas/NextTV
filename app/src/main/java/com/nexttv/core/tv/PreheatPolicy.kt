@@ -33,6 +33,29 @@ internal object PreheatPolicy {
  const val DEEP_PRIMARY_AT_MS=8_000L
  /** 第 3 层次方向：真播到首帧。 */
  const val DEEP_SECONDARY_AT_MS=20_000L
+ /**
+  * 第 3 层只在"停稳"之后才启动：低于这个停留时长一律让路给第 2 层。
+  *
+  * 真播探针要建解码器、拉一段真实分片、跑满首帧，结果只写线路耗时账本，
+  * **不进缓存池、对下一次换台没有加速**；但它每分钟占一次接触配额。用户在
+  * 连按浏览时正是第 2 层最需要配额的时刻（浅预热 2 秒发起、反方向 4 秒发起），
+  * 探针插进来只会把配额提前打满，后续频道全变冷启。
+  */
+ const val DEEP_QUIET_DWELL_MS=15_000L
+ /**
+  * 第 3 层总开关。真播探针只写线路耗时账本、不入缓存池，却要建一次真播放器
+  * 吃掉一个硬解实例（实测手机单台停留就要 1.0–2.3 秒真播）。电视上这个实例
+  * 会和主播放抢解码器，收益为零，故默认关闭；需要重新评估线路耗时再临时打开。
+  *
+  * 2026-12-18 另做过一条实验：让第 3 层改为把邻台预热成 KIND_DEEP 缓存条目
+  * （目标 6 秒，见 [PlaybackPreloader.deepLoadProbe]）。深加载本身很快
+  * （488–1713 ms，全部成功），但换台首帧 473/502/541 ms，与浅预热基线
+  * 315–627 ms 无差异。原因是直播：预加载的是「过去 6 秒」，换台时播放器要的是
+  * live edge，缓存早已滑出窗口，pull 仍要 120–201 ms。
+  * 结论：直播预热的收益上限是「握手成本」，不是「内容缓存」，多拉数据无用。
+  * 想再加速只剩「让目标频道保持一个正在播的实例」这条路，代价是抢硬解通道。
+  */
+ const val DEEP_PROBE_ENABLED=false
  /** 调度粒度，用于跨边界时对齐。 */
  const val TICK_MS=500L
 
@@ -71,6 +94,9 @@ internal object PreheatPolicy {
 
  /** 次方向真播层是否到期。 */
  fun deepSecondaryDue(dwellMs:Long)=dwellMs>=DEEP_SECONDARY_AT_MS
+
+ /** 已经停稳，可以让第 3 层去占一次接触配额。 */
+ fun deepQuiet(dwellMs:Long)=DEEP_PROBE_ENABLED&&dwellMs>=DEEP_QUIET_DWELL_MS
 
  /**
    * 第 3 层深度预热（真播到首帧）4K 不接入：超高清一路就吃掉大半带宽，

@@ -72,13 +72,6 @@ internal class PlaybackPreloader(
    if(!PreheatPolicy.manifestDue(dwell)){delay(PreheatPolicy.untilNextBoundary(dwell));continue}
    val plan=PreloadPolicy.plan(settledChannels.size,settledIndex,direction,mode)
    if(plan.isEmpty())return
-   val keepIds=plan.mapTo(hashSetOf()){settledChannels[it.index].id}
-   preloadPool.retain(keepIds)
-   preloadPool.pruneStale(
-    now,
-    PreloadPolicy.deepTtlMillis(resources.memoryClass,resources.isLowRamDevice),
-    PreloadPolicy.shallowTtlMillis(resources.memoryClass,resources.isLowRamDevice),
-   )
    val primary=plan.firstOrNull{it.slot==0}
    val opposite=plan.firstOrNull{it.slot==1}
    // 第 2 层永远双向：设置只固定"主方向"，反方向那一条也取一次清单+开头分片。
@@ -90,6 +83,17 @@ internal class PlaybackPreloader(
     }
    }
    val manifestOpposite=oppositeIndex.takeIf{it!=primary?.index&&it!=settledIndex}
+   // keepIds 必须覆盖「主方向 + 反方向」两个目标。早前只按 plan 保留：单向模式
+   // （默认「下一台」）下 plan 里没有反方向槽，反方向刚预热好的条目会在下一轮
+   // retain 里被删掉——实测按「上一台」永远 pool=absent，退回 1.2s 冷启。
+   val keepIds=plan.mapTo(hashSetOf()){settledChannels[it.index].id}
+   manifestOpposite?.let{keepIds.add(settledChannels[it].id)}
+   preloadPool.retain(keepIds)
+   preloadPool.pruneStale(
+    now,
+    PreloadPolicy.deepTtlMillis(resources.memoryClass,resources.isLowRamDevice),
+    PreloadPolicy.shallowTtlMillis(resources.memoryClass,resources.isLowRamDevice),
+   )
    val refreshMs=PreloadPolicy.refreshIntervalMillis(resources.memoryClass,resources.isLowRamDevice)
    val currentUhd=isUhd(settledChannels[settledIndex])
    // 第 2 层（主方向）：清单 + 开头分片，不建会话、不占解码器。
@@ -118,7 +122,9 @@ internal class PlaybackPreloader(
     warmOne(channel,deep=false,stillCurrent,manifestOnly)
    }
    // 第 3 层：真播到首帧。4K 当前台/4K 邻居都只留清单层，永不进这里。
-   if(!shallowOnly&&!currentUhd&&budget.canStartDeep()){
+   // deepQuiet：连按浏览期间不启动——探针只写耗时账本，对下一次换台没有加速，
+   // 却要占掉一次接触配额；第 2 层此刻正需要配额，否则后续频道全变冷启。
+   if(!shallowOnly&&!currentUhd&&PreheatPolicy.deepQuiet(dwell)&&budget.canStartDeep()){
     val primaryChannel=primary?.let{settledChannels[it.index]}
     if(primaryChannel!=null&&deepPrimaryAt==0L&&PreheatPolicy.deepPrimaryDue(SystemClock.elapsedRealtime()-tunedAt)&&
      PreheatPolicy.deepAllowed(isUhd(primaryChannel))){
@@ -157,6 +163,62 @@ internal class PlaybackPreloader(
  private suspend fun warmOne(channel:Channel,deep:Boolean,stillCurrent:()->Boolean,manifestOnly:Boolean=false):Boolean =
   if(deep)truePlayWarm(channel,stillCurrent) else lightWarm(channel,stillCurrent,manifestOnly)
 
+ /**
+  * 实验工具：把邻台预热成 KIND_DEEP 缓存条目（拉满 [PreloadPolicy.DEEP_ATTEMPT_TIMEOUT_MS]
+  * 窗口内的数据），用于回答「深度预热能不能加速换台」。默认不调用。
+  *
+  * 2026-12-18 在 OnePlus A3010 上跑过：目标 6000 ms 时深加载本身很快且全部成功
+  * （ZapDeep ok，488/603/873/1112/1713 ms），但换台首帧 473/502/541 ms，
+  * 与浅预热基线 315–627 ms 无差异。原因是直播流——预加载的是「过去 6 秒」，
+  * 换台时播放器要的是 live edge，缓存已滑出窗口，pull 仍要 120–201 ms。
+  * 结论：直播预热的收益上限是握手成本，拉更多数据拿不到额外时间。详见
+  * [PreheatPolicy.DEEP_PROBE_ENABLED] 的说明。要重跑实验时把它接到第 3 层
+  * 触发点，并同时放大 [PreloadPolicy.deepTtlMillis]，否则条目会在换台前过期。
+  */
+ @Suppress("unused")
+ private suspend fun deepLoadProbe(channel:Channel,stillCurrent:()->Boolean):Boolean {
+  val routes=channel.playbackRoutes
+  if(routes.isEmpty())return false
+  // 深度条目和浅预热占同一个槽位：浅条目还在时 add() 直接返回 null，先摘掉再升级。
+  preloadPool.existing(channel.id)?.let{preloadPool.remove(channel.id)}
+  val attempts=PreloadPolicy.routeAttempts(routes.size,preferredRoute(channel)).take(2)
+  for(index in attempts){
+   if(!stillCurrent())return false
+   if(GatewayCooldown.cooling())return false
+   if(!com.nexttv.supportsHttpPlayback(routes[index].url))continue
+   if(com.nexttv.StreamFormatGuard.isSuspect(routes[index].url))continue
+   if(!budget.acquire(channel.id,SystemClock.elapsedRealtime()))return false
+   val startedAt=SystemClock.elapsedRealtime()
+   var entry:DataPreloadPool.Entry?=null
+   var ready=false
+   try{
+    val finished=withTimeoutOrNull(PreloadPolicy.DEEP_ATTEMPT_TIMEOUT_MS){
+     ensureActive()
+     val media=sourceFactory.create(channel,index)
+     val owned=preloadPool.add(channel.id,media,index,true,false)
+     entry=owned
+     val pending=owned?:return@withTimeoutOrNull false
+     val error=pending.result.await()
+     ready=error==null
+     ready
+    }
+    if(ready){
+     runCatching{android.util.Log.i("ZapDeep","ok ch=${channel.name} route=${index+1} ms=${SystemClock.elapsedRealtime()-startedAt}")}
+     return true
+    }
+    if(finished==null)runCatching{android.util.Log.i("ZapDeep","timeout ch=${channel.name} route=${index+1} elapsed=${SystemClock.elapsedRealtime()-startedAt}")}
+   }catch(e:CancellationException){
+    throw e
+   }catch(e:Exception){
+    if(isGatewayBusy(e)){GatewayCooldown.mute();budget.noteThrottle()}
+   }finally{
+    if(!ready)entry?.let(preloadPool::discard)
+    budget.release()
+   }
+  }
+  return false
+ }
+
  /** 诊断与详情页用：当前预算与分层状态。 */
  fun budgetSnapshot():String=
   "contacts6=${PreheatBudget.PER_CHANNEL_CAP} used=${budget.contactsLastMinute()} deep=${budget.deepLimit} inflight=${budget.inFlightCount()}"
@@ -188,9 +250,16 @@ internal class PlaybackPreloader(
    if(!stillCurrent())return false
    if(GatewayCooldown.cooling())return false
    if(!com.nexttv.supportsHttpPlayback(routes[index].url))continue
+   // 已知坏线路（换台时验到正文不是清单）不再为它花一次接触：预热出来的源
+   // 到换台那一刻照样会失败，等于白花配额还多等一次兜底。
+   if(com.nexttv.StreamFormatGuard.isSuspect(routes[index].url))continue
    // 缓存里已经就绪且没过期：直接命中，不再打上游、不再记一次接触。
    preloadPool.existing(channel.id)?.let{existing->
-    if(!existing.failed&&existing.ready&&existing.routeIndex==index)return true
+    // 已就绪就不再重建，哪怕线路号不同：重建要再打一次上游、再记一次接触，
+    // 而实测 10 秒一换时每分钟 12 次配额正好被这种重建吃满，导致反向换台全冷启。
+    // 线路号不一致由换台侧 adopt-alt 兜住——就绪的源总比冷启快。
+    if(!existing.failed&&existing.ready)return true
+    runCatching{android.util.Log.i("ZapPreheat","layer=rebuild ch=${channel.name} route=${index+1} pool=route=${existing.routeIndex} failed=${existing.failed} ready=${existing.ready}")}
    }
    if(!budget.acquire(channel.id,SystemClock.elapsedRealtime()))return false
    var entry:DataPreloadPool.Entry?=null
@@ -242,6 +311,8 @@ internal class PlaybackPreloader(
    if(!stillCurrent())return false
    if(GatewayCooldown.cooling())return false
    if(!com.nexttv.supportsHttpPlayback(routes[index].url))continue
+   // 已判死的线路不测首帧：账本记一个必然失败的耗时没有意义，还占一次接触。
+   if(com.nexttv.StreamFormatGuard.isSuspect(routes[index].url))continue
    if(!budget.acquire(channel.id,SystemClock.elapsedRealtime()))return false
    val started=SystemClock.elapsedRealtime()
    var player:ExoPlayer?=null
