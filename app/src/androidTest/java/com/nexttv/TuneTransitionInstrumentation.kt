@@ -44,9 +44,10 @@ class TuneTransitionInstrumentation:Instrumentation(){
   repeat(3){runOnMainSync{engine.zap(1)};SystemClock.sleep(75)}
   await("rapid channel sequence resolves"){engine.rendered};await("rapid sequence overlay cleared",3000){retained()?.optBoolean("retained")==false}
   pass("rapid consecutive channel changes cancel outdated transition work and settle on the final stream")
-  runOnMainSync{App.get().prefs.keepLastFrame=false;App.get().prefs.reduceMotion=true;engine.zap(1)}
+  // 「换台保留上一帧」开关已经从产品里移除，这里只保留减少动效一路的回归。
+  runOnMainSync{App.get().prefs.reduceMotion=true;engine.zap(1)}
   await("no-retention frame"){engine.rendered};await("no stale overlay",3000){retained()?.optBoolean("retained")==false}
-  pass("retention OFF and reduced-motion mode still render the next stream without a stale snapshot")
+  pass("reduced-motion mode still renders the next stream without a stale snapshot")
  }catch(t:Throwable){code=Activity.RESULT_CANCELED;lines+=t.stackTraceToString()}finally{
   recording?.close();runOnMainSync{activity?.finish()};val edit=prefs.edit().clear();saved.forEach{(k,v)->when(v){is String->edit.putString(k,v);is Boolean->edit.putBoolean(k,v);is Int->edit.putInt(k,v);is Long->edit.putLong(k,v);is Float->edit.putFloat(k,v);is Set<*>->edit.putStringSet(k,v.filterIsInstance<String>().toSet())}};edit.commit()
  };finish(code,Bundle().apply{putString("stream",lines.joinToString("\n"))})
