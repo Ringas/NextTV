@@ -282,7 +282,7 @@ val digitCapacity=remember(app.channels.revision,app.channels.displayRevision){c
   // A103：视频层三档自愈的桥——会话判断"塌了"，真正的重建动作留在持有
   // SurfaceView 的这一层，全程不拉流、不重建播放器。
   val videoPlaneBridge=remember(engine){VideoPlaneBridge()}
-  DisposableEffect(engine,videoPlaneBridge){engine.videoPlaneRecovery={tier->videoPlaneBridge.recoverPlane(tier)};onDispose{engine.videoPlaneRecovery=null}}
+  DisposableEffect(engine,videoPlaneBridge){engine.videoPlaneRecovery={tier->videoPlaneBridge.recoverPlane(tier)};engine.videoPlaneProbeBlank={done->videoPlaneBridge.probeVideoBlank(done)};onDispose{engine.videoPlaneRecovery=null;engine.videoPlaneProbeBlank=null}}
   // A103 P1：4K 的 50fps 素材把显示模式对到 50Hz；离开播放页恢复默认。
   // A215：判定改用「这条线路是/曾是超高清」的粘性信号（videoPinSize），不再跟
   // engine.uhd 走。uhd 在换线路、原地重试时会瞬间回落 false，跟着它切模式就等于
@@ -311,8 +311,6 @@ val digitCapacity=remember(app.channels.revision,app.channels.displayRevision){c
     preferTexture=emulator,
     pinSize=engine.videoPinSize,
     bridge=videoPlaneBridge,
-
-    onBlankFrame={engine.reportBlankFrame()},
    )
   }
   Box(Modifier.fillMaxSize().pointerInput(Unit){awaitPointerEventScope{var secondaryHeld=false;while(true){val event=awaitPointerEvent(PointerEventPass.Initial);if(event.type==PointerEventType.Press&&event.buttons.isSecondaryPressed){secondaryHeld=true;showBars(true)};if(secondaryHeld){event.changes.forEach{it.consume()};if(event.type==PointerEventType.Release)secondaryHeld=false};if(actionsVisible&&(event.type==PointerEventType.Press||event.type==PointerEventType.Scroll))deadline=System.currentTimeMillis()+InteractionStyle.actionsMillis}}}.pointerInput(side,bars){detectTapGestures(onLongPress={showBars(true)},onTap={if(side||actionsVisible)dismissOverlays()else openSide()})})

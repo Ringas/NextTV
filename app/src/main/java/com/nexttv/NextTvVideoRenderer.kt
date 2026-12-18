@@ -51,10 +51,11 @@ internal class NextTvVideoRenderer(
     ): List<MediaCodecInfo> {
         val infos = super.getDecoderInfos(selector, format, allowingCached)
         if (!isUhd(format) || allowUhdSoftware) return infos
-        // Auto / hardware path: never silently fall into software on UHD.
-        // If the device only advertises software for this 4K stream, keep it
-        // rather than returning an empty list and killing the channel.
-        return infos.filterNot(::isSoftware).ifEmpty { infos }
+        // 4K/8K 只走硬件解码。设备只报了软件解码器时**返回空**，让播放明确失败，
+        // 由会话给出「该设备不支持超高清」——不再退回软解。4K 软解就算能出画也
+        // 只有个位数帧率，观感等同黑屏，但会让"没画面"这件事拖到永远不报错。
+        // 观众要软解，可以在播放详情里手动切，那条路径由 allowUhdSoftware 放行。
+        return infos.filterNot(::isSoftware)
     }
 
     private fun isUhd(format: Format): Boolean =

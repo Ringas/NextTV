@@ -35,14 +35,15 @@ internal fun softwareVideoBudget(mime:String?,width:Int,height:Int,fps:Float,hea
 }
 
 /**
- * UHD may only reach software when the viewer forced it, or on an emulator.
- * The emulator has no hardware decoder at all, so refusing software there means
- * refusing 4K outright. Real devices stay hardware-only: this predicate is the
- * single place that decides, never [softwareVideoBudget], whose 1080p ceiling
- * must stay absolute.
+ * 4K/8K 只允许硬件解码：自动路径**不分设备**（模拟器同样不放行），唯一例外
+ * 是观众自己手动选了软件解码（[DecoderPreferences.videoSoftwareMime]）。
+ *
+ * 这不是性能取舍，是产品规则：4K 软解即使能出画也只有个位数帧率，看起来就是
+ * 卡死的黑屏。宁可让设备诚实地报「不支持超高清」，让观众换台或手动切软解，
+ * 也不要让播放器偷偷降下去，然后每一台 4K 都变成幻灯片。
  */
-internal fun uhdSoftwareAllowed(preferences:DecoderPreferences,onEmulator:Boolean):Boolean =
- preferences.videoSoftwareMime!=null||onEmulator
+internal fun uhdSoftwareAllowed(preferences:DecoderPreferences):Boolean =
+ preferences.videoSoftwareMime!=null
 
 /**
  * Looser comfort check used only for manual software **copy**.
@@ -97,9 +98,8 @@ internal fun emulatorSoftwareEligible(mime:String?,codecs:String?,width:Int,heig
 
 internal object DecoderCompatibility {
  fun renderers(context:Context,preferences:DecoderPreferences=DecoderPreferences(),videoPrewarm:Boolean=false,onEmulator:Boolean=LaunchPolicy.isEmulator(),preferredName:(String)->String?={null}):DefaultRenderersFactory =
-  // allowUhdSoftware only when the user explicitly forced software for this mime,
-  // or when there is no hardware decoder to prefer in the first place.
-  NextTvRenderersFactory(context,preferences.preferMp2Software,preferences.forcePcm,allowUhdSoftware=uhdSoftwareAllowed(preferences,onEmulator)).setEnableDecoderFallback(true)
+  // allowUhdSoftware 只跟「观众手动选了软解」走，跟设备是不是模拟器无关。
+  NextTvRenderersFactory(context,preferences.preferMp2Software,preferences.forcePcm,allowUhdSoftware=uhdSoftwareAllowed(preferences)).setEnableDecoderFallback(true)
    .also{factory->if(videoPrewarm)factory.experimentalSetEnableMediaCodecVideoRendererPrewarming(true)}
    .setMediaCodecSelector{mime,secure,tunnel->
     val codecs=MediaCodecUtil.getDecoderInfos(mime,secure,tunnel)
