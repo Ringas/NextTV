@@ -12,10 +12,10 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 /**
- * A 方案（模拟器豁免）的护栏。
+ * 解码策略护栏：超高清只走硬解，低于 4K 才进软解预算，手动软解始终可用。
  *
- * 真机行为必须逐条不变：4K 永远不进自动软解预算，模拟器标识只能决定
- * “允不允许软解”，绝不能改预算数值。
+ * 真机行为必须逐条不变：4K 永远不进自动软解预算；模拟器只在**手动**软解
+ * 且规格放行（≤4K 8-bit）时才参与，默认自动路同样不开闸。
  */
 class EmulatorDecodePolicyTest {
 
@@ -34,19 +34,15 @@ class EmulatorDecodePolicyTest {
     }
 
     @Test
-    fun realDeviceAutoModeNeverUnlocksUhdSoftware() {
-        assertFalse(uhdSoftwareAllowed(DecoderPreferences(), onEmulator = false))
-        assertFalse(uhdSoftwareAllowed(DecoderPreferences(videoHardwareOnly = true), onEmulator = false))
+    fun autoModeNeverUnlocksUhdSoftwareOnAnyDevice() {
+        // 产品规则：4K 只有硬解这一条自动路，模拟器也不豁免（手动切软解仍可救）。
+        assertFalse(uhdSoftwareAllowed(DecoderPreferences()))
+        assertFalse(uhdSoftwareAllowed(DecoderPreferences(videoHardwareOnly = true)))
     }
 
     @Test
-    fun emulatorUnlocksUhdSoftware() {
-        assertTrue(uhdSoftwareAllowed(DecoderPreferences(), onEmulator = true))
-    }
-
-    @Test
-    fun manualSoftwareUnlocksUhdOnRealDevice() {
-        assertTrue(uhdSoftwareAllowed(DecoderPreferences(videoSoftwareMime = "video/hevc"), onEmulator = false))
+    fun manualSoftwareUnlocksUhd() {
+        assertTrue(uhdSoftwareAllowed(DecoderPreferences(videoSoftwareMime = "video/hevc")))
     }
 
     @Test

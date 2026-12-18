@@ -60,8 +60,18 @@ internal const val ASPECT_MAX=5
  */
 internal class VideoPlaneBridge {
  var recover: ((tier: Int) -> String)? = null
+ /**
+  * 4K「有声无画」的像素回读入口。费用不低（会打断厂商 overlay），
+  * 所以只由 [PlaybackSession] 的 UhdBlankGuard 在怀疑时调用一次。
+  */
+ var probeBlank: ((done: (blank: Boolean) -> Unit) -> Unit)? = null
 
  fun recoverPlane(tier: Int): String = recover?.invoke(tier) ?: "no-host"
+
+ fun probeVideoBlank(done: (blank: Boolean) -> Unit) {
+  val probe = probeBlank
+  if (probe == null) done(false) else probe(done)
+ }
 }
 
 /**
@@ -149,7 +159,6 @@ internal fun playbackContentScale(aspect: Int): ContentScale = when (aspect.coer
  /** A103：已确认的超高清尺寸，attach 之前就钉住 holder。 */
  pinSize: Pair<Int, Int>? = null,
  bridge: VideoPlaneBridge? = null,
- onBlankFrame: (() -> Unit)? = null,
 ) {
  val context = LocalContext.current
  val layers = remember(context) { listOf(AspectRatioVideoLayout(context), AspectRatioVideoLayout(context)) }
@@ -345,6 +354,8 @@ internal fun playbackContentScale(aspect: Int): ContentScale = when (aspect.coer
          "tier=$tier ok=$ok pin=${pin?.let { "${it.first}x${it.second}" } ?: "none"}"
         }
        }
+       // 4K「有声无画」回读：只在会话判定可疑时被调一次，正常播放不触发。
+       bridge?.probeBlank = { done -> target.probeBlank(done) }
       }
       index == previous -> Unit // already handled above
       else -> target.releaseLayer()

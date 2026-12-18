@@ -49,8 +49,6 @@ class PlaybackSession(private val context:Context,initial:Channel,private val sc
  /** Resolved once: the emulator fingerprint never changes while the app runs. */
  private val onEmulator:Boolean=LaunchPolicy.isEmulator()
  private var lastVideoFormat:Format?=null
- /** 假出画探测：见 PlaybackVideoSurface 的像素回读。 */
-  private var blankChecks=0
  private var decoderPreferences=DecoderPreferences()
  private var decoderContext=""
  private val audioRecoveryAttempts get()=playbackRecovery.audioRecoveryAttempts
@@ -264,6 +262,13 @@ class PlaybackSession(private val context:Context,initial:Channel,private val sc
  private var pcmForced=false
  /** A103：视频层三档自愈的入口，由播放页挂载 SurfaceView 时注入。 */
  internal var videoPlaneRecovery: ((Int) -> String)? = null
+ /**
+  * 4K「有声无画」回读的入口，同样由播放页注入。
+  *
+  * 只在 [UhdBlankGuard] 判定值得怀疑时才会被调用；播放正常时一次都不读，
+  * 因为像素回读会让 TCL 视频层退出厂商 overlay（见 A101）。
+  */
+ internal var videoPlaneProbeBlank: (((Boolean) -> Unit) -> Unit)? = null
 
  /**
   * A103：交给视频宿主的预钉尺寸。
@@ -417,6 +422,8 @@ class PlaybackSession(private val context:Context,initial:Channel,private val sc
  // on every press of a 4-key burst.
  private var retargetInFlight=false;private var retargetReuses=0
  private var stableJob:Job?=null
+ /** 4K「有声无画」哨兵：出画后读两次像素，全黑才判死。 */
+ private var uhdBlankJob:Job?=null
  private var waitingForNetwork=false
  private var networkLost=false
  private val network=PlaybackNetwork(context)
@@ -521,10 +528,10 @@ class PlaybackSession(private val context:Context,initial:Channel,private val sc
  private fun trySoftwareVideo(format:Format):Boolean {
   val key=decoderKey()
   if(recoveryBudget.remaining(stallTimeoutMillis)<=0||manualDecoderMode!="auto"||softwareDecoder||decoderPreferences.videoSoftwareMime!=null||key in softwareAttempts)return false
-  // Same gate the renderer uses. On an emulator the only decoder is software,
-  // so a 4K tune that failed its first frame would otherwise have no recovery
-  // path at all. Real devices still require the 1080p budget.
-  val budget=onEmulator||softwareVideoBudget(format.sampleMimeType,format.width,format.height,format.frameRate,resources.memoryClass,Runtime.getRuntime().availableProcessors(),format.drmInitData!=null||format.cryptoType!=C.CRYPTO_TYPE_NONE)
+  // 自动软解只服务 1080p 及以下。4K/8K 一律硬解，模拟器也不例外：模拟器没有
+  // 硬解，所以它上面 4K 会直接落到「该设备不支持超高清」，需要时由观众在播放
+  // 详情里手动切软解（那条路径不受这里约束）。
+  val budget=softwareVideoBudget(format.sampleMimeType,format.width,format.height,format.frameRate,resources.memoryClass,Runtime.getRuntime().availableProcessors(),format.drmInitData!=null||format.cryptoType!=C.CRYPTO_TYPE_NONE)
   if(!budget||!DecoderCompatibility.softwareSupports(context,format,allowEmulatorRelaxation=onEmulator))return false
   softwareAttempts.add(key);retryDecoder(decoderPreferences.copy(videoSoftwareMime=format.sampleMimeType));return true
  }
@@ -538,7 +545,15 @@ class PlaybackSession(private val context:Context,initial:Channel,private val sc
    decoderHistory.failure(routeKey(current,routeIndex),decoderName);videoFailedRoutes+=routeIndex
    val eligible=if(replay!=null)replayRoutes()else current.playbackRoutes.indices.toList()
    if(eligible.any{it !in videoFailedRoutes})return false
-   return trySoftwareVideo(format)
+   if(trySoftwareVideo(format))return true
+   // 4K/8K 的自动软解被规则挡掉（渲染器返回空列表 → 解码器查询/初始化失败）。
+   // 这时屏幕上是纯黑，如果只抛原始技术码，观众永远不知道是设备不行。
+   val uhdHeight=currentUhdHeight(format)
+   if(uhdHeight>0){
+    failUhdUnsupported(tuneSerial,"UHD_DECODER_EXHAUSTED res=${format.width}x${format.height} mime=$mime",uhdHeight,format)
+    return true
+   }
+   return false
   }
   if(!mime.startsWith("audio/"))return false
   val output=error.errorCode==PlaybackException.ERROR_CODE_AUDIO_TRACK_INIT_FAILED||error.errorCode==PlaybackException.ERROR_CODE_AUDIO_TRACK_WRITE_FAILED
@@ -586,7 +601,71 @@ class PlaybackSession(private val context:Context,initial:Channel,private val sc
     if(warmSlotCount>0&&warmJob?.isActive!=true)warmJob=scope.launch{delay(150);warm()}
    }
   }
-  private fun markFirstFrame(target:ExoPlayer,serial:Int){if(closed||serial!=tuneSerial||rendered)return;manualPick=false;rendered=true;failureInfo=null;surfaceHasFrame=true;error="";uhdNote=null;autoHopNote=null;softNotice=null;recovering=false;quietRecovery=false;recordVideoAspect(target.videoSize.width,target.videoSize.height,target.videoSize.pixelWidthHeightRatio);quietRecovery=false;currentRoute?.let(RouteHealth::markPlaybackSuccess);RouteFailureJournal.clear(routeKey(current,routeIndex));recentFailures.clear();recoveryBudget.pause();lastVideoFormat=target.videoFormat;target.videoFormat?.let{decoderHistory.success(routeKey(current,routeIndex),it.sampleMimeType.orEmpty(),decoderName)};lastGoodRoutes[current.id]=routeKey(current,routeIndex);preloadPool.releaseBorrowed();val frameNow=android.os.SystemClock.elapsedRealtime();firstFrameAt=frameNow;firstFrameMs=frameNow-tuneStarted;RouteTiming.record(routeKey(current,routeIndex),(firstByteAt-tuneStarted).coerceAtLeast(0),firstFrameMs,true);runCatching{android.util.Log.w("ZapStat","ch=${current.number} ${current.name} ff=$firstFrameMs pull=$startupPullMillis dec=$startupDecodeMillis hit=${if(tuneWarmHit)1 else 0} ready=${if(tuneWarmReady)1 else 0} res=${videoWidth}x${videoHeight} route=$routeIndex routeN=${current.playbackRoutes.size} pl=${if(manifestAt>tuneStarted)manifestAt-tuneStarted else -1} seg=${if(firstSegmentAt>tuneStarted)firstSegmentAt-tuneStarted else -1} hdr=${displayHdrLabel(context)} srcColor=${colorInfoLogLabel(target.videoFormat?.colorInfo)} dispMode=${currentDisplayModeLabel(context)} pcm=${if(pcmForced)1 else 0} devpcm=${if(AudioOutputPolicy.shouldForcePcm(context))1 else 0} uhd=${if(videoPinSize!=null)1 else 0}")};timeoutJob?.cancel();loadingJob?.cancel();loading=false;stableJob?.cancel();stableJob=scope.launch{delay(30000);if(!closed&&serial==tuneSerial&&target.isPlaying){exhausted.clear();recoveryBudget.reset();videoFailedRoutes.clear();resetAutoHopWindow();recovery.reset(routeIndex);replayRecovery.reset(replayRoutes().indexOf(routeIndex))}};warmJob?.cancel()
+  /**
+  * 出画之后的 4K「有声无画」哨兵。
+  *
+  * 只处理一种情况：首帧事件已经到、音频在正常推进，但读回来的像素连续两次
+  * 全黑。解码器起不来、首帧超时这些由首帧看门狗负责，这里不重复判；软解不判，
+  * 因为软解慢不是"没画面"。判死之后走 [failUhdUnsupported]，屏幕上留
+  * [UhdNotice.DEVICE_UNSUPPORTED]，并且不再自动跳台。
+  */
+ private fun startUhdBlankGuard(serial:Int){
+  uhdBlankJob?.cancel()
+  if(!UhdBlankGuard.eligible(videoHeight,videoWidth,softwareDecoder)){
+   runCatching{android.util.Log.i("ZapBlank","guard skip res=${videoWidth}x$videoHeight sw=$softwareDecoder")}
+   return
+  }
+  runCatching{android.util.Log.i("ZapBlank","guard arm res=${videoWidth}x$videoHeight dec=$decoderName host=${videoPlaneProbeBlank!=null}")}
+  uhdBlankJob=scope.launch{
+   delay(UhdBlankGuard.FIRST_DELAY_MS)
+   var blanks=0
+   var probe=0
+   val deadline=android.os.SystemClock.elapsedRealtime()+UhdBlankGuard.WINDOW_MS
+   fun stop(why:String){runCatching{android.util.Log.i("ZapBlank","guard stop $why probes=$probe blanks=$blanks")}}
+   fun elapsedOut()=android.os.SystemClock.elapsedRealtime()>deadline
+   while(probe<UhdBlankGuard.MAX_PROBES){
+    if(closed||serial!=tuneSerial||!rendered||!foreground){stop("context");return@launch}
+    val playing=runCatching{
+     UhdBlankGuard.playing(
+      playWhenReady=player.playWhenReady,
+      ready=player.playbackState==ExoPlayer.STATE_READY,
+      buffering=player.isLoading,
+     )
+    }.getOrDefault(false)
+    // 4K 高码率会周期性缓冲：撞上就等下一轮，不把「正在缓冲」当成结论。
+    if(!playing){
+     if(elapsedOut()){
+      val pwr=runCatching{player.playWhenReady}.getOrDefault(false)
+      val st=runCatching{player.playbackState}.getOrDefault(-1)
+      val loading=runCatching{player.isLoading}.getOrDefault(false)
+      stop("window pwr=$pwr st=$st loading=$loading")
+      return@launch
+     }
+     delay(UhdBlankGuard.INTERVAL_MS)
+     continue
+    }
+    probe++
+    val blank=probeVideoBlank()
+    runCatching{android.util.Log.i("ZapBlank","probe res=${videoWidth}x$videoHeight dec=$decoderName n=$probe blank=$blank buf=${player.totalBufferedDuration}")}
+    // 读到画面就收手：正常 4K 只付这一次回读的代价。
+    if(!blank){stop("visible");return@launch}
+    blanks++
+    if(blanks<UhdBlankGuard.MAX_PROBES)delay(UhdBlankGuard.INTERVAL_MS)
+   }
+   if(UhdBlankGuard.confirmed(blanks)&&serial==tuneSerial&&!closed){
+    runCatching{android.util.Log.w("ZapBlank","ch=${current.number} ${current.name} uhd blank confirmed res=${videoWidth}x$videoHeight dec=$decoderName probes=$blanks")}
+    failUhdUnsupported(serial,"UHD_BLANK_AUDIO res=${videoWidth}x$videoHeight",maxOf(videoHeight,2160),lastVideoFormat)
+   }
+  }
+ }
+ /** 单次回读；读不回来（没有宿主/超时）一律按「有画面」处理，绝不靠超时判死。 */
+ private suspend fun probeVideoBlank():Boolean{
+  val probe=videoPlaneProbeBlank?:return false
+  val result=CompletableDeferred<Boolean>()
+  runCatching{probe{done->if(!result.isCompleted)result.complete(done)}}
+  return withTimeoutOrNull(UhdBlankGuard.PROBE_TIMEOUT_MS){result.await()}?:false
+ }
+ private fun markFirstFrame(target:ExoPlayer,serial:Int){if(closed||serial!=tuneSerial||rendered)return;manualPick=false;rendered=true;failureInfo=null;surfaceHasFrame=true;error="";uhdNote=null;autoHopNote=null;softNotice=null;recovering=false;quietRecovery=false;recordVideoAspect(target.videoSize.width,target.videoSize.height,target.videoSize.pixelWidthHeightRatio);quietRecovery=false;currentRoute?.let(RouteHealth::markPlaybackSuccess);RouteFailureJournal.clear(routeKey(current,routeIndex));recentFailures.clear();recoveryBudget.pause();lastVideoFormat=target.videoFormat;target.videoFormat?.let{decoderHistory.success(routeKey(current,routeIndex),it.sampleMimeType.orEmpty(),decoderName)};lastGoodRoutes[current.id]=routeKey(current,routeIndex);preloadPool.releaseBorrowed();val frameNow=android.os.SystemClock.elapsedRealtime();firstFrameAt=frameNow;firstFrameMs=frameNow-tuneStarted;RouteTiming.record(routeKey(current,routeIndex),(firstByteAt-tuneStarted).coerceAtLeast(0),firstFrameMs,true);runCatching{android.util.Log.w("ZapStat","ch=${current.number} ${current.name} ff=$firstFrameMs pull=$startupPullMillis dec=$startupDecodeMillis hit=${if(tuneWarmHit)1 else 0} ready=${if(tuneWarmReady)1 else 0} res=${videoWidth}x${videoHeight} route=$routeIndex routeN=${current.playbackRoutes.size} pl=${if(manifestAt>tuneStarted)manifestAt-tuneStarted else -1} seg=${if(firstSegmentAt>tuneStarted)firstSegmentAt-tuneStarted else -1} hdr=${displayHdrLabel(context)} srcColor=${colorInfoLogLabel(target.videoFormat?.colorInfo)} dispMode=${currentDisplayModeLabel(context)} pcm=${if(pcmForced)1 else 0} devpcm=${if(AudioOutputPolicy.shouldForcePcm(context))1 else 0} uhd=${if(videoPinSize!=null)1 else 0}")};startUhdBlankGuard(serial);timeoutJob?.cancel();loadingJob?.cancel();loading=false;stableJob?.cancel();stableJob=scope.launch{delay(30000);if(!closed&&serial==tuneSerial&&target.isPlaying){exhausted.clear();recoveryBudget.reset();videoFailedRoutes.clear();resetAutoHopWindow();recovery.reset(routeIndex);replayRecovery.reset(replayRoutes().indexOf(routeIndex))}};warmJob?.cancel()
    if(uhd){
     // 4K 稳定前一格预热都不发：只清池 + 起稳定计时，3 秒后由 startUhdSettle 拉起。
     // 稳定后仍只做清单层（warm() 传 shallowOnly=uhd），不做真播探针。
@@ -680,44 +759,6 @@ class PlaybackSession(private val context:Context,initial:Channel,private val sc
     else failed(message,serial,definitive)
    }
   }}
- }
- /**
-  * 首帧回调已经来过，但屏幕上一个像素都没有——模拟器和能力边缘的盒子在 4K
-  * HEVC 上会这样"假出画"：ExoPlayer 判定播放成功，日志里一片正常，用户看到
-  * 的只有全黑。像素回读发现的这一帧黑必须被翻成可见的失败，否则用户就是干等。
-  *
-  * 处理顺序：硬解出空帧先试软解 → 软解也不行就当这条线在这个档位放不出来，
-  * 交给 failed() 换线（先同档、后降档）→ 全试完仍然黑，明说本机解不了。
-  */
- internal fun reportBlankFrame(){
-  if(closed||!foreground||!rendered||replay!=null)return
-  // 4K/8K 的产品规则是只允许硬解，禁止自动降软解（手动切换软解除外）。
-  // 实测这台电视的 MS.HEVC 硬解在 10bit 4K（Main10 / High tier / Level 5.3）上
-  // 4K 及以上不做像素回读判黑。实测这块硬解能正常解 3840x2160（CCTV4K、CCTV16 4K
-  // 都出过画），而回读会把 600ms 时还没上屏的正常缓冲判成黑，接着停播、重试，
-  // 观感就是周期性卡顿；回读本身在 4K 上还要同步拷一整帧，也拖慢合成。
-  // 4K 是否真的没画面，交给 media3 的事件与首帧超时兜底，这里不预设判死。
-  if(videoHeight>1440){
-   runCatching{android.util.Log.w("ZapBlank","skip blank probe on uhd res=${videoWidth}x${videoHeight}")}
-   return
-  }
-  val format=lastVideoFormat
-  val mime=format?.sampleMimeType.orEmpty()
-  val route=routeIndex
-  if(blankChecks<3){
-   blankChecks++
-   decoderHistory.failure(routeKey(current,route),decoderName)
-   videoFailedRoutes+=route
-   runCatching{android.util.Log.w("ZapBlank","ch=${current.number} ${current.name} route=${route+1}/${current.playbackRoutes.size} res=${videoWidth}x${videoHeight} dec=$decoderName mime=$mime check=$blankChecks")}
-   if(format!=null&&trySoftwareVideo(format))return
-  }
-  // 有备线才说"正在换线"；单线路台换无可换，直接告诉用户这台在这个画质上放不出来。
-  // 4K/8K 在这台电视上是"解码器起得来、画面出不来"（MStar 出帧全黑），换线换台都
-  // 不解决，唯一有用的是说清楚并让观众自己按上下键，别把画面自动换到别的台。
-  val hasAlternate=current.playbackRoutes.size>1
-  val note=if(hasAlternate)"当前画质无法在本机解码，正在切换"
-   else"当前画质无法在本机解码，请换台或选择低清晰度线路"
-  failWithReason("BLANK_FRAME res=${videoWidth}x${videoHeight} mime=$mime",note,tuneSerial,false)
  }
  init{
   network.register(networkCallback)
@@ -878,7 +919,7 @@ class PlaybackSession(private val context:Context,initial:Channel,private val sc
   intentionalPick=true
   lastManualZapAt=android.os.SystemClock.elapsedRealtime();tuneChannel(channel)
  }
- private fun tuneChannel(channel:Channel){if(closed)return;PreviewGate.onTune();tuneContacts=0;fallbackUsed=false;roundIndex=0;firstByteAt=0L;manualPick=false;sameRouteRetries=0;frameLossRetries=0;uhdStallRestarts=0;uhdStallGuardAt=0L;uhdCollapseDowngraded=false;triedRoutes.clear();sameRouteJob?.cancel();blankChecks=0;softNotice=null;uhdNote=null;autoHopNote=null;recoveryBudget.reset();videoFailedRoutes.clear();resetAutoHopWindow();error="";recovering=false;quietRecovery=false;if(channel.id!=current.id){manualDecoderMode="auto";manualDecoderMime=null;lastVideoFormat=null;deepWarmBlockedUntil=0L;uhdPin=null};recentFailures.clear();if(channel.id!=current.id){softwareAttempts.clear();audioRecoveryAttempts.clear()};replay=null;pendingPosition=null;resumePosition=0;exhausted.clear()
+ private fun tuneChannel(channel:Channel){if(closed)return;PreviewGate.onTune();tuneContacts=0;fallbackUsed=false;roundIndex=0;firstByteAt=0L;manualPick=false;sameRouteRetries=0;frameLossRetries=0;uhdStallRestarts=0;uhdStallGuardAt=0L;uhdCollapseDowngraded=false;triedRoutes.clear();sameRouteJob?.cancel();uhdBlankJob?.cancel();softNotice=null;uhdNote=null;autoHopNote=null;recoveryBudget.reset();videoFailedRoutes.clear();resetAutoHopWindow();error="";recovering=false;quietRecovery=false;if(channel.id!=current.id){manualDecoderMode="auto";manualDecoderMime=null;lastVideoFormat=null;deepWarmBlockedUntil=0L;uhdPin=null};recentFailures.clear();if(channel.id!=current.id){softwareAttempts.clear();audioRecoveryAttempts.clear()};replay=null;pendingPosition=null;resumePosition=0;exhausted.clear()
   yieldWarm("tune")
   // 记录最近十次换台方向（只统计上下键翻台），第 3 层真播主方向按它统计。
   if(!intentionalPick)zapDirections.record(direction)
