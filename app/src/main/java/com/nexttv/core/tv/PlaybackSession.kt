@@ -207,7 +207,7 @@ class PlaybackSession(private val context:Context,initial:Channel,private val sc
  private val sourceFactory=PlaybackSourceFactory(app,transfer){id,index,replayStart->
   current.id==id&&routeIndex==index&&replay?.start==replayStart
  }
- private val preloader=PlaybackPreloader(app,resources,preloadPool,sourceFactory,::preferredRoute)
+ private val preloader=PlaybackPreloader(app,resources,preloadPool,sourceFactory,::preferredRoute,::sweeping)
  // 单槽：规范明确不做双槽；相邻台预热由 PlaybackPreloader 串行、错开 2 秒执行。
  // 4K 稳定前不预热：刚起播的超高清正在抢带宽与硬解，邻居预热会把它拖成卡顿；
  // 稳定 3 秒后由 startUhdSettle 重新拉起（预热模式为「关闭」时始终是 0）。
@@ -217,6 +217,8 @@ class PlaybackSession(private val context:Context,initial:Channel,private val sc
  private val lastGoodAt=mutableMapOf<String,Long>()
  /** 30 分钟内播成功过的线路，可以直接起播、不必再竞速。 */
  private val HEALTHY_WINDOW_MS=30*60_000L
+ // 扫台判定窗口：最后一次同向换台距今超过这个时间就不再算扫台，反方向预热恢复。
+ private val SWEEP_WINDOW_MS=15_000L
  private fun routeKey(channel:Channel,index:Int)=channel.playbackRoutes.getOrNull(index)?.healthKey.orEmpty()
  private fun aspectKey(channel:Channel,index:Int)=channel.playbackRoutes.getOrNull(index)?.healthKey?.takeIf{it.isNotBlank()}?:"${channel.id}#$index"
  private val softwareAttempts=mutableSetOf<String>()
@@ -483,6 +485,12 @@ class PlaybackSession(private val context:Context,initial:Channel,private val sc
   clearWarm();preloadPool.releaseBorrowed()
  }
  private var direction=1;private var closed=false;private var recovering=false
+ // 同向连按扫台追踪：连续 ≥2 次同向、最后一次换台在 15 s 内就算正在扫台。
+ // 扫台时预热只打主方向（见 PlaybackPreloader），把每分钟 12 次配额全用在下一台上。
+ private var sweepDir=0;private var sweepStreak=0;private var sweepAt=0L
+ private fun sweeping():Boolean{
+  return sweepStreak>=2&&android.os.SystemClock.elapsedRealtime()-sweepAt<SWEEP_WINDOW_MS
+ }
  /** 最近十次换台方向统计：第 3 层真播主方向按它选。 */
  private val zapDirections=ZapDirectionHistory()
  private var autoChannelHops=0;private var softChannelHops=0
@@ -937,7 +945,12 @@ class PlaybackSession(private val context:Context,initial:Channel,private val sc
   intentionalPick=true
   lastManualZapAt=android.os.SystemClock.elapsedRealtime();tuneChannel(channel)
  }
- private fun tuneChannel(channel:Channel){if(closed)return;PreviewGate.onTune();tuneContacts=0;fallbackUsed=false;roundIndex=0;firstByteAt=0L;manualPick=false;sameRouteRetries=0;frameLossRetries=0;uhdStallRestarts=0;uhdStallGuardAt=0L;uhdCollapseDowngraded=false;triedRoutes.clear();sameRouteJob?.cancel();uhdBlankJob?.cancel();softNotice=null;uhdNote=null;autoHopNote=null;recoveryBudget.reset();videoFailedRoutes.clear();resetAutoHopWindow();error="";recovering=false;quietRecovery=false;if(channel.id!=current.id){manualDecoderMode="auto";manualDecoderMime=null;lastVideoFormat=null;deepWarmBlockedUntil=0L;uhdPin=null};recentFailures.clear();if(channel.id!=current.id){softwareAttempts.clear();audioRecoveryAttempts.clear()};replay=null;pendingPosition=null;resumePosition=0;exhausted.clear()
+ private fun tuneChannel(channel:Channel){if(closed)return;PreviewGate.onTune()
+  // 明确选择（首页卡片/侧栏/节目单/数字键）打断扫台；上下键连按累加同向次数。
+  if(intentionalPick){sweepDir=0;sweepStreak=0}
+  else if(direction==sweepDir)sweepStreak++ else{sweepDir=direction;sweepStreak=1}
+  sweepAt=android.os.SystemClock.elapsedRealtime()
+  tuneContacts=0;fallbackUsed=false;roundIndex=0;firstByteAt=0L;manualPick=false;sameRouteRetries=0;frameLossRetries=0;uhdStallRestarts=0;uhdStallGuardAt=0L;uhdCollapseDowngraded=false;triedRoutes.clear();sameRouteJob?.cancel();uhdBlankJob?.cancel();softNotice=null;uhdNote=null;autoHopNote=null;recoveryBudget.reset();videoFailedRoutes.clear();resetAutoHopWindow();error="";recovering=false;quietRecovery=false;if(channel.id!=current.id){manualDecoderMode="auto";manualDecoderMime=null;lastVideoFormat=null;deepWarmBlockedUntil=0L;uhdPin=null};recentFailures.clear();if(channel.id!=current.id){softwareAttempts.clear();audioRecoveryAttempts.clear()};replay=null;pendingPosition=null;resumePosition=0;exhausted.clear()
   yieldWarm("tune")
   // 记录最近十次换台方向（只统计上下键翻台），第 3 层真播主方向按它统计。
   if(!intentionalPick)zapDirections.record(direction)

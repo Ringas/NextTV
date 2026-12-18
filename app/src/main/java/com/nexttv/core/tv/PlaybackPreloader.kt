@@ -29,6 +29,8 @@ internal class PlaybackPreloader(
  private val preloadPool: DataPreloadPool,
  private val sourceFactory: PlaybackSourceFactory,
  private val preferredRoute: (Channel) -> Int,
+ /** 用户正在同向连按扫台（见 PlaybackSession.sweeping）：反方向预热一律跳过。 */
+ private val sweepActive: () -> Boolean = { false },
 ) {
  private val budget=PreheatBudget(window=GatewayContactBudget.window)
  /** 真播层用的小缓冲：只验证能出首帧，不抢当前频道的带宽。 */
@@ -52,6 +54,8 @@ internal class PlaybackPreloader(
   var deepPrimaryAt=0L
   var deepSecondaryAt=0L
   var lastNeighborActionAt=0L
+  // 扫台跳过反方向只记一次：每个 tick 都打会把 logcat 刷满。
+  var sweepNoted=false
   while(currentCoroutineContext().isActive&&stillCurrent()&&app.prefs.preloadMode==mode){
    // 网关刚 429/503 过：先安静等冷却结束，并在预算里记账（真播并发减半）。
    if(GatewayCooldown.cooling()){
@@ -110,7 +114,14 @@ internal class PlaybackPreloader(
     }
    }
    // 第 2 层（反方向）：与主方向至少错开 2 秒，串行不并发。
-   if(manifestOpposite!=null&&PreheatPolicy.manifestOppositeDue(SystemClock.elapsedRealtime()-tunedAt)&&
+   // 连按扫台时不做反方向：用户正一路往下走、不会回头，那一次接触 100% 浪费，
+   // 而每分钟 12 次配额恰好被它吃掉一半。实测扫台：每台双向各 1 次，扫到第 6 个台
+   // used=12 撞顶，之后连主方向预热都被拒，第 7 台掉回 1.7 s 冷启（hit=0）。
+   // 只留主方向，同样的配额能覆盖 12 台，正好跟上扫台速度。停手 15 s 后自动恢复双向。
+   val sweep=sweepActive()
+   if(sweep&&!sweepNoted&&manifestOpposite!=null){sweepNoted=true
+    runCatching{android.util.Log.i("ZapPreheat","layer=skip-opposite reason=sweep ch=${settledChannels[manifestOpposite].name} used=${budget.contactsLastMinute()}")}}
+   if(!sweep&&manifestOpposite!=null&&PreheatPolicy.manifestOppositeDue(SystemClock.elapsedRealtime()-tunedAt)&&
     (manifestOppositeAt==0L||SystemClock.elapsedRealtime()-manifestOppositeAt>=refreshMs)){
     if(!awaitNeighborGap(lastNeighborActionAt,stillCurrent))return
     val actionAt=SystemClock.elapsedRealtime()
