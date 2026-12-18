@@ -1102,6 +1102,11 @@ class PlaybackSession(private val context:Context,initial:Channel,private val sc
   val reuse=reusePristine||(reuseEligible&&old!=null&&(retargetInFlight||forceReuse))
   retargetInFlight=false
   val cached=if(replay==null&&decoderPreferences.defaultSelection)preloadPool.take(channel.id,index)else null
+  // 命中诊断：命中失败要么是池里根本没有，要么是池里有但线路号对不上（见 ZapPreheat）。
+  if(cached==null&&replay==null)runCatching{
+   val why=preloadPool.existing(channel.id)?.let{"route=${it.routeIndex} failed=${it.failed} ready=${it.ready}"}?:"absent"
+   android.util.Log.i("ZapPreheat","layer=miss ch=${channel.name} want=$index pool=$why")
+  }
   val target=if(reuse){if(!reusePristine)retargetReuses++;checkNotNull(old)} else makePlayer()
   activePlayer=target;surfaceHasFrame=false
   resetFrameRateEstimate()
