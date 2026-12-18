@@ -1206,7 +1206,10 @@ class PlaybackSession(private val context:Context,initial:Channel,private val sc
   // A238：解码配置没变就把旧实例交给新台，不再重建。isReleased 防住已释放实例。
   val wantRoute=if(decoderContext.isBlank())null else routeKey(current,routeIndex)
   val wantKey=PlayerBuildKey(decoderPreferences,videoPinSize,onEmulator,wantRoute?.let{decoderHistory.discouraged(it)}?:emptySet())
-  val softReuse=!reuse&&old!=null&&old===activePlayer&&!old.isReleased&&builtKey!=null&&builtKey==wantKey
+  // A 项的主路径也受热调开关管：`nexttv_reuse_player 0` 时连"解码配置没变"的复用也关掉，
+  // 这样才是一份能对照的开关；否则开关只挡住了 forceReuse，A 照样在跑。
+  val softReuse=!reuse&&old!=null&&old===activePlayer&&!old.isReleased&&builtKey!=null&&builtKey==wantKey&&
+   PerfTuning.bool("reuse_player",true)
   if(softReuse)softReuses++
   val target=if(reuse){if(!reusePristine)retargetReuses++;checkNotNull(old)} else if(softReuse){checkNotNull(old)} else makePlayer()
   activePlayer=target;surfaceHasFrame=false
