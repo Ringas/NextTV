@@ -213,6 +213,10 @@ class PlaybackSession(private val context:Context,initial:Channel,private val sc
  // 稳定 3 秒后由 startUhdSettle 重新拉起（预热模式为「关闭」时始终是 0）。
  private val warmSlots get()=if(app.prefs.preloadMode==0||uhdSettling)0 else 1
  private val lastGoodRoutes=mutableMapOf<String,String>()
+ /** lastGoodRoutes 的时间戳（elapsedRealtime），用来判断这条"上次成功"还新不新。 */
+ private val lastGoodAt=mutableMapOf<String,Long>()
+ /** 30 分钟内播成功过的线路，可以直接起播、不必再竞速。 */
+ private val HEALTHY_WINDOW_MS=30*60_000L
  private fun routeKey(channel:Channel,index:Int)=channel.playbackRoutes.getOrNull(index)?.healthKey.orEmpty()
  private fun aspectKey(channel:Channel,index:Int)=channel.playbackRoutes.getOrNull(index)?.healthKey?.takeIf{it.isNotBlank()}?:"${channel.id}#$index"
  private val softwareAttempts=mutableSetOf<String>()
@@ -679,7 +683,7 @@ class PlaybackSession(private val context:Context,initial:Channel,private val sc
   runCatching{probe{done->if(!result.isCompleted)result.complete(done)}}
   return withTimeoutOrNull(UhdBlankGuard.PROBE_TIMEOUT_MS){result.await()}?:false
  }
- private fun markFirstFrame(target:ExoPlayer,serial:Int){if(closed||serial!=tuneSerial||rendered)return;manualPick=false;rendered=true;failureInfo=null;surfaceHasFrame=true;error="";uhdNote=null;autoHopNote=null;softNotice=null;recovering=false;quietRecovery=false;recordVideoAspect(target.videoSize.width,target.videoSize.height,target.videoSize.pixelWidthHeightRatio);quietRecovery=false;currentRoute?.let(RouteHealth::markPlaybackSuccess);RouteFailureJournal.clear(routeKey(current,routeIndex));recentFailures.clear();recoveryBudget.pause();lastVideoFormat=target.videoFormat;target.videoFormat?.let{decoderHistory.success(routeKey(current,routeIndex),it.sampleMimeType.orEmpty(),decoderName)};lastGoodRoutes[current.id]=routeKey(current,routeIndex);preloadPool.releaseBorrowed();val frameNow=android.os.SystemClock.elapsedRealtime();firstFrameAt=frameNow;firstFrameMs=frameNow-tuneStarted;RouteTiming.record(routeKey(current,routeIndex),(firstByteAt-tuneStarted).coerceAtLeast(0),firstFrameMs,true);runCatching{android.util.Log.w("ZapStat","ch=${current.number} ${current.name} ff=$firstFrameMs pull=$startupPullMillis dec=$startupDecodeMillis hit=${if(tuneWarmHit)1 else 0} ready=${if(tuneWarmReady)1 else 0} res=${videoWidth}x${videoHeight} route=$routeIndex routeN=${current.playbackRoutes.size} pl=${if(manifestAt>tuneStarted)manifestAt-tuneStarted else -1} seg=${if(firstSegmentAt>tuneStarted)firstSegmentAt-tuneStarted else -1} hdr=${displayHdrLabel(context)} srcColor=${colorInfoLogLabel(target.videoFormat?.colorInfo)} uiDisp=${currentDisplayModeLabel(context)} pcm=${if(pcmForced)1 else 0} devpcm=${if(AudioOutputPolicy.shouldForcePcm(context))1 else 0} uhd=${if(videoPinSize!=null)1 else 0} reuse=${if(tuneReused)1 else 0}")};startUhdBlankGuard(serial);timeoutJob?.cancel();loadingJob?.cancel();loading=false;stableJob?.cancel();stableJob=scope.launch{delay(30000);if(!closed&&serial==tuneSerial&&target.isPlaying){exhausted.clear();recoveryBudget.reset();videoFailedRoutes.clear();resetAutoHopWindow();recovery.reset(routeIndex);replayRecovery.reset(replayRoutes().indexOf(routeIndex))}};warmJob?.cancel()
+ private fun markFirstFrame(target:ExoPlayer,serial:Int){if(closed||serial!=tuneSerial||rendered)return;manualPick=false;rendered=true;failureInfo=null;surfaceHasFrame=true;error="";uhdNote=null;autoHopNote=null;softNotice=null;recovering=false;quietRecovery=false;recordVideoAspect(target.videoSize.width,target.videoSize.height,target.videoSize.pixelWidthHeightRatio);quietRecovery=false;currentRoute?.let(RouteHealth::markPlaybackSuccess);RouteFailureJournal.clear(routeKey(current,routeIndex));recentFailures.clear();recoveryBudget.pause();lastVideoFormat=target.videoFormat;target.videoFormat?.let{decoderHistory.success(routeKey(current,routeIndex),it.sampleMimeType.orEmpty(),decoderName)};lastGoodRoutes[current.id]=routeKey(current,routeIndex);lastGoodAt[current.id]=android.os.SystemClock.elapsedRealtime();preloadPool.releaseBorrowed();val frameNow=android.os.SystemClock.elapsedRealtime();firstFrameAt=frameNow;firstFrameMs=frameNow-tuneStarted;RouteTiming.record(routeKey(current,routeIndex),(firstByteAt-tuneStarted).coerceAtLeast(0),firstFrameMs,true);runCatching{android.util.Log.w("ZapStat","ch=${current.number} ${current.name} ff=$firstFrameMs pull=$startupPullMillis dec=$startupDecodeMillis hit=${if(tuneWarmHit)1 else 0} ready=${if(tuneWarmReady)1 else 0} res=${videoWidth}x${videoHeight} route=$routeIndex routeN=${current.playbackRoutes.size} pl=${if(manifestAt>tuneStarted)manifestAt-tuneStarted else -1} seg=${if(firstSegmentAt>tuneStarted)firstSegmentAt-tuneStarted else -1} hdr=${displayHdrLabel(context)} srcColor=${colorInfoLogLabel(target.videoFormat?.colorInfo)} uiDisp=${currentDisplayModeLabel(context)} pcm=${if(pcmForced)1 else 0} devpcm=${if(AudioOutputPolicy.shouldForcePcm(context))1 else 0} uhd=${if(videoPinSize!=null)1 else 0} reuse=${if(tuneReused)1 else 0}")};startUhdBlankGuard(serial);timeoutJob?.cancel();loadingJob?.cancel();loading=false;stableJob?.cancel();stableJob=scope.launch{delay(30000);if(!closed&&serial==tuneSerial&&target.isPlaying){exhausted.clear();recoveryBudget.reset();videoFailedRoutes.clear();resetAutoHopWindow();recovery.reset(routeIndex);replayRecovery.reset(replayRoutes().indexOf(routeIndex))}};warmJob?.cancel()
    if(uhd){
     // 4K 稳定前一格预热都不发：只清池 + 起稳定计时，3 秒后由 startUhdSettle 拉起。
     // 稳定后仍只做清单层（warm() 传 shallowOnly=uhd），不做真播探针。
@@ -944,16 +948,22 @@ class PlaybackSession(private val context:Context,initial:Channel,private val sc
   val tier=preferredTier(channel)
   val now=android.os.SystemClock.elapsedRealtime()
   val cached=RouteRaceCache.best(channel.id,now)?.takeIf{it in tier}
+  // B（2026-12-18）：本会话里这个频道已经真出过画，且记录还在 30 分钟内 —— 直接起播。
+  // 竞速要并发碰 2 条线路，等于用 2 次网关接触换一个「我们其实已经知道」的答案。
+  // 记录过期、线路被判死、画质档变了，都照旧走竞速，不做无条件跳过。
+  val healthyIndex=lastGoodAt[channel.id]?.takeIf{now-it<=HEALTHY_WINDOW_MS}
+   ?.let{tier.firstOrNull{i->routeKey(channel,i)==lastGoodRoutes[channel.id]&&RouteHealth.isAvailable(channel.playbackRoutes[i])}}
+  if(healthyIndex!=null)runCatching{android.util.Log.i("ZapRace","skip ch=${channel.number} ${channel.name} reason=healthy route=$healthyIndex")}
   val candidates=preRaceCandidates(channel,tier)
   // 三层分工：第 1 层事前竞速 + 第 2 层轻度预热 + 第 3 层深度预热。
   // 4K 只接入到第 2 层（1+2 层，不做第 3 层真播）；非 4K 三层全接入。
-  val raceEligible=replay==null&&candidates.size>=2&&cached==null&&
+  val raceEligible=replay==null&&candidates.size>=2&&cached==null&&healthyIndex==null&&
    PreheatPolicy.raceAllowed(isUhdChannel(channel))&&
    !RouteRaceCache.isMuted(channel.id,now)&&!GatewayCooldown.cooling()
   // 竞速探测与预热共用全局每分钟 12 次接触额度；余额不够就退回直接起播。
   val canRace=raceEligible&&GatewayContactBudget.tryReserve(candidates.size,now)
   if(!canRace){
-   val index=cached?:preferredRoute(channel)
+   val index=cached?:healthyIndex?:preferredRoute(channel)
    recovery.reset(index);attempt(channel,index)
    return
   }
