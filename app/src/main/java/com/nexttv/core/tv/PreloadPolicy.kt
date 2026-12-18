@@ -4,6 +4,8 @@ internal object PreloadPolicy {
  const val MAX_CHANNELS=3
  const val MAX_ROUTES=3
  const val ATTEMPT_TIMEOUT_MS=4_000L
+ /** 深度加载探针（[PlaybackPreloader.deepLoadProbe]）单独给更长的窗口。 */
+ const val DEEP_ATTEMPT_TIMEOUT_MS=12_000L
  const val DIRECTION_TIMEOUT_MS=14_000L
  const val SHALLOW_TIMEOUT_MS=8_000L
  /** 第 3 层真播到首帧的耐心上限。 */
