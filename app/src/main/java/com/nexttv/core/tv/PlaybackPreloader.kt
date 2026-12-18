@@ -129,9 +129,13 @@ internal class PlaybackPreloader(
    // 而每分钟 12 次配额恰好被它吃掉一半。实测扫台：每台双向各 1 次，扫到第 6 个台
    // used=12 撞顶，之后连主方向预热都被拒，第 7 台掉回 1.7 s 冷启（hit=0）。
    // 只留主方向，同样的配额能覆盖 12 台，正好跟上扫台速度。停手 15 s 后自动恢复双向。
-   if(sweep&&!sweepNoted&&manifestOpposite!=null){sweepNoted=true
+   // mode=3「上下台」是用户明确要的双向，扫台时也保留反方向——代价是同样配额只能
+   // 覆盖一半的台数，这是 12 次/分钟的硬上限决定的，属于设置本身的取舍。
+   // mode=1/2 只会往一个方向看，扫台时那次反方向 100% 浪费，跳过。
+   val sweepSkipOpposite=sweep&&mode!=3
+   if(sweepSkipOpposite&&!sweepNoted&&manifestOpposite!=null){sweepNoted=true
     runCatching{android.util.Log.i("ZapPreheat","layer=skip-opposite reason=sweep ch=${settledChannels[manifestOpposite].name} used=${budget.contactsLastMinute()}")}}
-   if(!sweep&&manifestOpposite!=null&&PreheatPolicy.manifestOppositeDue(SystemClock.elapsedRealtime()-tunedAt)&&
+   if(!sweepSkipOpposite&&manifestOpposite!=null&&PreheatPolicy.manifestOppositeDue(SystemClock.elapsedRealtime()-tunedAt)&&
     (manifestOppositeAt==0L||SystemClock.elapsedRealtime()-manifestOppositeAt>=refreshMs)){
     if(!awaitNeighborGap(lastNeighborActionAt,stillCurrent))return
     val actionAt=SystemClock.elapsedRealtime()
