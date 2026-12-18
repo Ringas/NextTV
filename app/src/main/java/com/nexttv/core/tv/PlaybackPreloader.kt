@@ -118,7 +118,9 @@ internal class PlaybackPreloader(
     warmOne(channel,deep=false,stillCurrent,manifestOnly)
    }
    // 第 3 层：真播到首帧。4K 当前台/4K 邻居都只留清单层，永不进这里。
-   if(!shallowOnly&&!currentUhd&&budget.canStartDeep()){
+   // deepQuiet：连按浏览期间不启动——探针只写耗时账本，对下一次换台没有加速，
+   // 却要占掉一次接触配额；第 2 层此刻正需要配额，否则后续频道全变冷启。
+   if(!shallowOnly&&!currentUhd&&PreheatPolicy.deepQuiet(dwell)&&budget.canStartDeep()){
     val primaryChannel=primary?.let{settledChannels[it.index]}
     if(primaryChannel!=null&&deepPrimaryAt==0L&&PreheatPolicy.deepPrimaryDue(SystemClock.elapsedRealtime()-tunedAt)&&
      PreheatPolicy.deepAllowed(isUhd(primaryChannel))){

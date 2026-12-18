@@ -33,6 +33,15 @@ internal object PreheatPolicy {
  const val DEEP_PRIMARY_AT_MS=8_000L
  /** 第 3 层次方向：真播到首帧。 */
  const val DEEP_SECONDARY_AT_MS=20_000L
+ /**
+  * 第 3 层只在"停稳"之后才启动：低于这个停留时长一律让路给第 2 层。
+  *
+  * 真播探针要建解码器、拉一段真实分片、跑满首帧，结果只写线路耗时账本，
+  * **不进缓存池、对下一次换台没有加速**；但它每分钟占一次接触配额。用户在
+  * 连按浏览时正是第 2 层最需要配额的时刻（浅预热 2 秒发起、反方向 4 秒发起），
+  * 探针插进来只会把配额提前打满，后续频道全变冷启。
+  */
+ const val DEEP_QUIET_DWELL_MS=15_000L
  /** 调度粒度，用于跨边界时对齐。 */
  const val TICK_MS=500L
 
@@ -71,6 +80,9 @@ internal object PreheatPolicy {
 
  /** 次方向真播层是否到期。 */
  fun deepSecondaryDue(dwellMs:Long)=dwellMs>=DEEP_SECONDARY_AT_MS
+
+ /** 已经停稳，可以让第 3 层去占一次接触配额。 */
+ fun deepQuiet(dwellMs:Long)=dwellMs>=DEEP_QUIET_DWELL_MS
 
  /**
    * 第 3 层深度预热（真播到首帧）4K 不接入：超高清一路就吃掉大半带宽，
