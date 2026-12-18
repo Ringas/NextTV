@@ -195,7 +195,10 @@ internal class PlaybackPreloader(
    if(com.nexttv.StreamFormatGuard.isSuspect(routes[index].url))continue
    // 缓存里已经就绪且没过期：直接命中，不再打上游、不再记一次接触。
    preloadPool.existing(channel.id)?.let{existing->
-    if(!existing.failed&&existing.ready&&existing.routeIndex==index)return true
+    // 已就绪就不再重建，哪怕线路号不同：重建要再打一次上游、再记一次接触，
+    // 而实测 10 秒一换时每分钟 12 次配额正好被这种重建吃满，导致反向换台全冷启。
+    // 线路号不一致由换台侧 adopt-alt 兜住——就绪的源总比冷启快。
+    if(!existing.failed&&existing.ready)return true
     runCatching{android.util.Log.i("ZapPreheat","layer=rebuild ch=${channel.name} route=${index+1} pool=route=${existing.routeIndex} failed=${existing.failed} ready=${existing.ready}")}
    }
    if(!budget.acquire(channel.id,SystemClock.elapsedRealtime()))return false
