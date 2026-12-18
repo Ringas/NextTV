@@ -33,7 +33,15 @@ internal fun displayHdrLabel(context: Context): String {
     return labels.joinToString("/").ifEmpty { "none" }
 }
 
-/** 当前物理显示输出模式（如 3840x2160@60），用于日志与播放详情的「屏幕输出」。 */
+/**
+ * 当前 Android UI 层显示模式（如 1920x1080@60），仅用于日志 uiDisp 与播放详情的「UI 模式」。
+ *
+ * 它 **不代表视频输出分辨率**：TCL/MTK 这类机型面板是 4K（vendor.display-size=3840x2160），
+ * 但 DisplayManager 只暴露 1080p 模式，4K 视频由厂商 video plane 直接送屏（HWC overlay），
+ * 绕开 GPU 合成。实测证据：播放 4K 时 UI 仍是 1920x1080，而 SurfaceFlinger 里视频层
+ * geomBufferSize=[0 0 3840 2160]、composition type=DEVICE、surface frameRate=50。
+ * 所以看到 1080p 不要当成「4K 没生效」或「画面不清晰」。
+ */
 internal fun currentDisplayModeLabel(context: Context): String {
     val mode = runCatching {
         (context.getSystemService(Context.DISPLAY_SERVICE) as? DisplayManager)

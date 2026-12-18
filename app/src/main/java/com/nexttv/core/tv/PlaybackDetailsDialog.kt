@@ -126,6 +126,7 @@ private data class DetailSnapshot(
 @Composable
 internal fun PlaybackDetailsDialog(engine: PlaybackSession, onDismiss: () -> Unit) {
     val hostView = LocalView.current
+    // UI 层模式，不是视频输出分辨率：4K 走厂商 video plane/overlay 直出面板，不经过这层。
     val displayLabel = hostView.display?.mode?.let { mode ->
         "${mode.physicalWidth}×${mode.physicalHeight} · ${mode.refreshRate.toInt()}"
     } ?: "—"
@@ -743,7 +744,7 @@ private fun PlaybackSession.detailSnapshot(displayLabel: String): DetailSnapshot
         "运行环境",
         listOf(
             FactRow(Fact("源色彩", sourceColor), Fact("渲染", playbackRenderHostLabel(aspect, uhd, decodedSoftware))),
-            FactRow(Fact("屏幕输出", displayLabel), Fact("屏幕HDR", displayHdrCapability)),
+            FactRow(Fact("UI 模式", displayLabel), Fact("屏幕HDR", displayHdrCapability)),
             FactRow(Fact("设备", Build.SUPPORTED_ABIS.firstOrNull() ?: "—"), Fact("播放器", "ExoPlayer ${MediaLibraryInfo.VERSION}")),
         ),
     )
