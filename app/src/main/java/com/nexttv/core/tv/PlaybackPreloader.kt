@@ -29,8 +29,12 @@ internal class PlaybackPreloader(
  private val preloadPool: DataPreloadPool,
  private val sourceFactory: PlaybackSourceFactory,
  private val preferredRoute: (Channel) -> Int,
- /** 用户正在同向连按扫台（见 PlaybackSession.sweeping）：反方向预热一律跳过。 */
- private val sweepActive: () -> Boolean = { false },
+ /**
+  * 实时扫台方向：null=没在扫台，±1=用户此刻连按的方向。
+  * 不能复用 warm() 的 direction 参数——那是「最近十次换台统计」的主导方向，
+  * 里面还留着上一段反过来按的旧票，扫台时会把预热打到反方向（实测 UP 扫台命中 1/7）。
+  */
+ private val sweepDirection: () -> Int? = { null },
 ) {
  private val budget=PreheatBudget(window=GatewayContactBudget.window)
  /** 真播层用的小缓冲：只验证能出首帧，不抢当前频道的带宽。 */
@@ -74,7 +78,14 @@ internal class PlaybackPreloader(
    val dwell=now-tunedAt
    // 停不满触发时长：什么都不做，只等下一个边界（不忙等）。
    if(!PreheatPolicy.manifestDue(dwell)){delay(PreheatPolicy.untilNextBoundary(dwell));continue}
-   val plan=PreloadPolicy.plan(settledChannels.size,settledIndex,direction,mode)
+   // 扫台时按实测方向出计划。mode 1/2 是用户设的「我通常往哪看」，可一旦他此刻
+   // 正往相反方向连扫，按设置预热的那台他根本不会去：实测 UP 连扫 7 个台，
+   // 预热全打在 +1 方向，命中 1/7、首帧 745–1684 ms（同源 DOWN 扫台是 13/13、150–590 ms）。
+   // 这里临时按 mode=3（跟随传入方向）跑计划，不改变设置本身。
+   val liveSweep=sweepDirection()
+   val sweep=liveSweep!=null
+   val plan=PreloadPolicy.plan(
+    settledChannels.size,settledIndex,liveSweep?:direction,if(sweep&&mode!=3)3 else mode)
    if(plan.isEmpty())return
    val primary=plan.firstOrNull{it.slot==0}
    val opposite=plan.firstOrNull{it.slot==1}
@@ -118,7 +129,6 @@ internal class PlaybackPreloader(
    // 而每分钟 12 次配额恰好被它吃掉一半。实测扫台：每台双向各 1 次，扫到第 6 个台
    // used=12 撞顶，之后连主方向预热都被拒，第 7 台掉回 1.7 s 冷启（hit=0）。
    // 只留主方向，同样的配额能覆盖 12 台，正好跟上扫台速度。停手 15 s 后自动恢复双向。
-   val sweep=sweepActive()
    if(sweep&&!sweepNoted&&manifestOpposite!=null){sweepNoted=true
     runCatching{android.util.Log.i("ZapPreheat","layer=skip-opposite reason=sweep ch=${settledChannels[manifestOpposite].name} used=${budget.contactsLastMinute()}")}}
    if(!sweep&&manifestOpposite!=null&&PreheatPolicy.manifestOppositeDue(SystemClock.elapsedRealtime()-tunedAt)&&

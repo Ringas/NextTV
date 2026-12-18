@@ -207,7 +207,7 @@ class PlaybackSession(private val context:Context,initial:Channel,private val sc
  private val sourceFactory=PlaybackSourceFactory(app,transfer){id,index,replayStart->
   current.id==id&&routeIndex==index&&replay?.start==replayStart
  }
- private val preloader=PlaybackPreloader(app,resources,preloadPool,sourceFactory,::preferredRoute,::sweeping)
+ private val preloader=PlaybackPreloader(app,resources,preloadPool,sourceFactory,::preferredRoute,::sweepDirection)
  // 单槽：规范明确不做双槽；相邻台预热由 PlaybackPreloader 串行、错开 2 秒执行。
  // 4K 稳定前不预热：刚起播的超高清正在抢带宽与硬解，邻居预热会把它拖成卡顿；
  // 稳定 3 秒后由 startUhdSettle 重新拉起（预热模式为「关闭」时始终是 0）。
@@ -488,8 +488,10 @@ class PlaybackSession(private val context:Context,initial:Channel,private val sc
  // 同向连按扫台追踪：连续 ≥2 次同向、最后一次换台在 15 s 内就算正在扫台。
  // 扫台时预热只打主方向（见 PlaybackPreloader），把每分钟 12 次配额全用在下一台上。
  private var sweepDir=0;private var sweepStreak=0;private var sweepAt=0L
- private fun sweeping():Boolean{
-  return sweepStreak>=2&&android.os.SystemClock.elapsedRealtime()-sweepAt<SWEEP_WINDOW_MS
+ /** 正在扫台就返回当前连按方向（±1），否则 null。 */
+ private fun sweepDirection():Int?{
+  val live=sweepStreak>=2&&android.os.SystemClock.elapsedRealtime()-sweepAt<SWEEP_WINDOW_MS
+  return if(live)direction else null
  }
  /** 最近十次换台方向统计：第 3 层真播主方向按它选。 */
  private val zapDirections=ZapDirectionHistory()
