@@ -1101,7 +1101,18 @@ class PlaybackSession(private val context:Context,initial:Channel,private val sc
   // 不再「新建一只 player + 再打一次网关」——那是把一次 503 放大成三次的原因。
   val reuse=reusePristine||(reuseEligible&&old!=null&&(retargetInFlight||forceReuse))
   retargetInFlight=false
-  val cached=if(replay==null&&decoderPreferences.defaultSelection)preloadPool.take(channel.id,index)else null
+  val cached0=if(replay==null&&decoderPreferences.defaultSelection)preloadPool.take(channel.id,index)else null
+  // 线路号对不上、但条目已经就绪：换台首选的线路在预热之后被账本改了（第 3 层
+  // 刚测完首帧、或上一次换台记了耗时），按线路号硬匹配就会把一个准备好的源丢掉，
+  // 只能冷启一遍——实测 CCTV12 就是这样多花 0.7 秒。就绪优先，并同步 routeIndex。
+  var cached=cached0
+  if(cached==null&&replay==null&&decoderPreferences.defaultSelection){
+   preloadPool.existing(channel.id)?.takeIf{!it.failed&&it.ready&&it.routeIndex!=index}?.let{alt->
+    val got=preloadPool.take(channel.id,alt.routeIndex)
+    if(got!=null){cached=got;routeIndex=got.routeIndex
+     runCatching{android.util.Log.i("ZapPreheat","layer=adopt-alt ch=${channel.name} want=$index got=${got.routeIndex}")}}
+   }
+  }
   // 命中诊断：命中失败要么是池里根本没有，要么是池里有但线路号对不上（见 ZapPreheat）。
   if(cached==null&&replay==null)runCatching{
    val why=preloadPool.existing(channel.id)?.let{"route=${it.routeIndex} failed=${it.failed} ready=${it.ready}"}?:"absent"
