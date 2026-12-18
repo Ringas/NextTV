@@ -1025,11 +1025,23 @@ class PlaybackSession(private val context:Context,initial:Channel,private val sc
   // 多线路里常混着 2160p/1080p/720p：先把范围收在最高清晰度那一档，
   // 再在档内用预热/历史/竞速结果挑最快的，不能用画质换速度。
   val tier=preferredTier(channel)
-  return preloadPool.routeIndex(channel.id)?.takeIf{it in tier}
-   ?:RouteRaceCache.best(channel.id)?.takeIf{it in tier}
-   ?:tier.firstOrNull{routeKey(channel,it)==lastGoodRoutes[channel.id]}
-   ?:tier.firstOrNull{decoderHistory.hasSuccess(routeKey(channel,it))}
-   ?:tier.first()
+  val fromPool=preloadPool.routeIndex(channel.id)?.takeIf{it in tier}
+  val fromRace=RouteRaceCache.best(channel.id)?.takeIf{it in tier}
+  val fromGood=tier.firstOrNull{routeKey(channel,it)==lastGoodRoutes[channel.id]}
+  val fromDec=tier.firstOrNull{decoderHistory.hasSuccess(routeKey(channel,it))}
+  val (picked,src)=when{
+   fromPool!=null->fromPool to "pool"
+   fromRace!=null->fromRace to "race"
+   fromGood!=null->fromGood to "good"
+   fromDec!=null->fromDec to "dec"
+   else->tier.first() to "order"
+  }
+  // 多线路频道才打，单线路没有"选"可言。这一行回答"这条线是谁定的"，
+  // 排查起播慢时先看它，能立刻区分是预热/竞速/历史/表序哪一环出了结论。
+  // 注意：历史首帧加权（TTFF）验证过一版、无收益已撤，别再重走，理由见 HANDOFF 文档。
+  if(tier.size>=2)runCatching{android.util.Log.i("ZapRoute",
+   "pick ch=${channel.number} ${channel.name} route=$picked src=$src tier=$tier")}
+  return picked
  }
  /**
   * 最高档。可疑线路只影响「档内先试哪条」，**不再整档降级**：
