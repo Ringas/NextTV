@@ -157,7 +157,16 @@ class PlaybackSession(private val context:Context,initial:Channel,private val sc
   if(width>0&&height>0){
    videoWidth=width;videoHeight=height
    videoAspect=width*ratio.coerceAtLeast(0f)/height
+   val wasUhd=uhd
    uhd=isUhdVideo(width,height)
+   // 尺寸一确认是超高清就立刻停掉已经跑起来的预热：warm() 可能在视频尺寸回调
+   // 到达之前就按普通分辨率发出去了（实测 4K 台 dwell=2.19s 就已经在预热邻台）。
+   if(!wasUhd&&uhd&&!uhdSettled){
+    runCatching{android.util.Log.w("ZapUhd","enter uhd ${width}x$height → warm paused")}
+    yieldWarm("uhd")
+    clearWarm()
+    startUhdSettle(player,tuneSerial)
+   }
    // 报出非超高清尺寸 = 这台设备这一路确实放出画了，之前那句「不支持超高清」作废。
    if(!uhd&&uhdNote!=null)uhdNote=null
    // A103：超高清尺寸一旦确认就钉住；这条线路明确报出 <1440p 才松手。
@@ -202,7 +211,9 @@ class PlaybackSession(private val context:Context,initial:Channel,private val sc
  }
  private val preloader=PlaybackPreloader(app,resources,preloadPool,sourceFactory,::preferredRoute)
  // 单槽：规范明确不做双槽；相邻台预热由 PlaybackPreloader 串行、错开 2 秒执行。
- private val warmSlots get()=if(app.prefs.preloadMode==0)0 else 1
+ // 4K 稳定前不预热：刚起播的超高清正在抢带宽与硬解，邻居预热会把它拖成卡顿；
+ // 稳定 3 秒后由 startUhdSettle 重新拉起（预热模式为「关闭」时始终是 0）。
+ private val warmSlots get()=if(app.prefs.preloadMode==0||uhdSettling)0 else 1
  private val lastGoodRoutes=mutableMapOf<String,String>()
  private fun routeKey(channel:Channel,index:Int)=channel.playbackRoutes.getOrNull(index)?.healthKey.orEmpty()
  private fun aspectKey(channel:Channel,index:Int)=channel.playbackRoutes.getOrNull(index)?.healthKey?.takeIf{it.isNotBlank()}?:"${channel.id}#$index"
@@ -562,17 +573,25 @@ class PlaybackSession(private val context:Context,initial:Channel,private val sc
   /** 首帧只结算一次。三条独立信号（Player.Listener、AnalyticsListener、看门狗状态判定）
    *  都进来，任何一路送到就算已出画——实测过播放器已经在播、会话却收不到首帧回调，
    *  30 秒后被看门狗误判超时并自动跳台。 */
+  /** 4K 起播后先静默 UHD_SETTLE_MS，再让预热接管：这 3 秒正是解码器与带宽最紧的时候。
+   *  条件不满足（还在缓冲、已经换台、退到后台）就不置位，等下一次 READY 重新计时。 */
+  private fun startUhdSettle(target:ExoPlayer,serial:Int){
+   uhdSettled=false;uhdSettleJob?.cancel()
+   uhdSettleJob=scope.launch{
+    delay(UHD_SETTLE_MS)
+    val ok=!(closed||serial!=tuneSerial||!uhd||!rendered||!foreground||!target.isPlaying)
+    runCatching{android.util.Log.w("ZapUhd","settle ch=${current.name} ok=$ok uhd=$uhd rendered=$rendered fg=$foreground playing=${target.isPlaying}")}
+    if(!ok)return@launch
+    uhdSettled=true
+    if(warmSlotCount>0&&warmJob?.isActive!=true)warmJob=scope.launch{delay(150);warm()}
+   }
+  }
   private fun markFirstFrame(target:ExoPlayer,serial:Int){if(closed||serial!=tuneSerial||rendered)return;manualPick=false;rendered=true;failureInfo=null;surfaceHasFrame=true;error="";uhdNote=null;autoHopNote=null;softNotice=null;recovering=false;quietRecovery=false;recordVideoAspect(target.videoSize.width,target.videoSize.height,target.videoSize.pixelWidthHeightRatio);quietRecovery=false;currentRoute?.let(RouteHealth::markPlaybackSuccess);RouteFailureJournal.clear(routeKey(current,routeIndex));recentFailures.clear();recoveryBudget.pause();lastVideoFormat=target.videoFormat;target.videoFormat?.let{decoderHistory.success(routeKey(current,routeIndex),it.sampleMimeType.orEmpty(),decoderName)};lastGoodRoutes[current.id]=routeKey(current,routeIndex);preloadPool.releaseBorrowed();val frameNow=android.os.SystemClock.elapsedRealtime();firstFrameAt=frameNow;firstFrameMs=frameNow-tuneStarted;RouteTiming.record(routeKey(current,routeIndex),(firstByteAt-tuneStarted).coerceAtLeast(0),firstFrameMs,true);runCatching{android.util.Log.w("ZapStat","ch=${current.number} ${current.name} ff=$firstFrameMs pull=$startupPullMillis dec=$startupDecodeMillis hit=${if(tuneWarmHit)1 else 0} ready=${if(tuneWarmReady)1 else 0} res=${videoWidth}x${videoHeight} route=$routeIndex routeN=${current.playbackRoutes.size} pl=${if(manifestAt>tuneStarted)manifestAt-tuneStarted else -1} seg=${if(firstSegmentAt>tuneStarted)firstSegmentAt-tuneStarted else -1} hdr=${displayHdrLabel(context)} srcColor=${colorInfoLogLabel(target.videoFormat?.colorInfo)} dispMode=${currentDisplayModeLabel(context)} pcm=${if(pcmForced)1 else 0} devpcm=${if(AudioOutputPolicy.shouldForcePcm(context))1 else 0} uhd=${if(videoPinSize!=null)1 else 0}")};timeoutJob?.cancel();loadingJob?.cancel();loading=false;stableJob?.cancel();stableJob=scope.launch{delay(30000);if(!closed&&serial==tuneSerial&&target.isPlaying){exhausted.clear();recoveryBudget.reset();videoFailedRoutes.clear();resetAutoHopWindow();recovery.reset(routeIndex);replayRecovery.reset(replayRoutes().indexOf(routeIndex))}};warmJob?.cancel()
    if(uhd){
-    uhdSettled=false;uhdSettleJob?.cancel();clearWarm()
-    uhdSettleJob=scope.launch{
-     delay(UHD_SETTLE_MS)
-     if(!closed&&serial==tuneSerial&&uhd&&rendered&&foreground&&target.isPlaying){
-      uhdSettled=true
-     }
-    }
-    // 4K 只做第 2 层清单+开头分片（warm() 传 shallowOnly=uhd），不做真播层。
-    warmJob=scope.launch{delay(150);warm()}
+    // 4K 稳定前一格预热都不发：只清池 + 起稳定计时，3 秒后由 startUhdSettle 拉起。
+    // 稳定后仍只做清单层（warm() 传 shallowOnly=uhd），不做真播探针。
+    clearWarm()
+    startUhdSettle(target,serial)
    }else{
     uhdSettleJob?.cancel();uhdSettled=false
     warmJob=scope.launch{delay(150);warm()}
@@ -584,7 +603,7 @@ class PlaybackSession(private val context:Context,initial:Channel,private val sc
    if(ready&&readyAt==0L)readyAt=android.os.SystemClock.elapsedRealtime()
    if(ready){if(rendered){timeoutJob?.cancel();recoveryBudget.pause()};loadingJob?.cancel();loading=false;if(!recovering&&target.playWhenReady)error=""}
    if(state==Player.STATE_BUFFERING){if(rendered&&target.playWhenReady){lastRebufferAt=android.os.SystemClock.elapsedRealtime();maybeDowngradeBitrate()};stableJob?.cancel();if(uhd){uhdSettled=false;uhdSettleJob?.cancel();warmJob?.cancel();clearWarm();if(rendered)deepWarmBlockedUntil=PreloadDeepPolicy.backoffUntil(android.os.SystemClock.elapsedRealtime())};if(warmJob?.isActive==true){warmJob?.cancel();clearWarm()};if(foreground&&target.playWhenReady)watch(serial)}
-   if(ready&&rendered){sameRouteRetries=0;stableJob?.cancel();stableJob=scope.launch{delay(30000);if(!closed&&serial==tuneSerial&&target.isPlaying){frameLossRetries=0;uhdStallRestarts=0;uhdStallGuardAt=0L;uhdCollapseDowngraded=false;exhausted.clear();recoveryBudget.reset();videoFailedRoutes.clear();resetAutoHopWindow();recovery.reset(routeIndex);replayRecovery.reset(replayRoutes().indexOf(routeIndex))}};if(foreground&&replay==null&&warmJob?.isActive!=true)warmJob=scope.launch{delay(150);warm()}}
+   if(ready&&rendered){sameRouteRetries=0;stableJob?.cancel();stableJob=scope.launch{delay(30000);if(!closed&&serial==tuneSerial&&target.isPlaying){frameLossRetries=0;uhdStallRestarts=0;uhdStallGuardAt=0L;uhdCollapseDowngraded=false;exhausted.clear();recoveryBudget.reset();videoFailedRoutes.clear();resetAutoHopWindow();recovery.reset(routeIndex);replayRecovery.reset(replayRoutes().indexOf(routeIndex))}};if(uhd&&!uhdSettled&&uhdSettleJob?.isActive!=true)startUhdSettle(target,serial);if(foreground&&replay==null&&warmJob?.isActive!=true)warmJob=scope.launch{delay(150);warm()}}
    if(state==Player.STATE_ENDED){
     // A normal end of a live feed is not a route failure. Recording it here
     // repeatedly poisoned recentFailures/RouteFailureJournal even after the
@@ -1621,12 +1640,17 @@ class PlaybackSession(private val context:Context,initial:Channel,private val sc
   runCatching{android.util.Log.w("ZapYield","reason=$reason ch=${current.number} ${current.name}")}
  }
  private suspend fun warm(){
+  // warmSlots==0（预热关闭 / 4K 尚未稳定）一律不启动。warm() 有多个触发点
+  // （首帧、READY、切台完成、改设置），只在触发点判断必漏，统一收口在这里。
+  if(warmSlotCount==0)return
   // 4K 只做清单层（第 2 层），不做真播层（第 3 层）：超高清一路就吃掉大半带宽，
   // 再真播邻居等于跟自己抢。普通分辨率走完整三层。
   val serial=tuneSerial
   val direction=zapDirections.dominantDirection(direction)
   preloader.warm(current.id,direction,shallowOnly=uhd){
-   serial==tuneSerial&&!closed&&foreground&&replay==null&&!offline()&&!loading&&!recovering
+   // warmSlotCount 也进条件：4K 一旦确认（uhdSettling=true）循环必须当场退出，
+   // 否则它会带着普通分辨率的节奏继续给邻台发预热。
+   warmSlotCount>0&&serial==tuneSerial&&!closed&&foreground&&replay==null&&!offline()&&!loading&&!recovering
   }
  }
  /** 诊断口径：4K 在播时只保留清单层。 */

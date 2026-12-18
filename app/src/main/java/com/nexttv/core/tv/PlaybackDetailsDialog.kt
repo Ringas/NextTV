@@ -692,9 +692,10 @@ private fun PlaybackSession.detailSnapshot(displayLabel: String): DetailSnapshot
         warmReadyHitCount >= warmHitCount -> "命中 $warmHitCount · 就绪 $warmReadyHitCount"
         else -> "命中 $warmHitCount · 就绪 $warmReadyHitCount"
     }
-    // 槽位只由预热模式决定：关闭就是用户关的，不再编「4K 稳定前暂停」这种
-    // 与实现无关的说法（warmSlots 与 4K 无任何关联，那条分支永远是死的）。
+    // 槽位为 0 有两种原因：用户关掉了预热，或 4K 还没稳定（warmSlots 里接的正是
+    // uhdSettling）。两者要分开说，否则 4K 起播那 3 秒会被误读成「被关掉了」。
     val preloadLabel = when {
+        warmSlotCount == 0 && uhdSettling -> "暂停（4K 稳定前）"
         warmSlotCount == 0 -> "已关闭"
         hitDetail.isBlank() -> "命中 0 · 就绪 0"
         else -> hitDetail
