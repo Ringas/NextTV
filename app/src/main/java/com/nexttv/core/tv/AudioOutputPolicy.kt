@@ -1,5 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-only
 // Next TV — Compose for TV implementation.
+// AudioCapabilities / MediaCodecUtil 属于 media3 的 UnstableApi，此文件统一 opt-in。
+@file:androidx.annotation.OptIn(androidx.media3.common.util.UnstableApi::class)
+
 package com.nexttv.core.tv
 
 import android.content.Context

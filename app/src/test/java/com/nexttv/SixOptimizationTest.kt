@@ -22,7 +22,8 @@ class SixOptimizationTest {
   assertEquals(8_000L,PreloadPolicy.deepTtlMillis(256,lowRam=false))
   assertEquals(30_000L,PreloadPolicy.shallowTtlMillis(256,lowRam=false))
   // 第 2 层只留清单+开头一小段分片；低内存设备连分片也不取。
-  assertEquals(1_000L,PreloadPolicy.lightBufferMillis(256,lowRam=false))
+  // 2s：常见 HLS 分片是 2~4s，1s 常常连一个整片都取不到，命中后还要等片。
+  assertEquals(2_000L,PreloadPolicy.lightBufferMillis(256,lowRam=false))
   assertEquals(0L,PreloadPolicy.lightBufferMillis(256,lowRam=true))
  }
 

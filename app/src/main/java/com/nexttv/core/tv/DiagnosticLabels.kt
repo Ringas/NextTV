@@ -1,3 +1,6 @@
+// 诊断面板读的是 media3 的 UnstableApi（ColorInfo/C 的若干常量），整个文件都需要 opt-in。
+@file:androidx.annotation.OptIn(androidx.media3.common.util.UnstableApi::class)
+
 package com.nexttv.core.tv
 
 import androidx.media3.common.C

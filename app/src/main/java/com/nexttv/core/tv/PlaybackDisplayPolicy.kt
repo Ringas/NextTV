@@ -3,6 +3,7 @@ package com.nexttv.core.tv
 
 import android.content.Context
 import android.hardware.display.DisplayManager
+import android.os.Build
 import android.view.Display
 import android.view.WindowManager
 import kotlin.math.ceil
@@ -17,7 +18,8 @@ internal data class VideoDisplayLimit(val width: Int, val height: Int, val maxFr
  * no HDR flag, only a declared resolution.
  */
 internal fun displayHdrLabel(context: Context): String {
-    val types = runCatching {
+    // HdrCapabilities 是 API 24 才有的；Android 6.0 一律当 SDR。
+    val types = if (Build.VERSION.SDK_INT < Build.VERSION_CODES.N) emptySet<Int>() else runCatching {
         val display = (context.getSystemService(Context.DISPLAY_SERVICE) as? DisplayManager)
             ?.getDisplay(Display.DEFAULT_DISPLAY)
         display?.hdrCapabilities?.supportedHdrTypes?.toSet().orEmpty()

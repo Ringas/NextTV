@@ -384,7 +384,8 @@ internal class AspectRatioVideoLayout(context: Context) : FrameLayout(context) {
             return
         }
         val view = surface
-        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.N) {
+        // PixelCopy.request 是 API 26 才有的；写 N(24) 会让 Android 7.0/7.1 直接 NoSuchMethodError。
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O) {
             done(false)
             return
         }
@@ -446,8 +447,11 @@ internal class AspectRatioVideoLayout(context: Context) : FrameLayout(context) {
         frameRateHint = 0f
         if (appliedFrameRate != null) {
             runCatching {
+                // clearFrameRate 是 34 才有，setFrameRate 是 30 才有；30 以下什么都不用清。
                 if (Build.VERSION.SDK_INT >= 34) surface.holder.surface.clearFrameRate()
-                else surface.holder.surface.setFrameRate(0f, android.view.Surface.FRAME_RATE_COMPATIBILITY_DEFAULT)
+                else if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                    surface.holder.surface.setFrameRate(0f, android.view.Surface.FRAME_RATE_COMPATIBILITY_DEFAULT)
+                }
             }
         }
         appliedFrameRate = null

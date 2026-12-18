@@ -55,9 +55,9 @@ private fun nextLine(programme: Program, now: Long, zone: ZoneId): String {
     val today = LocalDate.ofInstant(Instant.ofEpochMilli(now), zone)
     val day = LocalDate.ofInstant(Instant.ofEpochMilli(programme.start), zone)
     val stamp = when {
-        day == today -> ProgrammeTimeLabels.time(programme.start)
-        day == today.plusDays(1) -> "明天 " + ProgrammeTimeLabels.time(programme.start)
-        else -> "${day.monthValue}月${day.dayOfMonth}日 " + ProgrammeTimeLabels.time(programme.start)
+        day == today -> ProgrammeTimeLabels.time(programme.start, zone)
+        day == today.plusDays(1) -> "明天 " + ProgrammeTimeLabels.time(programme.start, zone)
+        else -> "${day.monthValue}月${day.dayOfMonth}日 " + ProgrammeTimeLabels.time(programme.start, zone)
     }
     return "接下来 $stamp ${programme.title}"
 }
