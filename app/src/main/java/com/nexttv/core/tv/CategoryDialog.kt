@@ -30,7 +30,7 @@ internal fun CategoryDialog(
     onDismiss: () -> Unit,
     onChoose: (String) -> Unit,
 ) {
-    val fontScale = LocalDensity.current.fontScale.coerceAtLeast(1f)
+    val fontScale = InteractionStyle.uiScale.coerceAtLeast(1f)
     val selected = choices.indexOfFirst { it.id == selectedId }.takeIf { it >= 0 } ?: 0
     // Only ids (not counts) define the row/focus identity. Channel counts can refresh while
     // the sheet is open; rebuilding requesters/list state for that would reset focus and

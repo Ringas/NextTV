@@ -39,7 +39,7 @@ class Prefs(context: Context) {
     private var motionRevision by androidx.compose.runtime.mutableIntStateOf(0)
     // SharedPreferences stores listeners weakly. R8 must retain this owning strong field.
     @androidx.annotation.Keep
-    private val motionListener=android.content.SharedPreferences.OnSharedPreferenceChangeListener { _,key->if(key==null||key=="light_glass"){lightGlassState=sp.getBoolean("light_glass",false);syncSplashNightMode(lightGlassState)};if(key==null||key=="channel_previews")previewsState=sp.getBoolean("channel_previews",false);if(key==null||key=="reduce_motion"){val value=sp.getBoolean("reduce_motion",false);if(motionCache!=value){motionCache=value;motionRevision++}} }
+    private val motionListener=android.content.SharedPreferences.OnSharedPreferenceChangeListener { _,key->if(key==null||key=="light_glass"){lightThemeState=sp.getBoolean("light_glass",false);syncSplashNightMode(lightThemeState)};if(key==null||key=="channel_previews")previewsState=sp.getBoolean("channel_previews",false);if(key==null||key=="reduce_motion"){val value=sp.getBoolean("reduce_motion",false);if(motionCache!=value){motionCache=value;motionRevision++}} }
     var reduceMotion:Boolean
         get(){motionRevision;return motionCache?:sp.getBoolean("reduce_motion",false).also{motionCache=it}}
         set(value){if(motionCache!=value){motionCache=value;motionRevision++};sp.edit { putBoolean("reduce_motion",value) }}
@@ -49,17 +49,17 @@ class Prefs(context: Context) {
         get() = textScaleState
         set(value) { val v = value.coerceIn(MIN_TEXT_SCALE, MAX_TEXT_SCALE); textScaleState = v; sp.edit { putInt("ui_text_scale", v) } }
 
-    private var lightGlassState by androidx.compose.runtime.mutableStateOf(sp.getBoolean("light_glass", false))
-    var lightGlass:Boolean
-        get()=lightGlassState
-        set(value){lightGlassState=value;sp.edit { putBoolean("light_glass",value) };syncSplashNightMode(value)}
+    private var lightThemeState by androidx.compose.runtime.mutableStateOf(sp.getBoolean("light_glass", false))
+    var lightTheme:Boolean
+        get()=lightThemeState
+        set(value){lightThemeState=value;sp.edit { putBoolean("light_glass",value) };syncSplashNightMode(value)}
     private var previewsState by androidx.compose.runtime.mutableStateOf(sp.getBoolean("channel_previews", false))
     var channelPreviews:Boolean
         get()=previewsState
         set(value){previewsState=value;sp.edit { putBoolean("channel_previews",value) }}
     init {
         sp.registerOnSharedPreferenceChangeListener(motionListener)
-        syncSplashNightMode(lightGlassState)
+        syncSplashNightMode(lightThemeState)
     }
 
     /**

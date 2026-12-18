@@ -46,7 +46,7 @@ import androidx.tv.material3.*
 
 object NextTvStyle {
  // Shared reactive semantic colours: the theme switches without recreating playback.
- private val light get()=com.nexttv.core.App.get().prefs.lightGlass
+ private val light get()=com.nexttv.core.App.get().prefs.lightTheme
  private fun tone(dark:Long,pale:Long)=Color(if(light)pale else dark)
  // Nocturne: one near-black canvas, two graphite surface levels and an ivory interaction ink.
  // Channel cards carry artwork colour; page canvas and chrome stay monochrome.
@@ -62,14 +62,15 @@ object NextTvStyle {
  val Accent get()=tone(0xFF7FA8FF,0xFF2F5FBD)
  val Stroke get()=tone(0xFF2A303A,0xFFD7DDE5)
  val Focus get()=tone(0x24F4EFE6,0x24101318)
- val Selected get()=tone(0xFF1B2028,0xFFEAF0F7)
+ val Selected get()=tone(0xFF222831,0xFFEAF0F7)
  val RowSelected get()=tone(0x17F3EFE6,0x1A101318)
  val SettingFocus get()=tone(0x12F3EFE6,0x0C101318)
- val FocusRing get()=tone(0xFFF3EFE6,0xFF2F5FBD)
+ // 焦点环与选中指示同用交互墨,不再单独引入色相。
+ val FocusRing get()=InteractionInk
  val DangerFocusFill get()=tone(0x2EFF8A80,0x1FA32B22)
  val Surface get()=tone(0xFF1B2028,0xFFFFFFFF)
  val Button get()=tone(0xFF222831,0xFFEEF1F5)
- val Pressed get()=tone(0xFF2A303A,0xFFDCE7F4)
+ val Pressed get()=tone(0xFF2A303A,0xFFDDE3EA)
  val DisabledSurface get()=tone(0xFF15181E,0xFFEDF1F6)
  val Divider get()=tone(0xFF232832,0xFFDCE3EC)
  val Badge get()=tone(0xFF252B34,0xFFE9EFF7)
@@ -97,9 +98,10 @@ object NextTvStyle {
  val LatencyFair get()=tone(0xFFF0C36A,0xFF946200)
  val LatencySlow get()=tone(0xFFFF8A80,0xFFB33A30)
  val Error get()=tone(0xFFFF8A80,0xFFA32B22)
- val Ivory get()=tone(0xFFF3EFE6,0xFF20242B)
+ // 交互墨:焦点环/选中指示/激活文字的统一墨色,暗主题为象牙、亮主题为石墨。
+ val InteractionInk get()=tone(0xFFF3EFE6,0xFF20242B)
  val Live get()=tone(0xFFFF5F57,0xFFC63A35)
- val TabActive get()=Ivory
+ val TabActive get()=InteractionInk
  val OnTabActive get()=tone(0xFF0A0C10,0xFFF7F8FA)
  val Scrim get()=tone(0x99000000,0x52000000)
  val DialogShadowAmbient get()=tone(0x59000000,0x1F000000)
@@ -115,6 +117,15 @@ object NextTvStyle {
  val MediaPressed=Color(0x38FFFFFF)
  val MediaChipFill=Color(0x1FFFFFFF)
  val MediaChipStroke=Color(0x47FFFFFF)
+ // 视频上的 tone 徽记与加载层：以暗色主题在视频上的观感冻结，任何主题都不翻转。
+ val MediaAccent=Color(0xFF7FA8FF)
+ val MediaLive=Color(0xFFFF5F57)
+ val MediaWarmFill=Color(0x1FFFF4D6)
+ val MediaWarmStroke=Color(0x4DFFCF80)
+ val MediaWarmText=Color(0xFFF0D9A8)
+ val MediaCoolFill=Color(0x1FA9C4FF)
+ val MediaCoolStroke=Color(0x4DA9C4FF)
+ val MediaCoolText=Color(0xFFB9D0FF)
  // Flat surfaces share one graphite fill and one hairline; no glass tokens remain.
  val Panel get()=tone(0xFF14171D,0xFFFFFFFF)
  val Decelerate=Easing {1f-(1f-it)*(1f-it)}
@@ -147,7 +158,7 @@ internal val LocalSurfaceFocused=compositionLocalOf{false}
  val radius=when(kind){"setting","side"->InteractionStyle.sideRadius;"card","list","source"->InteractionStyle.cardRadius;"nav"->InteractionStyle.badgeRadius;"quick","playerAction","playerRow","channelRow"->InteractionStyle.badgeRadius;"primary","button","action","chip","danger","category"->InteractionStyle.controlRadius;"categoryRow"->InteractionStyle.badgeRadius;"text","date"->InteractionStyle.badgeRadius;else->InteractionStyle.radius}
  val background=when{
   kind=="nav"||kind=="category"->Color.Transparent
-  kind=="primary"->if(pressed)NextTvStyle.Ivory.copy(alpha=.86f)else NextTvStyle.Ivory
+  kind=="primary"->if(pressed)NextTvStyle.InteractionInk.copy(alpha=.86f)else NextTvStyle.InteractionInk
   kind=="playerAction"&&pressed->NextTvStyle.MediaPressed
   kind=="playerAction"&&(visibleFocus||(hovered&&InteractionStyle.pointer))->NextTvStyle.MediaFocus
   kind=="playerAction"->Color.Transparent
@@ -176,10 +187,10 @@ internal val LocalSurfaceFocused=compositionLocalOf{false}
   !enabled->NextTvStyle.Disabled
   kind=="primary"->NextTvStyle.OnTabActive
   kind=="danger"->NextTvStyle.Error
-  kind=="category"->if(selected)NextTvStyle.Ivory else NextTvStyle.Muted
-  kind=="categoryRow"->if(selected||visibleFocus)NextTvStyle.Ivory else NextTvStyle.Muted
-  kind=="date"->if(visibleFocus||selected)NextTvStyle.Ivory else NextTvStyle.Muted
-  kind=="text"->if(visibleFocus||selected)NextTvStyle.Ivory else NextTvStyle.Text
+  kind=="category"->if(selected)NextTvStyle.InteractionInk else NextTvStyle.Muted
+  kind=="categoryRow"->if(selected||visibleFocus)NextTvStyle.InteractionInk else NextTvStyle.Muted
+  kind=="date"->if(visibleFocus||selected)NextTvStyle.InteractionInk else NextTvStyle.Muted
+  kind=="text"->if(visibleFocus||selected)NextTvStyle.InteractionInk else NextTvStyle.Text
   kind=="playerAction"->if(visibleFocus)Color.White else NextTvStyle.MediaMuted
   kind=="setting"&&selected->NextTvStyle.OnTabActive
   kind=="nav"->if(selected||visibleFocus)NextTvStyle.Text else NextTvStyle.Muted
@@ -232,10 +243,10 @@ internal val LocalSurfaceFocused=compositionLocalOf{false}
     val barHeight=(size.height-bar*4).coerceAtLeast(1f)
     when{
      ring->drawOutline(outline,ringColor.copy(alpha=.92f),style=androidx.compose.ui.graphics.drawscope.Stroke(width=InteractionStyle.focusRing.toPx()))
-     kind=="category"&&selected->drawRoundRect(NextTvStyle.Ivory.copy(alpha=.9f),topLeft=androidx.compose.ui.geometry.Offset(0f,bar*2),size=androidx.compose.ui.geometry.Size(bar,barHeight),cornerRadius=androidx.compose.ui.geometry.CornerRadius(bar/2))
-     kind=="categoryRow"&&selected->drawRoundRect(NextTvStyle.Ivory.copy(alpha=.9f),topLeft=androidx.compose.ui.geometry.Offset(0f,bar*2),size=androidx.compose.ui.geometry.Size(bar,barHeight),cornerRadius=androidx.compose.ui.geometry.CornerRadius(bar/2))
-     kind=="channelRow"&&(selected||visibleFocus)->drawRoundRect(NextTvStyle.Ivory.copy(alpha=.9f),topLeft=androidx.compose.ui.geometry.Offset(0f,bar*2),size=androidx.compose.ui.geometry.Size(bar,barHeight),cornerRadius=androidx.compose.ui.geometry.CornerRadius(bar/2))
-     kind=="setting"&&visibleFocus->drawRoundRect(NextTvStyle.Ivory.copy(alpha=.9f),topLeft=androidx.compose.ui.geometry.Offset(0f,bar*2),size=androidx.compose.ui.geometry.Size(bar,barHeight),cornerRadius=androidx.compose.ui.geometry.CornerRadius(bar/2))
+     kind=="category"&&selected->drawRoundRect(NextTvStyle.InteractionInk.copy(alpha=.9f),topLeft=androidx.compose.ui.geometry.Offset(0f,bar*2),size=androidx.compose.ui.geometry.Size(bar,barHeight),cornerRadius=androidx.compose.ui.geometry.CornerRadius(bar/2))
+     kind=="categoryRow"&&selected->drawRoundRect(NextTvStyle.InteractionInk.copy(alpha=.9f),topLeft=androidx.compose.ui.geometry.Offset(0f,bar*2),size=androidx.compose.ui.geometry.Size(bar,barHeight),cornerRadius=androidx.compose.ui.geometry.CornerRadius(bar/2))
+     kind=="channelRow"&&(selected||visibleFocus)->drawRoundRect(NextTvStyle.InteractionInk.copy(alpha=.9f),topLeft=androidx.compose.ui.geometry.Offset(0f,bar*2),size=androidx.compose.ui.geometry.Size(bar,barHeight),cornerRadius=androidx.compose.ui.geometry.CornerRadius(bar/2))
+     kind=="setting"&&visibleFocus->drawRoundRect(NextTvStyle.InteractionInk.copy(alpha=.9f),topLeft=androidx.compose.ui.geometry.Offset(0f,bar*2),size=androidx.compose.ui.geometry.Size(bar,barHeight),cornerRadius=androidx.compose.ui.geometry.CornerRadius(bar/2))
      line.alpha>0f->drawOutline(outline,line,style=androidx.compose.ui.graphics.drawscope.Stroke(width=.75.dp.toPx()))
     }
    }
@@ -357,8 +368,8 @@ internal val LocalStableDialogHost=staticCompositionLocalOf{false}
 
 @Composable fun TvDialog(title:String,onDismiss:()->Unit,onKeyboardDismiss:(()->Unit)?=null,width:Dp=520.dp,onKeyboardNavigate:((Int)->Boolean)?=null,keyboardSession:Int=0,denseLayout:Boolean=keyboardSession>0,titleScale:Float=1f,titleTrailing:(@Composable RowScope.()->Unit)?=null,bottomPadding:Dp?=null,maxHeight:Dp=480.dp,content:@Composable ColumnScope.()->Unit){
  val embedded=LocalStableDialogHost.current
- // 弹窗尺寸只跟随真实字号倍率（系统字号 × 应用界面字号），不再叠加排版视口倍率，
- // 否则默认字号下弹窗也会整体放大一圈。
+ // 弹窗尺寸跟随真实字号:界面字号已折进 density(文字与布局同步缩放),这里只补系统字号,
+ // 不叠加排版视口倍率,否则默认字号下弹窗也会整体放大一圈。
  val fontScale=LocalBaseFontScale.current.coerceAtLeast(1f)
  val inWindow=LocalInWindowModal.current||LocalModalController.current!=null
  val session=remember{DialogWindowSession()}

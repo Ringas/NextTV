@@ -116,7 +116,7 @@ internal fun StartupContent(onExit: () -> Unit) {
         if (coverActive) {
             StartupCover(
                 live = live,
-                light = app.prefs.lightGlass,
+                light = app.prefs.lightTheme,
                 reduceMotion = app.prefs.reduceMotion,
                 elapsed = elapsed,
                 exitAlpha = exit.value,

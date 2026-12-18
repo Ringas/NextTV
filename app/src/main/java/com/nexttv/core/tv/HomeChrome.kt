@@ -90,8 +90,8 @@ internal fun HomeHeader(
                 focusReturn = first,
                 onClick = onCategoryClick
             ) {
-                Box(Modifier.heightIn(min = 34.dp).drawBehind{drawLine(NextTvStyle.Ivory.copy(alpha=.34f),Offset(0f,size.height-1.dp.toPx()),Offset(size.width,size.height-1.dp.toPx()),1.dp.toPx())}.padding(horizontal = 8.dp), contentAlignment = Alignment.Center) {
-                    AppText("分类 ›", color = NextTvStyle.Ivory, fontSize = InteractionStyle.body, maxLines = 1)
+                Box(Modifier.heightIn(min = 34.dp).drawBehind{drawLine(NextTvStyle.InteractionInk.copy(alpha=.34f),Offset(0f,size.height-1.dp.toPx()),Offset(size.width,size.height-1.dp.toPx()),1.dp.toPx())}.padding(horizontal = 8.dp), contentAlignment = Alignment.Center) {
+                    AppText("分类 ›", color = NextTvStyle.InteractionInk, fontSize = InteractionStyle.body, maxLines = 1)
                 }
             }
         }

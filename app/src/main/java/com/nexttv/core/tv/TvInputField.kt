@@ -46,7 +46,7 @@ internal fun TvInputField(
     val focused by interaction.collectIsFocusedAsState()
     val floated = value.isNotEmpty() || (focused && !readOnly)
     val labelProgress by animateFloatAsState(if (floated) 1f else 0f, tween(140), label = "labelFloat")
-    val fontScale = LocalDensity.current.fontScale.coerceAtLeast(1f)
+    val fontScale = InteractionStyle.uiScale.coerceAtLeast(1f)
     val fieldHeight = (56f * fontScale).dp
     val topInset = (8f * fontScale).dp
     val labelSize = InteractionStyle.body.value + (InteractionStyle.caption.value - InteractionStyle.body.value) * labelProgress
@@ -64,7 +64,7 @@ internal fun TvInputField(
         textStyle = TextStyle(
             color = NextTvStyle.Text,
             fontSize = InteractionStyle.body,
-            fontFamily = FontFamily.SansSerif,
+            fontFamily = MiSansFamily,
         ),
         cursorBrush = SolidColor(NextTvStyle.Text),
         singleLine = singleLine,
@@ -94,7 +94,7 @@ internal fun TvInputField(
                                 else -> NextTvStyle.Muted
                             },
                             fontSize = labelSize.sp,
-                            fontFamily = FontFamily.SansSerif,
+                            fontFamily = MiSansFamily,
                             lineHeight = labelSize.sp,
                         ),
                         maxLines = 1,

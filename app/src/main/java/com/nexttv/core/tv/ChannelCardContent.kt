@@ -45,7 +45,7 @@ private fun CardText(text: String, size: Int, color: Color, modifier: Modifier =
  androidx.compose.foundation.text.BasicText(
   text, modifier, maxLines = 1, overflow = TextOverflow.Ellipsis,
   style = androidx.compose.ui.text.TextStyle(
-   color = color, fontSize = size.sp, fontFamily = androidx.compose.ui.text.font.FontFamily.SansSerif,
+   color = color, fontSize = size.sp, fontFamily = MiSansFamily,
    fontWeight = if (bold) FontWeight.Bold else FontWeight.Normal,
    platformStyle = androidx.compose.ui.text.PlatformTextStyle(includeFontPadding = true),
    lineHeight = size.sp * if (bold) 1.2f else 1.35f,
@@ -57,7 +57,7 @@ private fun CardText(text: String, size: Int, color: Color, modifier: Modifier =
 @Composable
 private fun ChannelNumberBadge(channel: Channel) {
  val number = channel.number.toString().padStart(3, '0')
- val scale = LocalDensity.current.fontScale.coerceAtLeast(1f)
+ val scale = InteractionStyle.uiScale.coerceAtLeast(1f)
  Box(
   Modifier.widthIn(min = 25.dp * scale).height(19.dp * scale)
    .semantics { contentDescription = "频道号 $number" }
@@ -83,7 +83,7 @@ internal fun channelCoverMark(name: String): String {
 @Composable internal fun ChannelCardContent(c:Channel,caption:String,favorite:Boolean,showFavorite:Boolean,list:Boolean,preview:Boolean=false,previewRunning:Boolean=false,previewSlot:Int=0){
  if(list){
   val screenWidth=androidx.compose.ui.platform.LocalConfiguration.current.screenWidthDp.toFloat()
-  val fontScale=LocalDensity.current.fontScale
+  val fontScale=InteractionStyle.uiScale
   val listLogo=remember(screenWidth,fontScale){listLogoSizeForScreen(screenWidth,fontScale)}
   val listLogoWidth=listLogo.width.dp;val listLogoHeight=listLogo.height.dp
   Row(Modifier.fillMaxWidth().heightIn(min=maxOf(64.dp,(listLogo.height+4f).dp)).padding(horizontal=12.dp,vertical=2.dp),verticalAlignment=Alignment.CenterVertically){
@@ -101,7 +101,7 @@ internal fun channelCoverMark(name: String): String {
     val artworkShape = RoundedCornerShape(InteractionStyle.cardRadius)
     Box(Modifier.fillMaxWidth().heightIn(min = 80.dp).aspectRatio(16f / 9f).clip(artworkShape)
      .background(channelArtworkBrush(c))
-     .border(if(focused) InteractionStyle.focusRing else .75.dp, if(focused) NextTvStyle.Ivory.copy(alpha=.92f) else NextTvStyle.PlayerInfoBorder, artworkShape), contentAlignment = Alignment.Center) {
+     .border(if(focused) InteractionStyle.focusRing else .75.dp, if(focused) NextTvStyle.InteractionInk.copy(alpha=.92f) else NextTvStyle.PlayerInfoBorder, artworkShape), contentAlignment = Alignment.Center) {
      ChannelLogo(c, Modifier.fillMaxSize(), showFallback = false)
      CardText(c.groupName, 10, Color.White.copy(alpha=.55f), Modifier.align(Alignment.TopStart).padding(start = 14.dp, top = 11.dp), letterSpacing = .08.sp)
      if (preview) ChannelPreview(c, previewRunning, previewSlot, Modifier.fillMaxSize())

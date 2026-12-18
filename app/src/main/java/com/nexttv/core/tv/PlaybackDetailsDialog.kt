@@ -141,7 +141,7 @@ internal fun PlaybackDetailsDialog(engine: PlaybackSession, onDismiss: () -> Uni
     // 但内部文字仍会按排版视口倍率渲染，所以内容行高/间距必须用实际渲染倍率，
     // 否则卡片和行高会比文字小一圈，分辨率/码率/解码等值会被裁切。
     val outerFontScale = LocalBaseFontScale.current.coerceAtLeast(1f)
-    val textFontScale = LocalDensity.current.fontScale.coerceAtLeast(1f)
+    val textFontScale = InteractionStyle.uiScale.coerceAtLeast(1f)
     val panelWidth = (screen.screenWidthDp - 48f).coerceAtLeast(240f).coerceAtMost(660f * outerFontScale)
     val panelHeight = minOf((screen.screenHeightDp - 48f).coerceAtLeast(120f), 480f * outerFontScale)
     val outerPad = 22f * outerFontScale
@@ -296,12 +296,9 @@ internal fun PlaybackDetailsDialog(engine: PlaybackSession, onDismiss: () -> Uni
     }
 }
 
-private fun Float.detailSp(scale: Float, floor: Float): TextUnit =
-    maxOf(floor, this * scale.coerceAtLeast(.85f)).sp
-
 @Composable
 private fun SummaryCard(metric: MetricCard, modifier: Modifier, scale: Float) {
-    val unit = scale * LocalDensity.current.fontScale.coerceAtLeast(1f)
+    val unit = scale * InteractionStyle.uiScale.coerceAtLeast(1f)
     val shape = RoundedCornerShape((12f * unit).dp)
     Row(
         modifier
@@ -388,7 +385,7 @@ private fun MetricGlyph(glyph: GlyphKind, tone: Color, unit: Float) {
 /** 一块：主题自适应底板（深色半透明、浅色浅灰）、14dp 圆角、块头 22dp、行高 19dp（都随面板 scale 缩放）。 */
 @Composable
 private fun DetailBlock(block: Block, scale: Float) {
-    val fontScale = LocalDensity.current.fontScale.coerceAtLeast(1f)
+    val fontScale = InteractionStyle.uiScale.coerceAtLeast(1f)
     val unit = scale * fontScale
     val shape = RoundedCornerShape((14f * unit).dp)
     Column(
@@ -417,7 +414,7 @@ private fun DetailBlock(block: Block, scale: Float) {
 
 @Composable
 private fun FactCell(fact: Fact, modifier: Modifier, scale: Float) {
-    val unit = scale * LocalDensity.current.fontScale.coerceAtLeast(1f)
+    val unit = scale * InteractionStyle.uiScale.coerceAtLeast(1f)
     Row(modifier, verticalAlignment = Alignment.CenterVertically) {
         AppText(
             fact.label,
@@ -440,7 +437,7 @@ private fun FactCell(fact: Fact, modifier: Modifier, scale: Float) {
 /** 起播阶段：左侧总耗时大字，右侧准备 / 拉流 / 首帧三段，下面一条三段进度，最后一行细分注解。 */
 @Composable
 private fun StartupBlock(startup: Startup, scale: Float) {
-    val fontScale = LocalDensity.current.fontScale.coerceAtLeast(1f)
+    val fontScale = InteractionStyle.uiScale.coerceAtLeast(1f)
     val unit = scale * fontScale
     val shape = RoundedCornerShape((14f * unit).dp)
     Column(
@@ -494,7 +491,7 @@ private fun StartupBlock(startup: Startup, scale: Float) {
 
 @Composable
 private fun PhaseColumn(label: String, value: String, modifier: Modifier, scale: Float) {
-    val unit = scale * LocalDensity.current.fontScale.coerceAtLeast(1f)
+    val unit = scale * InteractionStyle.uiScale.coerceAtLeast(1f)
     Column(modifier) {
         AppText(label, color = NextTvStyle.Muted, fontSize = 9.5f.detailSp(scale, 10f), maxLines = 1)
         Spacer(Modifier.height((2f * unit).dp))
@@ -516,7 +513,7 @@ private fun DiagnosticsBar(
     onToggle: () -> Unit,
     onCopy: () -> Unit,
 ) {
-    val fontScale = LocalDensity.current.fontScale.coerceAtLeast(1f)
+    val fontScale = InteractionStyle.uiScale.coerceAtLeast(1f)
     val unit = scale * fontScale
     val shape = RoundedCornerShape((10f * unit).dp)
     val toggle by rememberUpdatedState(onToggle)

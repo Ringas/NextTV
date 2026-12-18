@@ -43,14 +43,17 @@ internal fun Modifier.playerScrim(): Modifier = drawBehind {
     )
 }
 
-/** Player browser rail: full-height flat surface with one vertical hairline. */
+/** Player browser rail: the shared panel treatment — flat fill, one hairline, R corners. */
 internal fun Modifier.playerSidebarSurface(extent: () -> Float): Modifier = drawBehind {
     val width = extent().coerceAtLeast(1f)
-    drawRect(NextTvStyle.Panel, size = androidx.compose.ui.geometry.Size(width, size.height))
-    drawLine(
+    val radius = InteractionStyle.cardRadius.toPx()
+    val extent = androidx.compose.ui.geometry.Size(width, size.height)
+    val corner = androidx.compose.ui.geometry.CornerRadius(radius)
+    drawRoundRect(NextTvStyle.Panel, size = extent, cornerRadius = corner)
+    drawRoundRect(
         NextTvStyle.PlayerInfoBorder,
-        start = androidx.compose.ui.geometry.Offset(width - .75.dp.toPx(), 0f),
-        end = androidx.compose.ui.geometry.Offset(width - .75.dp.toPx(), size.height),
-        strokeWidth = .75.dp.toPx()
+        size = extent,
+        cornerRadius = corner,
+        style = androidx.compose.ui.graphics.drawscope.Stroke(width = .75.dp.toPx()),
     )
 }

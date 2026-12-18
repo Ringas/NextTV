@@ -36,6 +36,13 @@ object InteractionStyle {
  val navHeight=46.dp
  val navIndicatorWidth=28.dp
  val navIndicatorHeight=2.dp
+ /** 文字随动倍率(系统字号 × 排版视口)。界面字号已折进 density,dp 布局自动跟随,勿重复乘。 */
+ val uiScale: Float
+  @Composable get()=androidx.compose.ui.platform.LocalDensity.current.fontScale
 }
+
+/** 诊断面板的紧凑字阶:随倍率缩放但不低于下限,档位数值保持原样。 */
+internal fun Float.detailSp(scale: Float, floor: Float): TextUnit =
+ maxOf(floor, this * scale.coerceAtLeast(.85f)).sp
 
 internal fun homeColumnCount(widthDp:Int,grid:Boolean,heightDp:Int=Int.MAX_VALUE):Int=if(!grid)1 else if(heightDp<480&&widthDp in 600..899)3 else when{widthDp<720->2;widthDp<900->3;else->4}

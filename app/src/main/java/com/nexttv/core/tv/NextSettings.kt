@@ -91,7 +91,7 @@ private typealias SettingsEntry = SettingsRowData
    SettingsEntry("频道布局",if(p.gridMode)"网格"else"列表","首页频道以网格或列表显示。",{edit="频道布局"}),
    SettingsEntry("频道预览",if(p.channelPreviews)"开启"else"关闭","焦点停稳后静音预览频道；会增加网络与解码开销。",{p.channelPreviews=!p.channelPreviews;changed()},false))
   category=="外观"->listOf(
-   SettingsEntry("界面主题",if(p.lightGlass)"浅色"else"深色","深色或浅色，应用于首页、设置与播放器浮层。",{edit="界面主题"}),
+   SettingsEntry("界面主题",if(p.lightTheme)"浅色"else"深色","深色或浅色，应用于首页、设置与播放器浮层。",{edit="界面主题"}),
    SettingsEntry("界面字号","${p.uiTextScale}%","调整文字大小，界面布局随之适配。",{edit="界面字号"}),
    SettingsEntry("列表台标",if(p.showChannelLogos)"显示"else"隐藏","播放时在侧栏显示频道台标。",{p.showChannelLogos=!p.showChannelLogos;changed()},false),
    SettingsEntry("动态效果",if(p.reduceMotion)"减弱"else"标准","减弱后关闭回弹、焦点渐变与过渡动画。",{edit="动态效果"}))
@@ -115,7 +115,7 @@ private typealias SettingsEntry = SettingsRowData
  fun enterContent(){inContent=true;scope.launch{withFrameNanos{};entries.firstOrNull{it.action!=null||category=="关于"}?.let{contentRequests["$category/${it.title}"]?.requestFocus()}}}
  val configuration=LocalConfiguration.current
  val narrow=configuration.screenWidthDp<800
- val bodyHeight=(28f*LocalDensity.current.fontScale.coerceAtLeast(1f)+16f).dp
+ val bodyHeight=(28f*InteractionStyle.uiScale.coerceAtLeast(1f)+16f).dp
  // A bounded reading canvas keeps values beside their labels on wide televisions.
  // Short windows retain scrolling, rather than shrinking typography or focus targets.
  BoxWithConstraints(Modifier.fillMaxSize(),contentAlignment=Alignment.TopCenter){
@@ -124,7 +124,7 @@ private typealias SettingsEntry = SettingsRowData
 
   Column(Modifier.weight(if(narrow).36f else .24f).fillMaxHeight()){
    // Align the first category with the first content row, without repeating the selected tab title.
-   Spacer(Modifier.height(38.dp*LocalDensity.current.fontScale.coerceAtLeast(1f)))
+   Spacer(Modifier.height(38.dp*InteractionStyle.uiScale.coerceAtLeast(1f)))
    Column(Modifier.fillMaxWidth().appVerticalScroll(rememberScrollState()).padding(12.dp),verticalArrangement=Arrangement.spacedBy(2.dp)){
     settingsCategories.forEachIndexed{index,name->
      val key="分类/$name";val request=categories.getValue(name)
@@ -135,7 +135,7 @@ private typealias SettingsEntry = SettingsRowData
       if(category!=name){category=name;subpage="";scope.launch{navigation.scroll.scrollTo(0)}}
       explanation=when(name){"订阅"->"管理订阅、节目单与更新。";"频道"->"管理首页频道合并、排序与预览。";"外观"->"调整主题、字号、台标与动画。";"播放"->"设置启动方式、换台体验与播放信息。";"高级"->"配置网络请求、协议限制与缓存。";else->""}
      },onClick={if(InteractionStyle.pointer)runCatching{request.requestFocus()}else enterContent()}){Row(Modifier.fillMaxWidth().height(bodyHeight).padding(horizontal=12.dp,vertical=10.dp),verticalAlignment=Alignment.CenterVertically){
-      AppText(name,Modifier.weight(1f),color=if(active)NextTvStyle.Ivory else NextTvStyle.Muted,fontSize=InteractionStyle.body,fontWeight=if(active)FontWeight.SemiBold else FontWeight.Normal,maxLines=2)
+      AppText(name,Modifier.weight(1f),color=if(active)NextTvStyle.InteractionInk else NextTvStyle.Muted,fontSize=InteractionStyle.body,fontWeight=if(active)FontWeight.SemiBold else FontWeight.Normal,maxLines=2)
      }}
     }
    }
@@ -151,7 +151,7 @@ private typealias SettingsEntry = SettingsRowData
    val availableHeight=maxHeight
    // Explanation travels with the card, without drifting to the screen's bottom edge.
    Column(Modifier.fillMaxWidth()){
-   val helpHeight=(InteractionStyle.caption.value*1.4f*LocalDensity.current.fontScale*2+24).dp.coerceAtLeast(64.dp)
+   val helpHeight=(InteractionStyle.caption.value*1.4f*InteractionStyle.uiScale*2+24).dp.coerceAtLeast(64.dp)
    Column(Modifier.fillMaxWidth().heightIn(max=(availableHeight-helpHeight).coerceAtLeast(bodyHeight)).padding(horizontal=12.dp).onGloballyPositioned{navigation.viewport=it}.appVerticalScroll(navigation.scroll).padding(vertical=10.dp)){
     entries.forEachIndexed{index,entry->
      val key="$category/${entry.title}";val request=remember(key){FocusRequester()}
@@ -192,7 +192,7 @@ private typealias SettingsEntry = SettingsRowData
    ChoiceOption("loose","宽松","更宽松地合并，可能误合并相邻频道")
   ),p.mergeSimilarMode.name.lowercase(),{dismissEdit()},singleLineDetails=true){p.mergeSimilarModeRaw=it;scope.launch{app.channels.rebuildChannelsAsync()};changed();dismissEdit()}
   "频道布局"->ChoiceDialog(edit,listOf(ChoiceOption("grid","网格"),ChoiceOption("list","列表")),if(p.gridMode)"grid"else"list",{dismissEdit()}){p.gridMode=it=="grid";changed();dismissEdit()}
-  "界面主题"->ChoiceDialog(edit,listOf(ChoiceOption("dark","深色"),ChoiceOption("light","浅色")),if(p.lightGlass)"light"else"dark",{dismissEdit()}){p.lightGlass=it=="light";changed();dismissEdit()}
+  "界面主题"->ChoiceDialog(edit,listOf(ChoiceOption("dark","深色"),ChoiceOption("light","浅色")),if(p.lightTheme)"light"else"dark",{dismissEdit()}){p.lightTheme=it=="light";changed();dismissEdit()}
   "界面字号"->ChoiceDialog(edit,com.nexttv.core.data.Prefs.TEXT_SCALE_STEPS.map{i->ChoiceOption("$i","$i%")},"${p.uiTextScale}",{dismissEdit()},singleLineDetails=true){p.uiTextScale=it.toInt();changed();dismissEdit()}
   "动态效果"->ChoiceDialog(edit,listOf(ChoiceOption("standard","标准"),ChoiceOption("reduced","减弱")),if(p.reduceMotion)"reduced"else"standard",{dismissEdit()}){p.reduceMotion=it=="reduced";changed();dismissEdit()}
   "时间显示"->ChoiceDialog(edit,listOf(ChoiceOption("0","隐藏","不显示右上角时间"),ChoiceOption("1","始终显示","播放时始终显示右上角时间"),ChoiceOption("2","每小时显示","每小时整点显示 ${PLAYER_CLOCK_WINDOW_MS/1000} 秒"),ChoiceOption("3","每半小时显示","每小时 00 分和 30 分显示 ${PLAYER_CLOCK_WINDOW_MS/1000} 秒")),"${p.playerClockMode}",{dismissEdit()}){p.playerClockMode=it.toInt();changed();dismissEdit()}

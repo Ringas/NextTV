@@ -206,7 +206,7 @@ class TvActivity:ComponentActivity(){
   // setTheme must precede super.onCreate so the decor window is created with
   // the matching canvas. Manifest still provides the default; this covers
   // Android 9, where there is no system splash palette to switch.
-  val lightStart = App.get().prefs.lightGlass && !App.get().prefs.startLive
+  val lightStart = App.get().prefs.lightTheme && !App.get().prefs.startLive
   setTheme(if(lightStart)R.style.NextTvTheme_Light else R.style.NextTvTheme)
   super.onCreate(savedInstanceState)
   window.setSoftInputMode(android.view.WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE)

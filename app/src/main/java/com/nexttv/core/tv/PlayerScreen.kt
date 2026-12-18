@@ -316,7 +316,7 @@ val digitCapacity=remember(app.channels.revision,app.channels.displayRevision){c
    )
   }
   Box(Modifier.fillMaxSize().pointerInput(Unit){awaitPointerEventScope{var secondaryHeld=false;while(true){val event=awaitPointerEvent(PointerEventPass.Initial);if(event.type==PointerEventType.Press&&event.buttons.isSecondaryPressed){secondaryHeld=true;showBars(true)};if(secondaryHeld){event.changes.forEach{it.consume()};if(event.type==PointerEventType.Release)secondaryHeld=false};if(actionsVisible&&(event.type==PointerEventType.Press||event.type==PointerEventType.Scroll))deadline=System.currentTimeMillis()+InteractionStyle.actionsMillis}}}.pointerInput(side,bars){detectTapGestures(onLongPress={showBars(true)},onTap={if(side||actionsVisible)dismissOverlays()else openSide()})})
-  if((engine.loading||(engine.ready&&!engine.rendered))&&!(engine.quietRecovery&&engine.surfaceHasFrame)&&engine.error.isBlank())Column(Modifier.align(Alignment.Center).widthIn(max=620.dp).padding(horizontal=28.dp,vertical=22.dp),horizontalAlignment=Alignment.CenterHorizontally){if(app.prefs.reduceMotion)AppText("◌",fontSize=InteractionStyle.title,color=NextTvStyle.Text)else TvLoadingRing(Modifier.size(42.dp));AppText("正在连接…",fontSize=InteractionStyle.body,color=NextTvStyle.Text,modifier=Modifier.padding(top=12.dp))}
+  if((engine.loading||(engine.ready&&!engine.rendered))&&!(engine.quietRecovery&&engine.surfaceHasFrame)&&engine.error.isBlank())Column(Modifier.align(Alignment.Center).widthIn(max=620.dp).padding(horizontal=28.dp,vertical=22.dp),horizontalAlignment=Alignment.CenterHorizontally){if(app.prefs.reduceMotion)AppText("◌",fontSize=InteractionStyle.title,color=NextTvStyle.MediaText)else TvLoadingRing(Modifier.size(42.dp));AppText("正在连接…",fontSize=InteractionStyle.body,color=NextTvStyle.MediaText,modifier=Modifier.padding(top=12.dp))}
   if(engine.error.isNotBlank()){
    val errorTitle=playbackErrorTitle(engine.error)
    Column(Modifier.align(Alignment.Center).widthIn(max=620.dp).readingSurface(RoundedCornerShape(InteractionStyle.panelRadius)).padding(horizontal=28.dp,vertical=22.dp),horizontalAlignment=Alignment.CenterHorizontally){
@@ -383,7 +383,7 @@ val digitCapacity=remember(app.channels.revision,app.channels.displayRevision){c
  val preview=engine.zapPreview
  // 回放时主标题就是回放的那档节目，副标题不预报「接下来」（回放期间说直播的下一个节目只会让人误解）。
  val caption=if(engine.replay!=null)com.nexttv.core.ui.ProgrammeCaption(current?.title?:com.nexttv.core.ui.ProgrammeCaption.EMPTY.title,null)else programmeCaption(app.epg.programsFor(c),System.currentTimeMillis())
- val scale=LocalDensity.current.fontScale
+ val scale=InteractionStyle.uiScale
  val replaySeek=remember{FocusRequester()}
  val replayInput=remember(engine.replay?.start){ReplayTimelineInput()}
  val replayActionReturn=remember(engine.replay?.start){arrayOf(action)}
@@ -530,13 +530,13 @@ internal enum class BadgeTone{Neutral,Warm,Cool,Live}
 
 @Composable internal fun InfoBadge(value:String,modifier:Modifier=Modifier,tone:BadgeTone=BadgeTone.Neutral,fontSize:androidx.compose.ui.unit.TextUnit=InteractionStyle.micro,horizontalPadding:Dp=6.dp,bordered:Boolean=true,onMedia:Boolean=false){
  val shape=RoundedCornerShape(InteractionStyle.badgeRadius)
- val fill=when{tone==BadgeTone.Warm->NextTvStyle.SpecWarmFill;tone==BadgeTone.Cool->NextTvStyle.SpecCoolFill;tone==BadgeTone.Live->NextTvStyle.AccentBadge;onMedia->NextTvStyle.MediaChipFill;else->NextTvStyle.SpecNeutralFill}
- val stroke=when{tone==BadgeTone.Warm->NextTvStyle.SpecWarmStroke;tone==BadgeTone.Cool->NextTvStyle.SpecCoolStroke;tone==BadgeTone.Live->NextTvStyle.AccentText.copy(alpha=.45f);onMedia->NextTvStyle.MediaChipStroke;else->NextTvStyle.SpecNeutralStroke}
- val ink=when{tone==BadgeTone.Warm->NextTvStyle.SpecWarmText;tone==BadgeTone.Cool->NextTvStyle.SpecCoolText;tone==BadgeTone.Live->NextTvStyle.Live;onMedia->NextTvStyle.MediaText.copy(alpha=.82f);else->NextTvStyle.Muted}
- val height=19.dp*LocalDensity.current.fontScale
+ val fill=when{tone==BadgeTone.Warm->if(onMedia)NextTvStyle.MediaWarmFill else NextTvStyle.SpecWarmFill;tone==BadgeTone.Cool->if(onMedia)NextTvStyle.MediaCoolFill else NextTvStyle.SpecCoolFill;tone==BadgeTone.Live->NextTvStyle.AccentBadge;onMedia->NextTvStyle.MediaChipFill;else->NextTvStyle.SpecNeutralFill}
+ val stroke=when{tone==BadgeTone.Warm->if(onMedia)NextTvStyle.MediaWarmStroke else NextTvStyle.SpecWarmStroke;tone==BadgeTone.Cool->if(onMedia)NextTvStyle.MediaCoolStroke else NextTvStyle.SpecCoolStroke;tone==BadgeTone.Live->NextTvStyle.AccentText.copy(alpha=.45f);onMedia->NextTvStyle.MediaChipStroke;else->NextTvStyle.SpecNeutralStroke}
+ val ink=when{tone==BadgeTone.Warm->if(onMedia)NextTvStyle.MediaWarmText else NextTvStyle.SpecWarmText;tone==BadgeTone.Cool->if(onMedia)NextTvStyle.MediaCoolText else NextTvStyle.SpecCoolText;tone==BadgeTone.Live->if(onMedia)NextTvStyle.MediaLive else NextTvStyle.Live;onMedia->NextTvStyle.MediaText.copy(alpha=.82f);else->NextTvStyle.Muted}
+ val height=19.dp*InteractionStyle.uiScale
  if(tone==BadgeTone.Live)Row(modifier.height(height).padding(horizontal=horizontalPadding),verticalAlignment=Alignment.CenterVertically,horizontalArrangement=Arrangement.spacedBy(5.dp)){
-  Box(Modifier.size(5.dp).background(NextTvStyle.Live,RoundedCornerShape(50)))
-  AppText(value,fontSize=fontSize,fontWeight=FontWeight.Bold,color=NextTvStyle.Live,maxLines=1,overflow=androidx.compose.ui.text.style.TextOverflow.Visible)
+  Box(Modifier.size(5.dp).background(ink,RoundedCornerShape(50)))
+  AppText(value,fontSize=fontSize,fontWeight=FontWeight.Bold,color=ink,maxLines=1,overflow=androidx.compose.ui.text.style.TextOverflow.Visible)
  }else Box(modifier.height(height).then(if(bordered)Modifier.background(fill,shape).border(.75.dp,stroke,shape)else Modifier).padding(horizontal=horizontalPadding),contentAlignment=Alignment.Center){
   AppText(value,fontSize=fontSize,fontWeight=FontWeight.Bold,color=if(bordered)ink else if(onMedia)NextTvStyle.MediaMuted else NextTvStyle.Muted,maxLines=1,overflow=androidx.compose.ui.text.style.TextOverflow.Visible)
  }

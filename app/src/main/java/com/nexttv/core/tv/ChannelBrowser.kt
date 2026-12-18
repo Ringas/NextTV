@@ -53,7 +53,7 @@ private fun channelRowKey(channel:Channel,index:Int)=channel.id+"@"+index
 
 /** Same header rhythm in every browser column, including enlarged system fonts. */
 @Composable private fun BrowserHeading(text:String,centered:Boolean=false,inset:Dp=12.dp){
- val scale=androidx.compose.ui.platform.LocalDensity.current.fontScale
+ val scale=InteractionStyle.uiScale
  Column(Modifier.fillMaxWidth().padding(start=if(centered)0.dp else inset,bottom=8.dp)){
   AppText(text,Modifier.fillMaxWidth().semantics{heading()}.heightIn(min=24.dp*scale).wrapContentHeight(Alignment.CenterVertically),fontSize=if(centered)InteractionStyle.caption else InteractionStyle.body,fontWeight=androidx.compose.ui.text.font.FontWeight.SemiBold,color=if(centered)NextTvStyle.Muted else NextTvStyle.Text,maxLines=if(centered)1 else 2,overflow=TextOverflow.Ellipsis,textAlign=if(centered)androidx.compose.ui.text.style.TextAlign.Center else androidx.compose.ui.text.style.TextAlign.Start)
   if(!centered)Box(Modifier.fillMaxWidth().padding(top=7.dp).height(.75.dp).background(NextTvStyle.PlayerInfoBorder))
@@ -63,7 +63,7 @@ private fun channelRowKey(channel:Channel,index:Int)=channel.id+"@"+index
 /** Programme status: live is a red dot and plain text; replay is quiet secondary text. */
 @Composable private fun BrowserBadge(text:String,accent:Boolean){
  if(accent){
-  Row(Modifier.height(19.dp*androidx.compose.ui.platform.LocalDensity.current.fontScale).padding(horizontal=2.dp),verticalAlignment=Alignment.CenterVertically,horizontalArrangement=Arrangement.spacedBy(5.dp)){
+  Row(Modifier.height(19.dp*InteractionStyle.uiScale).padding(horizontal=2.dp),verticalAlignment=Alignment.CenterVertically,horizontalArrangement=Arrangement.spacedBy(5.dp)){
    Box(Modifier.size(5.dp).background(NextTvStyle.Live,RoundedCornerShape(50)))
    AppText(if(text=="直播中")"直播" else text,fontSize=InteractionStyle.micro,fontWeight=androidx.compose.ui.text.font.FontWeight.Bold,color=NextTvStyle.Live,maxLines=1)
   }
@@ -90,7 +90,7 @@ private fun channelRowKey(channel:Channel,index:Int)=channel.id+"@"+index
 
 /** One rail, channel stack on top and the programme stack underneath. */
 @Composable internal fun ProgrammeSideSheet(width:Dp,candidate:Channel,channels:List<Channel>,showLogos:Boolean,list:LazyListState,requests:MutableMap<String,FocusRequester>,programs:List<Program>,epgList:LazyListState,epgRequests:MutableMap<Long,FocusRequester>,days:List<Int>,dateList:LazyListState,dateRequests:Map<Int,FocusRequester>,epgDay:Int,now:Long,region:BrowserRegion,onChannelFocus:(Channel)->Unit,onChannelClick:(Channel)->Unit,onProgramFocus:(Program)->Unit,onProgramClick:(Channel,Program)->Unit,onDate:(Int)->Unit,onDateFocus:(Int)->Unit,enabled:Boolean=true){
- val scale=androidx.compose.ui.platform.LocalDensity.current.fontScale
+ val scale=InteractionStyle.uiScale
  val uiScale=scale.coerceAtLeast(1f)
  val density=androidx.compose.ui.platform.LocalDensity.current
  val screenWidth=androidx.compose.ui.platform.LocalConfiguration.current.screenWidthDp.toFloat()
@@ -138,7 +138,7 @@ private fun channelRowKey(channel:Channel,index:Int)=channel.id+"@"+index
       TvSurface(Modifier.focusRequester(dateRequests.getValue(day)).focusEdges(left=day==days.firstOrNull(),right=day==days.lastOrNull()).focusProperties{canFocus=enabled&&region==BrowserRegion.DATES;if(day==days.firstOrNull())left=FocusRequester.Cancel;if(day==days.lastOrNull())right=FocusRequester.Cancel}.semantics{stateDescription=if(day==epgDay)"已选择"else""},kind="date",selected=false,focusRing=false,onFocus={onDateFocus(day)},onClick={onDate(day)}){
        Box(Modifier.padding(horizontal=2.dp,vertical=3.dp)){
         AppText(label,fontSize=InteractionStyle.captionSmall,color=if(day==epgDay)NextTvStyle.Text else NextTvStyle.Muted,maxLines=1)
-        if(day==epgDay)Box(Modifier.align(Alignment.BottomCenter).fillMaxWidth().padding(top=4.dp).height(1.5.dp).background(NextTvStyle.Ivory))
+        if(day==epgDay)Box(Modifier.align(Alignment.BottomCenter).fillMaxWidth().padding(top=4.dp).height(1.5.dp).background(NextTvStyle.InteractionInk))
        }
       }
      }
@@ -399,13 +399,13 @@ private suspend fun LazyListState.revealFocusRow(index: Int, animated: Boolean =
   if(direction!=null){horizontal(direction);true}else false
  }){
   val showLogos=app.prefs.showChannelLogos
-  val fontScale=androidx.compose.ui.platform.LocalDensity.current.fontScale
+  val fontScale=InteractionStyle.uiScale
   val widths=browserWidths(maxWidth.value,fontScale=fontScale)
   val groupWidth=widths.group.dp;val channelWidth=widths.channel.dp
   val screenWidth=androidx.compose.ui.platform.LocalConfiguration.current.screenWidthDp.toFloat()
   val listLogo=remember(screenWidth,fontScale){listLogoSizeForScreen(screenWidth,fontScale)}
   val listLogoWidth=listLogo.width.dp;val listLogoHeight=listLogo.height.dp
-  val hintWidth=(18.dp*androidx.compose.ui.platform.LocalDensity.current.fontScale).coerceIn(18.dp,30.dp)
+  val hintWidth=(18.dp*InteractionStyle.uiScale).coerceIn(18.dp,30.dp)
   val reduced=app.prefs.reduceMotion
   val anchor=if(navigation.pane.wire=="groups")groupWidth else 0.dp
   val anchorPosition=animateFloatAsState(anchor.value,if(reduced)snap()else tween(160,easing=FastOutSlowInEasing),label="browser-anchor")

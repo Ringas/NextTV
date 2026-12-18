@@ -23,6 +23,7 @@ internal val MiSansFamily=FontFamily(
 )
 
 internal val LocalAppForeground=androidx.compose.runtime.staticCompositionLocalOf{NextTvStyle.Text}
+/** 系统字号倍率(不含界面字号:该档已折进 density,布局与文字自动同步)。 */
 internal val LocalBaseFontScale=androidx.compose.runtime.staticCompositionLocalOf{1f}
 
 @Composable internal fun AppText(text:String,modifier:Modifier=Modifier,color:Color=Color.Unspecified,fontSize:TextUnit=InteractionStyle.body,fontWeight:FontWeight?=null,maxLines:Int=Int.MAX_VALUE,overflow:TextOverflow=TextOverflow.Ellipsis,textAlign:TextAlign?=null,shadow:androidx.compose.ui.graphics.Shadow?=null,fontFeatureSettings:String?=null,lineHeight:TextUnit?=null,letterSpacing:TextUnit=TextUnit.Unspecified){
@@ -30,17 +31,21 @@ internal val LocalBaseFontScale=androidx.compose.runtime.staticCompositionLocalO
  androidx.tv.material3.Text(text,modifier,style=if(fontFeatureSettings==null)base else base.copy(fontFeatureSettings=fontFeatureSettings),color=if(color==Color.Unspecified)LocalAppForeground.current else color,fontSize=fontSize,fontWeight=fontWeight,fontFamily=MiSansFamily,lineHeight=lineHeight?:fontSize*1.3f,maxLines=maxLines,overflow=overflow,textAlign=textAlign,letterSpacing=letterSpacing)
 }
 
-/** Honor the system font scale and the viewport reference without scaling layout dp. */
+/**
+ * Honor the system font scale and the viewport reference without scaling layout dp.
+ * 界面字号(uiTextScale)折进 density:sp 与 dp 同步缩放,固定尺寸容器也随之适配;
+ * fontScale 只保留系统字号与排版视口,散落的随动乘法(InteractionStyle.uiScale)读到的
+ * 是不含界面字号的倍率,和 density 里的界面字号相乘后与历史行为逐像素一致。
+ */
 @Composable internal fun AppTextScale(content:@Composable ()->Unit){
  val current=androidx.compose.ui.platform.LocalDensity.current
  val viewport=tvTypographyScale(androidx.compose.ui.platform.LocalConfiguration.current.screenWidthDp)
- // 用户选择的界面字号：乘在系统字号之上，仍然只影响 sp。
+ // 用户选择的界面字号：同时作用于文字与布局，与设置页"布局随之适配"的承诺一致。
  val userScale=com.nexttv.core.App.get().prefs.uiTextScale/100f
- val base=current.fontScale*userScale
- val enlarged=androidx.compose.runtime.remember(current,viewport,base){Density(current.density,base*viewport)}
+ val enlarged=androidx.compose.runtime.remember(current,viewport,userScale){Density(current.density*userScale,current.fontScale*viewport)}
  androidx.compose.runtime.CompositionLocalProvider(
   androidx.compose.ui.platform.LocalDensity provides enlarged,
-  LocalBaseFontScale provides base,
+  LocalBaseFontScale provides current.fontScale,
   content=content,
  )
 }

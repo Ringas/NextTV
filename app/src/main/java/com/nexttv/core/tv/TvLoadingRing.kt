@@ -20,7 +20,7 @@ import kotlin.math.sin
 
 /** Eight fading dots replace CircularProgressIndicator's Material3 machinery. */
 @Composable
-internal fun TvLoadingRing(modifier: Modifier = Modifier, color: Color = NextTvStyle.Accent) {
+internal fun TvLoadingRing(modifier: Modifier = Modifier, color: Color = NextTvStyle.MediaAccent) {
     val transition = rememberInfiniteTransition(label = "tv-loading-ring")
     val rotation by transition.animateFloat(
         initialValue = 0f,

@@ -23,7 +23,7 @@ internal data class ChoiceOption(val id:String,val label:String,val detail:Strin
 
 /** Constrain the viewport, not the scroll content; open at the actual selected item. */
 @Composable internal fun ChoiceDialog(title:String,options:List<ChoiceOption>,selectedId:String?,onDismiss:()->Unit,uniformRows:Boolean=false,onInspect:((String)->Unit)?=null,singleLineDetails:Boolean=false,adaptiveRows:Boolean=false,width:Dp=440.dp,onChoose:(String)->Unit){
- val fontScale=LocalDensity.current.fontScale.coerceAtLeast(1f)
+ val fontScale=InteractionStyle.uiScale.coerceAtLeast(1f)
  val screenHeightDp=LocalConfiguration.current.screenHeightDp
  val screenHeight=screenHeightDp.dp
  val adaptiveGap=if(screenHeight<480.dp)1.dp else 2.dp
