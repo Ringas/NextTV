@@ -42,6 +42,12 @@ internal object PreheatPolicy {
   * 探针插进来只会把配额提前打满，后续频道全变冷启。
   */
  const val DEEP_QUIET_DWELL_MS=15_000L
+ /**
+  * 第 3 层总开关。真播探针只写线路耗时账本、不入缓存池，却要建一次真播放器
+  * 吃掉一个硬解实例（实测手机单台停留就要 1.0–2.3 秒真播）。电视上这个实例
+  * 会和主播放抢解码器，收益为零，故默认关闭；需要重新评估线路耗时再临时打开。
+  */
+ const val DEEP_PROBE_ENABLED=false
  /** 调度粒度，用于跨边界时对齐。 */
  const val TICK_MS=500L
 
@@ -82,7 +88,7 @@ internal object PreheatPolicy {
  fun deepSecondaryDue(dwellMs:Long)=dwellMs>=DEEP_SECONDARY_AT_MS
 
  /** 已经停稳，可以让第 3 层去占一次接触配额。 */
- fun deepQuiet(dwellMs:Long)=dwellMs>=DEEP_QUIET_DWELL_MS
+ fun deepQuiet(dwellMs:Long)=DEEP_PROBE_ENABLED&&dwellMs>=DEEP_QUIET_DWELL_MS
 
  /**
    * 第 3 层深度预热（真播到首帧）4K 不接入：超高清一路就吃掉大半带宽，
