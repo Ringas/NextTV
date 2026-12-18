@@ -47,7 +47,9 @@ internal class PlaybackSourceFactory(
   if(mustProbe&&resolved.mime==null)throw SourceTextError()
   if(app.prefs.httpsOnly&&!resolved.url.startsWith("https://",true))throw HttpsRequired()
   val expectedReplay=replay?.start
-  val http=DefaultHttpDataSource.Factory().setUserAgent(ua).setAllowCrossProtocolRedirects(!app.prefs.httpsOnly&&!hasCredentialHeaders).setDefaultRequestProperties(emptyMap()).setConnectTimeoutMs(8000).setReadTimeoutMs(10000)
+ // 读取给到 15 s：4K 高码率弱网下 10 s 无数据就断会误杀可恢复的流；
+ // 连接保持 8 s，配合 429/5xx 快速重试与首帧看门狗，不必放大到 20 s。
+  val http=DefaultHttpDataSource.Factory().setUserAgent(ua).setAllowCrossProtocolRedirects(!app.prefs.httpsOnly&&!hasCredentialHeaders).setDefaultRequestProperties(emptyMap()).setConnectTimeoutMs(8000).setReadTimeoutMs(15000)
   http.setTransferListener(object:androidx.media3.datasource.TransferListener {
    override fun onTransferInitializing(s:androidx.media3.datasource.DataSource,d:androidx.media3.datasource.DataSpec,n:Boolean){}
    override fun onTransferStart(s:androidx.media3.datasource.DataSource,d:androidx.media3.datasource.DataSpec,n:Boolean){}
