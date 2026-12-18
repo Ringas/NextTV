@@ -307,6 +307,18 @@ class PlaybackSession(private val context:Context,initial:Channel,private val sc
  private var peakVideoBitrate=0
  private var lastLoadMs=0L
  private var statsListener:androidx.media3.exoplayer.analytics.PlaybackStatsListener?=null
+ // A238：换台时复用同一只 ExoPlayer。
+ // 省掉的是 player / Renderer / AudioTrack / Surface 的重新初始化（电视实测 200~500ms，
+ // 就是 ZapStat 里 ff 减去 pull+dec 的差额）。它不发起任何新请求，不吃 GatewayContactBudget。
+ // 复用的前提是「解码配置一字不差」：软硬解、PCM 强制、4K 尺寸预钉、要避开的解码器集合，
+ // 任何一项变了都必须重建，否则会用错解码器。
+ private data class PlayerBuildKey(val prefs:DecoderPreferences,val pin:Pair<Int,Int>?,val emu:Boolean,val discouraged:Set<String>)
+ private var builtKey:PlayerBuildKey?=null
+ private var tuneReused=false
+ private var softReuses=0
+ private var attachedStats:androidx.media3.exoplayer.analytics.PlaybackStatsListener?=null
+ private var attachedAnalytics:androidx.media3.exoplayer.analytics.AnalyticsListener?=null
+ private var attachedListener:Player.Listener?=null
  internal val firstFrameMillis get()=firstFrameMs
  // Phases are derived in one place so they never overlap and always sum to the total.
  private val startupPhases get()=startupPhases(tuneStarted,firstByteAt,readyAt,firstFrameAt)
@@ -510,7 +522,9 @@ class PlaybackSession(private val context:Context,initial:Channel,private val sc
   val uhdTune=videoPinSize!=null
   val forcePcm=decoderPreferences.forcePcm||(!uhdTune&&AudioOutputPolicy.shouldForcePcm(context))
   pcmForced=forcePcm
-  val p=ExoPlayer.Builder(context,DecoderCompatibility.renderers(context,decoderPreferences.copy(forcePcm=forcePcm,discouragedVideoNames=historyRoute?.let{decoderHistory.discouraged(it)}?:emptySet()),onEmulator=onEmulator){mime->historyRoute?.let{decoderHistory.preferred(it,mime)}}).setTrackSelector(selector)
+  val discouraged=historyRoute?.let{decoderHistory.discouraged(it)}?:emptySet()
+  builtKey=PlayerBuildKey(decoderPreferences,videoPinSize,onEmulator,discouraged)
+  val p=ExoPlayer.Builder(context,DecoderCompatibility.renderers(context,decoderPreferences.copy(forcePcm=forcePcm,discouragedVideoNames=discouraged),onEmulator=onEmulator){mime->historyRoute?.let{decoderHistory.preferred(it,mime)}}).setTrackSelector(selector)
    .setAudioAttributes(AudioAttributes.Builder().setUsage(C.USAGE_MEDIA).setContentType(C.AUDIO_CONTENT_TYPE_MOVIE).build(),true)
    .setHandleAudioBecomingNoisy(true).setPlaybackLooper(preloadPool.looper).setLoadControl(preloadPool.playbackLoadControl).build()
   p.setVideoFrameMetadataListener(object:androidx.media3.exoplayer.video.VideoFrameMetadataListener {
@@ -665,7 +679,7 @@ class PlaybackSession(private val context:Context,initial:Channel,private val sc
   runCatching{probe{done->if(!result.isCompleted)result.complete(done)}}
   return withTimeoutOrNull(UhdBlankGuard.PROBE_TIMEOUT_MS){result.await()}?:false
  }
- private fun markFirstFrame(target:ExoPlayer,serial:Int){if(closed||serial!=tuneSerial||rendered)return;manualPick=false;rendered=true;failureInfo=null;surfaceHasFrame=true;error="";uhdNote=null;autoHopNote=null;softNotice=null;recovering=false;quietRecovery=false;recordVideoAspect(target.videoSize.width,target.videoSize.height,target.videoSize.pixelWidthHeightRatio);quietRecovery=false;currentRoute?.let(RouteHealth::markPlaybackSuccess);RouteFailureJournal.clear(routeKey(current,routeIndex));recentFailures.clear();recoveryBudget.pause();lastVideoFormat=target.videoFormat;target.videoFormat?.let{decoderHistory.success(routeKey(current,routeIndex),it.sampleMimeType.orEmpty(),decoderName)};lastGoodRoutes[current.id]=routeKey(current,routeIndex);preloadPool.releaseBorrowed();val frameNow=android.os.SystemClock.elapsedRealtime();firstFrameAt=frameNow;firstFrameMs=frameNow-tuneStarted;RouteTiming.record(routeKey(current,routeIndex),(firstByteAt-tuneStarted).coerceAtLeast(0),firstFrameMs,true);runCatching{android.util.Log.w("ZapStat","ch=${current.number} ${current.name} ff=$firstFrameMs pull=$startupPullMillis dec=$startupDecodeMillis hit=${if(tuneWarmHit)1 else 0} ready=${if(tuneWarmReady)1 else 0} res=${videoWidth}x${videoHeight} route=$routeIndex routeN=${current.playbackRoutes.size} pl=${if(manifestAt>tuneStarted)manifestAt-tuneStarted else -1} seg=${if(firstSegmentAt>tuneStarted)firstSegmentAt-tuneStarted else -1} hdr=${displayHdrLabel(context)} srcColor=${colorInfoLogLabel(target.videoFormat?.colorInfo)} uiDisp=${currentDisplayModeLabel(context)} pcm=${if(pcmForced)1 else 0} devpcm=${if(AudioOutputPolicy.shouldForcePcm(context))1 else 0} uhd=${if(videoPinSize!=null)1 else 0}")};startUhdBlankGuard(serial);timeoutJob?.cancel();loadingJob?.cancel();loading=false;stableJob?.cancel();stableJob=scope.launch{delay(30000);if(!closed&&serial==tuneSerial&&target.isPlaying){exhausted.clear();recoveryBudget.reset();videoFailedRoutes.clear();resetAutoHopWindow();recovery.reset(routeIndex);replayRecovery.reset(replayRoutes().indexOf(routeIndex))}};warmJob?.cancel()
+ private fun markFirstFrame(target:ExoPlayer,serial:Int){if(closed||serial!=tuneSerial||rendered)return;manualPick=false;rendered=true;failureInfo=null;surfaceHasFrame=true;error="";uhdNote=null;autoHopNote=null;softNotice=null;recovering=false;quietRecovery=false;recordVideoAspect(target.videoSize.width,target.videoSize.height,target.videoSize.pixelWidthHeightRatio);quietRecovery=false;currentRoute?.let(RouteHealth::markPlaybackSuccess);RouteFailureJournal.clear(routeKey(current,routeIndex));recentFailures.clear();recoveryBudget.pause();lastVideoFormat=target.videoFormat;target.videoFormat?.let{decoderHistory.success(routeKey(current,routeIndex),it.sampleMimeType.orEmpty(),decoderName)};lastGoodRoutes[current.id]=routeKey(current,routeIndex);preloadPool.releaseBorrowed();val frameNow=android.os.SystemClock.elapsedRealtime();firstFrameAt=frameNow;firstFrameMs=frameNow-tuneStarted;RouteTiming.record(routeKey(current,routeIndex),(firstByteAt-tuneStarted).coerceAtLeast(0),firstFrameMs,true);runCatching{android.util.Log.w("ZapStat","ch=${current.number} ${current.name} ff=$firstFrameMs pull=$startupPullMillis dec=$startupDecodeMillis hit=${if(tuneWarmHit)1 else 0} ready=${if(tuneWarmReady)1 else 0} res=${videoWidth}x${videoHeight} route=$routeIndex routeN=${current.playbackRoutes.size} pl=${if(manifestAt>tuneStarted)manifestAt-tuneStarted else -1} seg=${if(firstSegmentAt>tuneStarted)firstSegmentAt-tuneStarted else -1} hdr=${displayHdrLabel(context)} srcColor=${colorInfoLogLabel(target.videoFormat?.colorInfo)} uiDisp=${currentDisplayModeLabel(context)} pcm=${if(pcmForced)1 else 0} devpcm=${if(AudioOutputPolicy.shouldForcePcm(context))1 else 0} uhd=${if(videoPinSize!=null)1 else 0} reuse=${if(tuneReused)1 else 0}")};startUhdBlankGuard(serial);timeoutJob?.cancel();loadingJob?.cancel();loading=false;stableJob?.cancel();stableJob=scope.launch{delay(30000);if(!closed&&serial==tuneSerial&&target.isPlaying){exhausted.clear();recoveryBudget.reset();videoFailedRoutes.clear();resetAutoHopWindow();recovery.reset(routeIndex);replayRecovery.reset(replayRoutes().indexOf(routeIndex))}};warmJob?.cancel()
    if(uhd){
     // 4K 稳定前一格预热都不发：只清池 + 起稳定计时，3 秒后由 startUhdSettle 拉起。
     // 稳定后仍只做清单层（warm() 传 shallowOnly=uhd），不做真播探针。
@@ -1178,7 +1192,12 @@ class PlaybackSession(private val context:Context,initial:Channel,private val sc
    val why=preloadPool.existing(channel.id)?.let{"route=${it.routeIndex} failed=${it.failed} ready=${it.ready}"}?:"absent"
    android.util.Log.i("ZapPreheat","layer=miss ch=${channel.name} want=$index pool=$why")
   }
-  val target=if(reuse){if(!reusePristine)retargetReuses++;checkNotNull(old)} else makePlayer()
+  // A238：解码配置没变就把旧实例交给新台，不再重建。isReleased 防住已释放实例。
+  val wantRoute=if(decoderContext.isBlank())null else routeKey(current,routeIndex)
+  val wantKey=PlayerBuildKey(decoderPreferences,videoPinSize,onEmulator,wantRoute?.let{decoderHistory.discouraged(it)}?:emptySet())
+  val softReuse=!reuse&&old!=null&&old===activePlayer&&!old.isReleased&&builtKey!=null&&builtKey==wantKey
+  if(softReuse)softReuses++
+  val target=if(reuse){if(!reusePristine)retargetReuses++;checkNotNull(old)} else if(softReuse){checkNotNull(old)} else makePlayer()
   activePlayer=target;surfaceHasFrame=false
   resetFrameRateEstimate()
   if(cached!=null){warmHits++;if(cached.ready)warmReadyHits++}else warmMisses++
@@ -1188,10 +1207,12 @@ class PlaybackSession(private val context:Context,initial:Channel,private val sc
   // 保留画面的双层交接：旧播放器一旦 release 就会从旧 SurfaceView 上解绑，
   // 部分电视（TCL/海信）解绑后那一层直接刷成黑底——这就是换台仍会闪黑的根因。
   // 保留路径下只把旧播放器静音停住，等新层真正出画、旧层被释放时再由画面层释放。
-  if(reuse){/* 同一个实例继续用：既不 pause 也不 release */}
+  if(reuse||softReuse){/* 同一个实例继续用：既不 pause 也不 release */}
   else if(keepOld&&old!=null){runCatching{old.pause()}}else old?.release()
-  val playbackStats=androidx.media3.exoplayer.analytics.PlaybackStatsListener(false){_,_->};statsListener=playbackStats;target.addAnalyticsListener(playbackStats)
-  target.addAnalyticsListener(object:androidx.media3.exoplayer.analytics.AnalyticsListener {
+  // 复用时先把上一轮挂在同一只 player 上的监听器摘掉，否则每换一次台就多挂一份。
+  if(reuse||softReuse){attachedStats?.let{runCatching{target.removeAnalyticsListener(it)}};attachedAnalytics?.let{runCatching{target.removeAnalyticsListener(it)}};attachedListener?.let{runCatching{target.removeListener(it)}}}
+  val playbackStats=androidx.media3.exoplayer.analytics.PlaybackStatsListener(false){_,_->};statsListener=playbackStats;attachedStats=playbackStats;target.addAnalyticsListener(playbackStats)
+  val tuneAnalytics=object:androidx.media3.exoplayer.analytics.AnalyticsListener {
    override fun onAudioDecoderInitialized(eventTime:androidx.media3.exoplayer.analytics.AnalyticsListener.EventTime,name:String,initializedTimestampMs:Long,initializationDurationMs:Long){
     if(target!==player||serial!=tuneSerial)return
     audioDecoderName=name
@@ -1229,8 +1250,11 @@ class PlaybackSession(private val context:Context,initial:Channel,private val sc
     runCatching{android.util.Log.w("ZapFps","dropped=$droppedFrames in ${elapsedMs}ms")}
     if(UhdCollapsePolicy.isCollapseBurst(droppedFrames,elapsedMs))guardUhdVideoStall(droppedFrames,elapsedMs)
    }
-  })
-  target.addListener(listen(target,serial));target.volume=1f;target.playWhenReady=foreground&&autoplay
+  }
+  target.addAnalyticsListener(tuneAnalytics);attachedAnalytics=tuneAnalytics
+  val tuneListener=listen(target,serial);target.addListener(tuneListener);attachedListener=tuneListener
+  tuneReused=reuse||softReuse
+  target.volume=1f;target.playWhenReady=foreground&&autoplay
   loadingJob=scope.launch{delay(500);if(serial==tuneSerial&&!ready)loading=true}
   watch(serial)
   if(cached!=null){preloadPool.adopt(cached);target.setMediaSource(cached.source);target.prepare();target.playWhenReady=foreground&&autoplay;return}
