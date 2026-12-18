@@ -22,3 +22,8 @@ signing.properties
 /design/
 /logs/
 /research/
+
+# 本地安装包与构建产物（历史已清理，不再入库）
+*.apk
+*.aab
+*.ap_
