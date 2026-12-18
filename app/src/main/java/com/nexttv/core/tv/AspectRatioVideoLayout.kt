@@ -9,6 +9,7 @@ import android.graphics.Rect
 import android.os.Build
 import android.os.Handler
 import android.os.Looper
+import android.util.Log
 import android.view.PixelCopy
 import android.view.SurfaceHolder
 import android.view.SurfaceView
@@ -42,9 +43,79 @@ internal class AspectRatioVideoLayout(context: Context) : FrameLayout(context) {
         private const val SAMPLE_H = 135
 
         /**
+         * 这台设备的视频层回读是否已被证明「读不到」。
+         *
+         * TCL 的 4K 走厂商独立 video plane，PixelCopy 从 SurfaceView 拷回来的
+         * 是不透明的纯零（`a=255..255 luma=0..0 first=#ff000000`），而屏幕上
+         * 画面是正常的。真实视频即便黑场也带黑电平（limited range 下 16）和
+         * 编码噪声，采样亮度最大值不会是 0；整片 0 只可能来自空 buffer 或合成
+         * 填充。一旦读到整片 0，就认定本机回读不可信：不再把黑当结论，也不再
+         * 付第二次回读的代价（A101：回读会让 TCL 视频层退出厂商 overlay）。
+         */
+        @Volatile
+        private var probeUnreadable = false
+
+        /**
          * 采 24x14 个点算亮度。阈值定在 2%：电视台画面几乎不可能全黑，纯黑场也
          * 很少连续出现；反过来把阈值抬高会把台标、字幕当画面放过，假出画就漏了。
          */
+        /**
+         * 回读像素的体检数据：alpha 与亮度各取 min/max，外加第一个采样点。
+         *
+         * 用来区分两种「全黑」：
+         *  - 真实黑场：视频确实出了像素，只是内容是黑的 → alpha=255，亮度落在黑电平附近；
+         *  - 读不到：SurfaceView 上没有可读像素（TCL 4K 走厂商 video plane 就是这种），
+         *    PixelCopy 拿到的是空 buffer → alpha=0 / 全 0。
+         * 只记日志，不参与判定。
+         */
+        private fun probeStats(bitmap: Bitmap): String {
+            val cols = 8
+            val rows = 6
+            var alphaMin = 255
+            var alphaMax = 0
+            var lumaMin = 255
+            var lumaMax = 0
+            var lumaSum = 0L
+            var first = 0
+            var n = 0
+            for (r in 0 until rows) {
+                val y = ((r + 0.5f) / rows * bitmap.height).toInt().coerceIn(0, bitmap.height - 1)
+                for (c in 0 until cols) {
+                    val x = ((c + 0.5f) / cols * bitmap.width).toInt().coerceIn(0, bitmap.width - 1)
+                    val p = bitmap.getPixel(x, y)
+                    if (n == 0) first = p
+                    val a = Color.alpha(p)
+                    val luma = (Color.red(p) * 299 + Color.green(p) * 587 + Color.blue(p) * 114) / 1000
+                    alphaMin = minOf(alphaMin, a); alphaMax = maxOf(alphaMax, a)
+                    lumaMin = minOf(lumaMin, luma); lumaMax = maxOf(lumaMax, luma)
+                    lumaSum += luma
+                    n++
+                }
+            }
+            val avg = if (n > 0) lumaSum / n else 0L
+            return "a=$alphaMin..$alphaMax luma=$lumaMin..$lumaMax avg=$avg first=#${Integer.toHexString(first)}"
+        }
+
+        /**
+         * 采样点是否整片为 0：亮度最大值都是 0，说明拿到的是空 buffer 而不是画面。
+         * 与 [mostlyBlack] 的区别：黑场有黑电平（limited range 下 16）和噪声，
+         * 不会一路 0 到底。
+         */
+        private fun allZero(bitmap: Bitmap): Boolean {
+            val cols = 8
+            val rows = 6
+            for (r in 0 until rows) {
+                val y = ((r + 0.5f) / rows * bitmap.height).toInt().coerceIn(0, bitmap.height - 1)
+                for (c in 0 until cols) {
+                    val x = ((c + 0.5f) / cols * bitmap.width).toInt().coerceIn(0, bitmap.width - 1)
+                    val p = bitmap.getPixel(x, y)
+                    val luma = (Color.red(p) * 299 + Color.green(p) * 587 + Color.blue(p) * 114) / 1000
+                    if (luma != 0) return false
+                }
+            }
+            return true
+        }
+
         private fun mostlyBlack(bitmap: Bitmap): Boolean {
             val cols = 24
             val rows = 14
@@ -372,13 +443,21 @@ internal class AspectRatioVideoLayout(context: Context) : FrameLayout(context) {
      * 取不到像素当成黑屏去误杀正常台。
      */
     fun probeBlank(done: (Boolean) -> Unit) {
+        if (probeUnreadable) {
+            done(false)
+            return
+        }
         if (hostMode == true) {
             val bitmap = runCatching { texture.getBitmap(SAMPLE_W, SAMPLE_H) }.getOrNull()
             if (bitmap == null) {
                 done(false)
                 return
             }
-            val blank = mostlyBlack(bitmap)
+            val zero = allZero(bitmap)
+            if (zero) probeUnreadable = true
+            val blank = !zero && mostlyBlack(bitmap)
+            val stats = probeStats(bitmap)
+            runCatching { Log.w("ZapProbe", "host=texture blank=$blank zero=$zero $stats") }
             bitmap.recycle()
             done(blank)
             return
@@ -405,9 +484,19 @@ internal class AspectRatioVideoLayout(context: Context) : FrameLayout(context) {
                 Rect(left, top, left + w, top + h),
                 bitmap,
                 { result ->
-                    val blank = result == PixelCopy.SUCCESS && mostlyBlack(bitmap)
-                    bitmap.recycle()
-                    done(blank)
+                    if (result == PixelCopy.SUCCESS) {
+                        val zero = allZero(bitmap)
+                        if (zero) probeUnreadable = true
+                        val blank = !zero && mostlyBlack(bitmap)
+                        val stats = probeStats(bitmap)
+                        runCatching { Log.w("ZapProbe", "host=surface result=$result blank=$blank zero=$zero $stats") }
+                        bitmap.recycle()
+                        done(blank)
+                    } else {
+                        runCatching { Log.w("ZapProbe", "host=surface result=$result blank=false") }
+                        bitmap.recycle()
+                        done(false)
+                    }
                 },
                 Handler(Looper.getMainLooper()),
             )
