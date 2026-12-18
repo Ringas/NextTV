@@ -6,7 +6,7 @@
 ![Player](https://img.shields.io/badge/播放器-Media3%201.9-4285F4)
 ![License](https://img.shields.io/badge/许可-GPL--3.0--only-blue)
 
-![Next TV](docs/screenshots/cover.webp)
+![Next TV 主视觉](docs/screenshots/banner.webp)
 
 **换台快、出错自愈、对刁钻播放源格外宽容。** Next TV 是一款为 Android TV 与电视盒子深度打磨的 IPTV 播放器：导入你自己的 M3U 订阅，就能用遥控器选台、按分类浏览、收藏频道，并查看节目单与回看。一个 APK，没有账号、没有广告、没有统计 SDK。
 
