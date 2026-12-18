@@ -72,13 +72,6 @@ internal class PlaybackPreloader(
    if(!PreheatPolicy.manifestDue(dwell)){delay(PreheatPolicy.untilNextBoundary(dwell));continue}
    val plan=PreloadPolicy.plan(settledChannels.size,settledIndex,direction,mode)
    if(plan.isEmpty())return
-   val keepIds=plan.mapTo(hashSetOf()){settledChannels[it.index].id}
-   preloadPool.retain(keepIds)
-   preloadPool.pruneStale(
-    now,
-    PreloadPolicy.deepTtlMillis(resources.memoryClass,resources.isLowRamDevice),
-    PreloadPolicy.shallowTtlMillis(resources.memoryClass,resources.isLowRamDevice),
-   )
    val primary=plan.firstOrNull{it.slot==0}
    val opposite=plan.firstOrNull{it.slot==1}
    // 第 2 层永远双向：设置只固定"主方向"，反方向那一条也取一次清单+开头分片。
@@ -90,6 +83,17 @@ internal class PlaybackPreloader(
     }
    }
    val manifestOpposite=oppositeIndex.takeIf{it!=primary?.index&&it!=settledIndex}
+   // keepIds 必须覆盖「主方向 + 反方向」两个目标。早前只按 plan 保留：单向模式
+   // （默认「下一台」）下 plan 里没有反方向槽，反方向刚预热好的条目会在下一轮
+   // retain 里被删掉——实测按「上一台」永远 pool=absent，退回 1.2s 冷启。
+   val keepIds=plan.mapTo(hashSetOf()){settledChannels[it.index].id}
+   manifestOpposite?.let{keepIds.add(settledChannels[it].id)}
+   preloadPool.retain(keepIds)
+   preloadPool.pruneStale(
+    now,
+    PreloadPolicy.deepTtlMillis(resources.memoryClass,resources.isLowRamDevice),
+    PreloadPolicy.shallowTtlMillis(resources.memoryClass,resources.isLowRamDevice),
+   )
    val refreshMs=PreloadPolicy.refreshIntervalMillis(resources.memoryClass,resources.isLowRamDevice)
    val currentUhd=isUhd(settledChannels[settledIndex])
    // 第 2 层（主方向）：清单 + 开头分片，不建会话、不占解码器。
