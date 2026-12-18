@@ -12,7 +12,7 @@ class SixOptimizationTest {
  @Test fun leapYear(){val p=XmltvTimeParser();assertNotNull(p.parse("20240229000000 +0000"));assertNull(p.parse("20230229000000 +0000"))}
  @Test fun oldHashCollisionsRemainDistinct(){assertEquals("Aa".hashCode(),"BB".hashCode());assertNotEquals(logoDiskKey("Aa"),logoDiskKey("BB"));assertEquals(64,logoDiskKey("Aa").length)}
  @Test fun keyIsDeterministic(){assertEquals("ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad",logoDiskKey("abc"))}
- @Test fun lowMemoryReducesBufferNotDirection(){assertEquals(listOf(1,-1),PreloadPolicy.directions(3));assertEquals(listOf(-1),PreloadPolicy.directions(2));assertEquals(listOf(1),PreloadPolicy.directions(1));assertTrue(PreloadPolicy.directions(0).isEmpty());assertEquals(0L,PreloadPolicy.bufferMillis(96));assertEquals(1200L,PreloadPolicy.bufferMillis(128));assertEquals(2500L,PreloadPolicy.bufferMillis(192))}
+ @Test fun lowMemoryReducesBufferNotDirection(){assertEquals(0L,PreloadPolicy.bufferMillis(96));assertEquals(1200L,PreloadPolicy.bufferMillis(128));assertEquals(2500L,PreloadPolicy.bufferMillis(192))}
 
  @Test fun lowRamPreparesSourcesWithoutRepeatedDataLoads() {
   assertEquals(0L,PreloadPolicy.bufferMillis(256,lowRam=true))
@@ -42,33 +42,26 @@ class SixOptimizationTest {
     PreloadPolicy.Target(2,0,false),
     PreloadPolicy.Target(1,0,false),
    ),
-   PreloadPolicy.plan(5,4,1,2),
+   PreloadPolicy.plan(5,4,-1,1),
   )
  }
 
- @Test fun bothDirectionsFollowLastZapAndKeepOppositeShallow() {
-  assertEquals(
-   listOf(
-    PreloadPolicy.Target(0,0,true),
-    PreloadPolicy.Target(1,0,false),
-    PreloadPolicy.Target(2,0,false),
-    PreloadPolicy.Target(3,1,false),
-   ),
-   PreloadPolicy.plan(5,4,1,3),
-  )
-  assertEquals(
-   listOf(
-    PreloadPolicy.Target(3,0,true),
-    PreloadPolicy.Target(2,0,false),
-    PreloadPolicy.Target(1,0,false),
-    PreloadPolicy.Target(0,1,false),
-   ),
-   PreloadPolicy.plan(5,4,-1,3),
-  )
+ /** 智能档只跟着 direction 走，方向来自按键/统计，不再由设置预设。 */
+ @Test fun smartPlanFollowsDirectionOnly() {
+  // 同一档位、只翻方向，计划整体镜像——这是"方向由运行时决定"的最小证明。
+  val forward=PreloadPolicy.plan(5,4,1,1)
+  val backward=PreloadPolicy.plan(5,4,-1,1)
+  assertEquals(listOf(0,1,2),forward.map{it.index})
+  assertEquals(listOf(3,2,1),backward.map{it.index})
+  // 反方向不再占 plan 槽位：第 2 层的反向清单由 warm() 兜底取另一侧。
+  assertTrue(PreloadPolicy.plan(5,4,1,1).none{it.slot==1})
+  assertEquals(listOf(true,false,false),forward.map{it.deep})
  }
 
  @Test fun smallChannelListDoesNotDuplicateCandidates() {
-  assertEquals(listOf(PreloadPolicy.Target(1,0,true)),PreloadPolicy.plan(2,0,1,3))
+  assertEquals(listOf(PreloadPolicy.Target(1,0,true)),PreloadPolicy.plan(2,0,1,1))
+  // 只有两台时上下一圈是同一个邻居，方向不必再分。
+  assertEquals(listOf(PreloadPolicy.Target(1,0,true)),PreloadPolicy.plan(2,0,-1,1))
   assertTrue(PreloadPolicy.plan(5,4,1,0).isEmpty())
  }
 

@@ -314,7 +314,10 @@ val digitCapacity=remember(app.channels.revision,app.channels.displayRevision){c
    )
   }
   Box(Modifier.fillMaxSize().pointerInput(Unit){awaitPointerEventScope{var secondaryHeld=false;while(true){val event=awaitPointerEvent(PointerEventPass.Initial);if(event.type==PointerEventType.Press&&event.buttons.isSecondaryPressed){secondaryHeld=true;showBars(true)};if(secondaryHeld){event.changes.forEach{it.consume()};if(event.type==PointerEventType.Release)secondaryHeld=false};if(actionsVisible&&(event.type==PointerEventType.Press||event.type==PointerEventType.Scroll))deadline=System.currentTimeMillis()+InteractionStyle.actionsMillis}}}.pointerInput(side,bars){detectTapGestures(onLongPress={showBars(true)},onTap={if(side||actionsVisible)dismissOverlays()else openSide()})})
-  if((engine.loading||(engine.ready&&!engine.rendered))&&!(engine.quietRecovery&&engine.surfaceHasFrame)&&engine.error.isBlank())Column(Modifier.align(Alignment.Center).widthIn(max=620.dp).padding(horizontal=28.dp,vertical=22.dp),horizontalAlignment=Alignment.CenterHorizontally){if(app.prefs.reduceMotion)AppText("◌",fontSize=InteractionStyle.title,color=NextTvStyle.MediaText)else TvLoadingRing(Modifier.size(42.dp));AppText("正在连接…",fontSize=InteractionStyle.body,color=NextTvStyle.MediaText,modifier=Modifier.padding(top=12.dp))}
+  // 只认 engine.loading：以前还挂着 `ready&&!rendered`，等于明明已经就绪、只等
+  // 第一帧上屏，转圈还继续盖着。直播 HLS 上 READY 通常早于首帧几十到两百毫秒，
+  // 这段时间画面其实马上就来，转圈反而让人以为还在连。收掉后最多黑一小段。
+  if(engine.loading&&!(engine.quietRecovery&&engine.surfaceHasFrame)&&engine.error.isBlank())Column(Modifier.align(Alignment.Center).widthIn(max=620.dp).padding(horizontal=28.dp,vertical=22.dp),horizontalAlignment=Alignment.CenterHorizontally){if(app.prefs.reduceMotion)AppText("◌",fontSize=InteractionStyle.title,color=NextTvStyle.MediaText)else TvLoadingRing(Modifier.size(42.dp));AppText("正在连接…",fontSize=InteractionStyle.body,color=NextTvStyle.MediaText,modifier=Modifier.padding(top=12.dp))}
   if(engine.error.isNotBlank()){
    val errorTitle=playbackErrorTitle(engine.error)
    Column(Modifier.align(Alignment.Center).widthIn(max=620.dp).readingSurface(RoundedCornerShape(InteractionStyle.panelRadius)).padding(horizontal=28.dp,vertical=22.dp),horizontalAlignment=Alignment.CenterHorizontally){

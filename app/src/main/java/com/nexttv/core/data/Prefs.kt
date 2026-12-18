@@ -143,9 +143,11 @@ class Prefs(context: Context) {
     var preloadNext by booleanSetting("preload_next", false)
 
     var preloadMode:Int
-        // 预热是压换台时延的唯一有效手段，默认开「下一台」；单槽 + 配额上限由
-        // PlaybackPreloader / DataPreloadPool 兜底，不会出现多路并发抢额度。
-        get() = sp.getInt("preload_mode",1).coerceIn(0,3)
+        // 两档：0=关闭，1=智能。智能档的方向由运行时决定（扫台时跟随实时按键、
+        // 静止时跟随最近十次换台的统计），不再让用户预设「下一台/上一台」——那个
+        // 预设实测会猜错方向。旧版本存过的 2/3 由 coerceIn 直接落回 1（智能），
+        // 3 原本的双向行为在静止时由第 2 层兜底保留，扫台时收成单向以省配额。
+        get() = sp.getInt("preload_mode",1).coerceIn(0,1)
         set(value) = sp.edit { putInt("preload_mode",value) }
     var startLive by booleanSetting("start_live", false)
 

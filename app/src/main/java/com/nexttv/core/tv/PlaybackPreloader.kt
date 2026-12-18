@@ -78,14 +78,14 @@ internal class PlaybackPreloader(
    val dwell=now-tunedAt
    // 停不满触发时长：什么都不做，只等下一个边界（不忙等）。
    if(!PreheatPolicy.manifestDue(dwell)){delay(PreheatPolicy.untilNextBoundary(dwell));continue}
-   // 扫台时按实测方向出计划。mode 1/2 是用户设的「我通常往哪看」，可一旦他此刻
-   // 正往相反方向连扫，按设置预热的那台他根本不会去：实测 UP 连扫 7 个台，
-   // 预热全打在 +1 方向，命中 1/7、首帧 745–1684 ms（同源 DOWN 扫台是 13/13、150–590 ms）。
-   // 这里临时按 mode=3（跟随传入方向）跑计划，不改变设置本身。
+   // 主方向：扫台时用实时按键方向，静止时用最近十次换台的统计方向。以前用户要
+   // 自己选「下一台/上一台」，实测会猜错——UP 连扫 7 个台、预热全打在 +1 方向，
+   // 命中 1/7、首帧 745–1684 ms（同源 DOWN 扫台 13/13、150–590 ms）。方向就在
+   // 手指上，读按键比问用户准。
    val liveSweep=sweepDirection()
    val sweep=liveSweep!=null
    val plan=PreloadPolicy.plan(
-    settledChannels.size,settledIndex,liveSweep?:direction,if(sweep&&mode!=3)3 else mode)
+    settledChannels.size,settledIndex,liveSweep?:direction,mode)
    if(plan.isEmpty())return
    val primary=plan.firstOrNull{it.slot==0}
    val opposite=plan.firstOrNull{it.slot==1}
@@ -129,10 +129,11 @@ internal class PlaybackPreloader(
    // 而每分钟 12 次配额恰好被它吃掉一半。实测扫台：每台双向各 1 次，扫到第 6 个台
    // used=12 撞顶，之后连主方向预热都被拒，第 7 台掉回 1.7 s 冷启（hit=0）。
    // 只留主方向，同样的配额能覆盖 12 台，正好跟上扫台速度。停手 15 s 后自动恢复双向。
-   // mode=3「上下台」是用户明确要的双向，扫台时也保留反方向——代价是同样配额只能
-   // 覆盖一半的台数，这是 12 次/分钟的硬上限决定的，属于设置本身的取舍。
-   // mode=1/2 只会往一个方向看，扫台时那次反方向 100% 浪费，跳过。
-   val sweepSkipOpposite=sweep&&mode!=3
+   // 扫台时跳过反方向：用户正一路往前走、不会回头，那一次接触 100% 浪费，而每分钟
+   // 12 次配额恰好被它吃掉一半。实测：双向每台 2 次，扫到第 6 个台 used=12 撞顶，
+   // 之后连主方向预热都被拒，第 7 台掉回 1.7 s 冷启（hit=0）；只留主方向同样的配额
+   // 能覆盖 12 台，正好跟上扫台速度。停手 15 s 后自动恢复双向。
+   val sweepSkipOpposite=sweep
    if(sweepSkipOpposite&&!sweepNoted&&manifestOpposite!=null){sweepNoted=true
     runCatching{android.util.Log.i("ZapPreheat","layer=skip-opposite reason=sweep ch=${settledChannels[manifestOpposite].name} used=${budget.contactsLastMinute()}")}}
    if(!sweepSkipOpposite&&manifestOpposite!=null&&PreheatPolicy.manifestOppositeDue(SystemClock.elapsedRealtime()-tunedAt)&&

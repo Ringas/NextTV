@@ -97,7 +97,7 @@ private typealias SettingsEntry = SettingsRowData
    SettingsEntry("动态效果",if(p.reduceMotion)"减弱"else"标准","减弱后关闭回弹、焦点渐变与过渡动画。",{edit="动态效果"}))
   category=="播放"->listOf(
    SettingsEntry(START_PAGE,if(p.startLive)LIVE_PAGE else HOME_PAGE,"启动应用时进入首页，或直接播放上次观看的频道。",{edit=START_PAGE}),
-   SettingsEntry("换台预加载",listOf("关闭","下一台","上一台","上下台")[p.preloadMode],"提前准备相邻频道以加快换台；会增加带宽占用，源受限时自动收敛。",{edit="换台预加载"}),
+   SettingsEntry("换台预加载",listOf("关闭","智能")[p.preloadMode],"提前准备相邻频道以加快换台；方向跟随你的换台习惯自动判断，连按扫台时只备前进方向以省源配额。会增加带宽占用，源受限时自动收敛。",{edit="换台预加载"}),
    SettingsEntry("时间显示",playerClockTitle(p.playerClockMode),"控制播放器右上角时钟的显示方式。",{edit="时间显示"}))
   category=="高级"->listOf(
    SettingsEntry(REQUEST_PARAMETERS,if(p.defaultReferer.isBlank()&&p.defaultUserAgent==com.nexttv.core.data.Prefs.DEFAULT_UA)"默认"else"自定义","统一设置 User-Agent 与 Referer；源或线路自带时优先使用。",{edit=REQUEST_PARAMETERS}),
@@ -184,7 +184,7 @@ private typealias SettingsEntry = SettingsRowData
    if(p.epgUrl.isNotBlank())TvButton("恢复自动",Modifier.fillMaxWidth(),kind="button",onClick={p.epgUrl="";changed();app.refreshEpg();dismissEdit()})
   }
   "节目单地址"->AddressInputDialog(p.epgUrl,epg=true,onDismiss={edit="节目单来源"},onConfirm={p.epgUrl=it;changed();app.refreshEpg();dismissEdit()})
-  "换台预加载"->ChoiceDialog(edit,listOf("关闭","下一台","上一台","上下台").mapIndexed{i,t->ChoiceOption("$i",t)},"${p.preloadMode}",{dismissEdit()}){p.preloadMode=it.toInt();PlaybackSession.active?.applyPreloadSetting();changed();dismissEdit()}
+  "换台预加载"->ChoiceDialog(edit,listOf("关闭","智能").mapIndexed{i,t->ChoiceOption("$i",t)},"${p.preloadMode}",{dismissEdit()}){p.preloadMode=it.toInt();PlaybackSession.active?.applyPreloadSetting();changed();dismissEdit()}
   START_PAGE->ChoiceDialog(edit,listOf(ChoiceOption("home",HOME_PAGE),ChoiceOption("live",LIVE_PAGE)),if(p.startLive)"live"else"home",{dismissEdit()}){p.startLive=it=="live";changed();dismissEdit()}
   "频道合并"->ChoiceDialog(edit,listOf(
    ChoiceOption("off","关闭","不合并相似频道"),

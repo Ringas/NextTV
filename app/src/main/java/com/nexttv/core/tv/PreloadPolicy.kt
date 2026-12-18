@@ -30,28 +30,29 @@ internal object PreloadPolicy {
  }
 
  /**
-  * 第一候选是主方向邻居；同方向后两个候选只探测是否可用；另一方向最多保留一个浅候选。
-  * mode=1/2 按设置固定下一台/上一台，mode=3 跟随传入的方向（由最近十次换台统计得出）。
-  * 第 2 层清单无论哪个档位都双向铺；第 3 层真播只走主方向（8 秒），20 秒才补次方向。
+  * 第一候选是主方向邻居；同方向后两个候选只探测是否可用。
+  *
+  * 只有两档：0=关闭，1=智能。智能档不让用户预设「我通常看哪一边」，主方向直接
+  * 跟着传入的 [direction] 走——扫台时是实时按键方向，静止时是最近十次换台的统计
+  * 方向。原因是实测：默认档写死 +1 时，用户朝 UP 连扫 7 个台，预热全打在 +1 方向，
+  * 命中 1/7、首帧 745–1684 ms；改成跟随实时方向后 6/7、187–511 ms。方向本来就在
+  * 手指上，问用户不如读用户。
+  *
+  * 反方向不在这里出槽位：由 [PlaybackPreloader.warm] 兜底取「与主方向相对那一侧」，
+  * 第 2 层清单仍然是双向铺（静止时 2 s 主方向、4 s 反方向）；第 3 层真播只走主方向
+  * （8 s），20 s 才补次方向。
   */
  fun plan(size:Int,current:Int,direction:Int,mode:Int):List<Target> {
   if(mode==0||size<2||current !in 0 until size)return emptyList()
-  val primaryDirection=when(mode){1->1;2->-1;3->if(direction<0)-1 else 1;else->0}
-  if(primaryDirection==0)return emptyList()
-  val primary=indices(size,current,primaryDirection,MAX_CHANNELS)
+  val primaryDirection=if(direction<0)-1 else 1
+  return indices(size,current,primaryDirection,MAX_CHANNELS)
    .mapIndexed{i,index->Target(index,0,i==0)}
    .toList()
-  if(primary.isEmpty())return emptyList()
-  val opposite=if(mode==3)
-   indices(size,current,-primaryDirection,1).map{Target(it,1,false)}.toList()
-  else emptyList()
-  return (primary+opposite).distinctBy{it.index}
  }
 
  fun routeAttempts(count:Int,preferred:Int):List<Int> =
   if(count==1)listOf(0,0) else (listOf(preferred)+(0 until count)).distinct().take(MAX_ROUTES)
 
- fun directions(mode:Int):List<Int> = when(mode){1->listOf(1);2->listOf(-1);3->listOf(1,-1);else->emptyList()}
  fun bufferMillis(heapMb:Int,lowRam:Boolean=false):Long = when{lowRam||heapMb<128->0;heapMb<192->1200;else->2500}
  /** 第 2 层开头分片缓存上限：低内存设备只取清单。 */
  fun lightBufferMillis(heapMb:Int,lowRam:Boolean=false):Long {
