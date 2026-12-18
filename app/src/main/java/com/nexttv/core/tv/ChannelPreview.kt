@@ -17,7 +17,6 @@ import androidx.media3.common.*
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.exoplayer.DefaultRenderersFactory
 import androidx.media3.exoplayer.DefaultLoadControl
-import androidx.media3.datasource.DefaultHttpDataSource
 import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
 import com.nexttv.core.App
 import com.nexttv.core.data.Channel
@@ -111,7 +110,7 @@ private object PreviewRouteMemory {
      val resolved=withTimeout(8000){resolveStream(route.url,headers,app.prefs.httpsOnly,probe=hasCredentialHeaders)}
      ensureActive();snapshotFlow{latestRunning}.first{it}
      if(app.prefs.httpsOnly&&!resolved.url.startsWith("https://",true)){recordFailure("仅允许 HTTPS");continue}
-     val http=DefaultHttpDataSource.Factory().setUserAgent(playbackUserAgent(headers,app.prefs.defaultUserAgent)).setAllowCrossProtocolRedirects(!app.prefs.httpsOnly&&!hasCredentialHeaders).setDefaultRequestProperties(emptyMap()).setConnectTimeoutMs(6000).setReadTimeoutMs(8000)
+     val http=NextHttpDataSourceFactory().setUserAgent(playbackUserAgent(headers,app.prefs.defaultUserAgent)).setAllowCrossProtocolRedirects(!app.prefs.httpsOnly&&!hasCredentialHeaders).setDefaultRequestProperties(emptyMap()).setConnectTimeoutMs(6000).setReadTimeoutMs(8000)
      val buffers=DefaultLoadControl.Builder().setBufferDurationsMs(1500,4000,250,500).setTargetBufferBytes(4*1024*1024).build()
      val p=ExoPlayer.Builder(context,DefaultRenderersFactory(context).setEnableDecoderFallback(true)).setLoadControl(buffers).setMediaSourceFactory(DefaultMediaSourceFactory(OriginScopedHttpDataSourceFactory(http,resolved.url,headers))).build()
      player=p;playerState=p;PreviewDiagnostics.started(channel.id)

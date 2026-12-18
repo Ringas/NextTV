@@ -4,7 +4,6 @@ package com.nexttv.core.tv
 
 import androidx.media3.common.C
 import androidx.media3.common.MediaItem
-import androidx.media3.datasource.DefaultHttpDataSource
 import androidx.media3.datasource.TransferListener
 import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
 import com.nexttv.core.App
@@ -49,7 +48,7 @@ internal class PlaybackSourceFactory(
   val expectedReplay=replay?.start
  // 读取给到 15 s：4K 高码率弱网下 10 s 无数据就断会误杀可恢复的流；
  // 连接保持 8 s，配合 429/5xx 快速重试与首帧看门狗，不必放大到 20 s。
-  val http=DefaultHttpDataSource.Factory().setUserAgent(ua).setAllowCrossProtocolRedirects(!app.prefs.httpsOnly&&!hasCredentialHeaders).setDefaultRequestProperties(emptyMap()).setConnectTimeoutMs(8000).setReadTimeoutMs(15000)
+  val http=NextHttpDataSourceFactory().setUserAgent(ua).setAllowCrossProtocolRedirects(!app.prefs.httpsOnly&&!hasCredentialHeaders).setDefaultRequestProperties(emptyMap()).setConnectTimeoutMs(8000).setReadTimeoutMs(15000)
   http.setTransferListener(object:androidx.media3.datasource.TransferListener {
    override fun onTransferInitializing(s:androidx.media3.datasource.DataSource,d:androidx.media3.datasource.DataSpec,n:Boolean){}
    override fun onTransferStart(s:androidx.media3.datasource.DataSource,d:androidx.media3.datasource.DataSpec,n:Boolean){}

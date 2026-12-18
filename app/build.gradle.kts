@@ -120,6 +120,10 @@ dependencies {
  implementation("androidx.compose.foundation:foundation")
  implementation("androidx.media3:media3-exoplayer:1.9.4")
  implementation("androidx.media3:media3-exoplayer-hls:1.9.4")
+    // 连接复用：Media3 默认的 DefaultHttpDataSource 走 HttpURLConnection，空闲保活
+    // 只有 5 秒，而连按扫台的间隔是 6–7 秒，预热好的 TLS 连接每次都刚好过期。
+    // OkHttp 数据源让我们自建 ConnectionPool 把保活拉长，见 NextHttpClient。
+    implementation("androidx.media3:media3-datasource-okhttp:1.9.4")
  implementation("org.jetbrains.kotlinx:kotlinx-coroutines-android:1.10.2")
  implementation("androidx.profileinstaller:profileinstaller:1.4.1")
 }
