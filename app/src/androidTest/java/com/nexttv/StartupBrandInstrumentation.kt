@@ -24,7 +24,7 @@ class StartupBrandInstrumentation : Instrumentation() {
         val app = App.get()
         val output = StringBuilder()
         val savedLive = app.prefs.startLive
-        val savedLight = app.prefs.lightGlass
+        val savedLight = app.prefs.lightTheme
         val savedReduced = app.prefs.reduceMotion
         val savedLast = app.prefs.lastChannelId
         val savedAuto = app.prefs.autoUpdateOnStart
@@ -102,7 +102,7 @@ class StartupBrandInstrumentation : Instrumentation() {
 
             for (light in listOf(false, true)) {
                 runOnMainSync {
-                    app.prefs.lightGlass = light
+                    app.prefs.lightTheme = light
                     app.prefs.reduceMotion = light
                     cacheFlag.value = false
                 }
@@ -141,7 +141,7 @@ class StartupBrandInstrumentation : Instrumentation() {
                 activity?.finish()
                 cacheFlag.value = true
                 app.prefs.startLive = savedLive
-                app.prefs.lightGlass = savedLight
+                app.prefs.lightTheme = savedLight
                 app.prefs.reduceMotion = savedReduced
                 app.prefs.lastChannelId = savedLast
                 app.prefs.autoUpdateOnStart = savedAuto
