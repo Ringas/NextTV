@@ -951,7 +951,7 @@ class PlaybackSession(private val context:Context,initial:Channel,private val sc
   // B（2026-12-18）：本会话里这个频道已经真出过画，且记录还在 30 分钟内 —— 直接起播。
   // 竞速要并发碰 2 条线路，等于用 2 次网关接触换一个「我们其实已经知道」的答案。
   // 记录过期、线路被判死、画质档变了，都照旧走竞速，不做无条件跳过。
-  val healthyIndex=lastGoodAt[channel.id]?.takeIf{now-it<=HEALTHY_WINDOW_MS}
+  val healthyIndex=lastGoodAt[channel.id]?.takeIf{now-it<=PerfTuning.long("healthy_window_ms",HEALTHY_WINDOW_MS,0,24*60*60_000L)}
    ?.let{tier.firstOrNull{i->routeKey(channel,i)==lastGoodRoutes[channel.id]&&RouteHealth.isAvailable(channel.playbackRoutes[i])}}
   if(healthyIndex!=null)runCatching{android.util.Log.i("ZapRace","skip ch=${channel.number} ${channel.name} reason=healthy route=$healthyIndex")}
   val candidates=preRaceCandidates(channel,tier)
@@ -971,9 +971,10 @@ class PlaybackSession(private val context:Context,initial:Channel,private val sc
   // 竞速期间先把上一路停住，避免旧台声音继续播。
   runCatching{activePlayer?.pause()}
   val concurrency=candidates.size.coerceAtMost(2)
-  runCatching{android.util.Log.i("ZapRace","prerace ch=${channel.number} ${channel.name} routes=${channel.playbackRoutes.size} tier=$tier cand=$candidates window=${RouteRacer.WINDOW_MS}")}
+  val raceWindow=PerfTuning.long("race_window_ms",RouteRacer.WINDOW_MS,0,5_000)
+  runCatching{android.util.Log.i("ZapRace","prerace ch=${channel.number} ${channel.name} routes=${channel.playbackRoutes.size} tier=$tier cand=$candidates window=$raceWindow")}
   raceJob=scope.launch{
-   val outcome=RouteRacer.race(app,channel.playbackRoutes,candidates,concurrency,RouteRacer.WINDOW_MS)
+   val outcome=RouteRacer.race(app,channel.playbackRoutes,candidates,concurrency,raceWindow)
    if(closed||serial!=tuneSerial||!foreground||replay!=null)return@launch
    // 探测和起播都算一次上游接触（每台 3 次封顶）。
    tuneContacts+=outcome.raced
@@ -1126,7 +1127,7 @@ class PlaybackSession(private val context:Context,initial:Channel,private val sc
   routeAttemptAt=android.os.SystemClock.elapsedRealtime()
   // Must be read before anything below clears `rendered`: only a tune that has
   // not painted yet may be retargeted in place.
-  val reuseEligible=(forceReuse||retargetInFlight)&&activePlayer!=null&&!rendered
+  val reuseEligible=(forceReuse||retargetInFlight)&&activePlayer!=null&&!rendered&&PerfTuning.bool("reuse_player",true)
   val retained=beforeRetune!=null&&surfaceHasFrame
   // Software HEVC/AV1 needs far longer than a hardware decoder to paint 4K. The
   // short budget killed the exact attempt the viewer asked for and then hopped.

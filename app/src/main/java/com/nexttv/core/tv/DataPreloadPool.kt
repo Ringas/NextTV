@@ -57,23 +57,39 @@ internal class DataPreloadPool(private val context:Context) {
  // Keep the playback budget conservative: preload already has its own small
  // ceiling, and an explicit 192/256 MB byte budget can make a 32-bit TV
  // process hit its address-space limit before the first frame.
+ // minBufferMs must be >= bufferForPlaybackAfterRebufferMs. The old 800 ms
+ // value with a 1 s rebuffer made Media3 throw before the first frame.
+ // 四个数都可以用 `settings put global nexttv_playback_*_ms` 热调，钳制在 PerfTuning 里。
+ private val playbackMinBufferMs=PerfTuning.int(
+  "playback_min_buffer_ms",DataPreloadPool.PLAYBACK_MIN_BUFFER_MS.toInt(),300,60_000)
+ private val playbackMaxBufferMs=PerfTuning.int(
+  "playback_max_buffer_ms",DataPreloadPool.PLAYBACK_MAX_BUFFER_MS.toInt(),playbackMinBufferMs,120_000)
  val playbackLoadControl=DefaultLoadControl.Builder()
-  // minBufferMs must be >= bufferForPlaybackAfterRebufferMs. The old 800 ms
-  // value with a 1 s rebuffer made Media3 throw before the first frame.
   .setBufferDurationsMs(
-   DataPreloadPool.PLAYBACK_MIN_BUFFER_MS.toInt(),
-   DataPreloadPool.PLAYBACK_MAX_BUFFER_MS.toInt(),
-   DataPreloadPool.PLAYBACK_FOR_PLAYBACK_MS.toInt(),
-   DataPreloadPool.PLAYBACK_AFTER_REBUFFER_MS.toInt(),
+   playbackMinBufferMs,
+   playbackMaxBufferMs,
+   PerfTuning.int("playback_for_playback_ms",DataPreloadPool.PLAYBACK_FOR_PLAYBACK_MS.toInt(),100,playbackMinBufferMs),
+   PerfTuning.int("playback_after_rebuffer_ms",DataPreloadPool.PLAYBACK_AFTER_REBUFFER_MS.toInt(),100,playbackMinBufferMs),
   )
-  .setTargetBufferBytes(DataPreloadPool.PLAYBACK_TARGET_BYTES)
+  .setTargetBufferBytes(PerfTuning.int(
+   "playback_bytes",DataPreloadPool.PLAYBACK_TARGET_BYTES,2*1024*1024,256*1024*1024))
   .build()
  // 180 ms is enough for live TS/HLS to start; a 5 s preload ceiling keeps
  // neighbor channels from holding a 4K-sized byte budget.
  val loadControl=DefaultLoadControl.Builder()
-  .setBufferDurationsMs(300,5000,120,300)
-  .setTargetBufferBytes(32*1024*1024)
+  .setBufferDurationsMs(
+   PerfTuning.int("preload_min_buffer_ms",300,100,10_000),
+   PerfTuning.int("preload_max_buffer_ms",5_000,1_000,30_000),
+   PerfTuning.int("preload_for_playback_ms",120,50,5_000),
+   PerfTuning.int("preload_after_rebuffer_ms",300,50,10_000),
+  )
+  .setTargetBufferBytes(PerfTuning.int("preload_bytes",32*1024*1024,2*1024*1024,128*1024*1024))
   .build()
+ // 起播前打一行"这次实际跑什么参数"，调参时不用猜有没有生效。
+ init {
+  runCatching{android.util.Log.i("PerfTune",
+   "playback min=${playbackMinBufferMs} max=${playbackMaxBufferMs} overrides=[${PerfTuning.overrides().joinToString(" ")}]")}
+ }
  private val bufferMillis=PreloadPolicy.bufferMillis(memoryClass,lowRam)
  private val lightBufferMillis=PreloadPolicy.lightBufferMillis(memoryClass,lowRam)
  // 单槽：规范明确不做双槽。同一时刻只保留一个 DefaultPreloadManager，
