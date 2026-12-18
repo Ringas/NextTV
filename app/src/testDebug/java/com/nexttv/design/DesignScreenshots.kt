@@ -82,51 +82,51 @@ class DesignScreenshots {
 
     @Test fun playerLight() {
         val prefs = App.get().prefs
-        val previous = prefs.lightGlass
-        prefs.lightGlass = true
+        val previous = prefs.lightTheme
+        prefs.lightTheme = true
         try {
             shoot("04-player-light") { PlayerScene() }
         } finally {
-            prefs.lightGlass = previous
+            prefs.lightTheme = previous
         }
     }
 
     @Test fun startupDark() {
         val prefs = App.get().prefs
-        val previous = prefs.lightGlass
-        prefs.lightGlass = false
+        val previous = prefs.lightTheme
+        prefs.lightTheme = false
         try {
             shoot("09-startup-dark") {
                 StartupCover(live = false, light = false, reduceMotion = false, elapsed = remember { mutableFloatStateOf(2.60f) }, exitAlpha = 0f)
             }
         } finally {
-            prefs.lightGlass = previous
+            prefs.lightTheme = previous
         }
     }
 
     @Test fun startupSweep() {
         val prefs = App.get().prefs
-        val previous = prefs.lightGlass
-        prefs.lightGlass = false
+        val previous = prefs.lightTheme
+        prefs.lightTheme = false
         try {
             shoot("09b-startup-sweep") {
                 StartupCover(live = false, light = false, reduceMotion = false, elapsed = remember { mutableFloatStateOf(1.30f) }, exitAlpha = 0f)
             }
         } finally {
-            prefs.lightGlass = previous
+            prefs.lightTheme = previous
         }
     }
 
     @Test fun startupLight() {
         val prefs = App.get().prefs
-        val previous = prefs.lightGlass
-        prefs.lightGlass = true
+        val previous = prefs.lightTheme
+        prefs.lightTheme = true
         try {
             shoot("10-startup-light") {
                 StartupCover(live = false, light = true, reduceMotion = false, elapsed = remember { mutableFloatStateOf(2.60f) }, exitAlpha = 0f)
             }
         } finally {
-            prefs.lightGlass = previous
+            prefs.lightTheme = previous
         }
     }
 
@@ -237,14 +237,14 @@ class DesignScreenshots {
     @Test @Config(qualifiers = "w1920dp-h1080dp-land-xhdpi")
     fun startup4K() {
         val prefs = App.get().prefs
-        val previous = prefs.lightGlass
-        prefs.lightGlass = false
+        val previous = prefs.lightTheme
+        prefs.lightTheme = false
         try {
             shoot("09-startup-dark-4k") {
                 StartupCover(live = false, light = false, reduceMotion = false, elapsed = remember { mutableFloatStateOf(2.60f) }, exitAlpha = 0f)
             }
         } finally {
-            prefs.lightGlass = previous
+            prefs.lightTheme = previous
         }
     }
 
@@ -629,7 +629,7 @@ private fun SettingsScene() {
                         Box(Modifier.fillMaxSize().padding(horizontal = 12.dp), contentAlignment = Alignment.CenterStart) {
                             AppText(
                                 name,
-                                color = if (selected) NextTvStyle.Ivory else NextTvStyle.Muted,
+                                color = if (selected) NextTvStyle.Text else NextTvStyle.Muted,
                                 fontSize = InteractionStyle.body,
                                 fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal,
                                 maxLines = 2,
