@@ -101,6 +101,9 @@ private object PreviewRouteMemory {
     }
     try{
      ensureActive();snapshotFlow{latestRunning}.first{it}
+     // 预览是一次真实的网关解析：先领后台额度，领不到就安静放弃这张卡，
+     // 绝不排队，也不把「额度不足」记成线路失败（线路没坏，是我们在让路）。
+     if(!PreviewGate.acquire(channel.id)){PreviewDiagnostics.quotaSkips++;continue}
      val app=App.get();val source=app.channels.sources.firstOrNull{it.id==route.sourceId}
      if(app.prefs.httpsOnly&&!route.url.startsWith("https://",true)){recordFailure("仅允许 HTTPS");continue}
      val headers=playbackHeaders(source,app.prefs.defaultUserAgent,app.prefs.defaultReferer,route.headers)
@@ -150,10 +153,11 @@ internal object PreviewDiagnostics {
  var activePlayers=0;private set
  var peakPlayers=0;private set
  var requests=0;var frames=0
+ var quotaSkips=0
  private val active=linkedSetOf<String>();private val rendered=linkedSetOf<String>();private val failed=linkedSetOf<String>()
  fun started(id:String){active.add(id);activePlayers=active.size;peakPlayers=maxOf(peakPlayers,activePlayers);failed.remove(id)}
  fun stopped(id:String){active.remove(id);rendered.remove(id);activePlayers=active.size}
  fun rendered(id:String){rendered.add(id);frames++}
  fun failed(id:String){failed.add(id);if(failed.size>32)failed.remove(failed.first())}
- fun snapshot()=org.json.JSONObject().put("targetCount",targetCount).put("activePlayers",activePlayers).put("renderedPlayers",rendered.count{it in active}).put("peakPlayers",peakPlayers).put("sessionStarts",sessionStarts).put("routeSwitches",routeSwitches).put("liveRecoveries",liveRecoveries).put("requests",requests).put("frames",frames).put("activeIds",org.json.JSONArray(active.toList())).put("targetIds",org.json.JSONArray(targets.toList())).put("failedIds",org.json.JSONArray(failed.toList())).put("errors",org.json.JSONArray(errors.toList()))
+ fun snapshot()=org.json.JSONObject().put("targetCount",targetCount).put("activePlayers",activePlayers).put("renderedPlayers",rendered.count{it in active}).put("peakPlayers",peakPlayers).put("sessionStarts",sessionStarts).put("routeSwitches",routeSwitches).put("liveRecoveries",liveRecoveries).put("requests",requests).put("frames",frames).put("quotaSkips",quotaSkips).put("activeIds",org.json.JSONArray(active.toList())).put("targetIds",org.json.JSONArray(targets.toList())).put("failedIds",org.json.JSONArray(failed.toList())).put("errors",org.json.JSONArray(errors.toList()))
 }

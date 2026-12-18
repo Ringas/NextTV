@@ -38,6 +38,7 @@ class TvActivity:ComponentActivity(){
   navigationDiagnostics?.let{writer.println(prefix+"NextTVNavigation "+it())}
   writer.println(prefix+"NextTVMotion "+org.json.JSONObject().put("reduced",App.get().prefs.reduceMotion).put("scale",AppMotionScale.scaleFactor).put("actualScale",actualMotionScale))
   writer.println(prefix+"NextTVPreview "+PreviewDiagnostics.snapshot())
+  PlaybackNetwork(this).let{writer.println(prefix+"NextTVNetwork "+org.json.JSONObject().put("offline",it.offline).put("validated",it.internetValidated))}
   gridDiagnostics?.let{writer.println(prefix+"NextTVGrid "+it())}
   browserDiagnostics?.let{writer.println(prefix+"NextTVBrowser "+it())}
  }
