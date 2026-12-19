@@ -5,10 +5,14 @@ import android.os.SystemClock
 import android.util.Log
 import okhttp3.Call
 import okhttp3.ConnectionPool
+import okhttp3.Dns
 import okhttp3.EventListener
 import okhttp3.OkHttpClient
+import okhttp3.Protocol
 import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import java.io.IOException
+import java.net.Inet4Address
+import java.net.Inet6Address
 import java.net.InetAddress
 import java.net.InetSocketAddress
 import java.net.Proxy
@@ -113,6 +117,7 @@ internal object NextHttpClient {
 
     private fun build(followSslRedirects: Boolean): OkHttpClient =
         OkHttpClient.Builder()
+            .dns(Ipv4FirstDns)
             .connectionPool(ConnectionPool(MAX_IDLE_CONNECTIONS, KEEP_ALIVE_SECONDS, TimeUnit.SECONDS))
             .followSslRedirects(followSslRedirects)
             .retryOnConnectionFailure(true)
@@ -126,8 +131,29 @@ internal object NextHttpClient {
     private class ConnectionLog : EventListener() {
         private var newConnection = false
 
+        override fun dnsEnd(call: Call, domainName: String, inetAddressList: List<InetAddress>) {
+            runCatching {
+                Log.w(TAG, "dns $domainName -> ${inetAddressList.joinToString(",") { it.hostAddress ?: "?" }}")
+            }
+        }
+
         override fun connectStart(call: Call, inetSocketAddress: InetSocketAddress, proxy: Proxy) {
             newConnection = true
+            runCatching {
+                Log.w(TAG, "dial ${inetSocketAddress.address?.hostAddress}:${inetSocketAddress.port}")
+            }
+        }
+
+        override fun connectFailed(
+            call: Call,
+            inetSocketAddress: InetSocketAddress,
+            proxy: Proxy,
+            protocol: Protocol?,
+            ioe: IOException,
+        ) {
+            runCatching {
+                Log.w(TAG, "dialFail ${inetSocketAddress.address?.hostAddress} ${ioe.javaClass.simpleName}")
+            }
         }
 
         override fun responseHeadersStart(call: Call) {
@@ -149,4 +175,27 @@ internal object NextHttpClient {
         }
         runCatching { Log.w(TAG, if (created) "new host=$host" else "reuse host=$host") }
     }
+}
+
+/**
+ * IPv4 优先的地址排序。
+ *
+ * OkHttp 的 `RouteSelector` 是**串行**试地址，没有 HttpURLConnection 那套 Happy
+ * Eyeballs。`cdn6.cc.cd`（TVB 系）一次解析同时给出 `31.13.82.33` 和
+ * `2a03:2880:f111:...`，先撞上 IPv6 黑洞就一路耗到 connectTimeout——电视实测
+ * 正好 8 秒，然后报「线路无响应」，比不开池还差。
+ *
+ * 有 IPv4 就把它排在最前：通了就不再碰 IPv6；只有纯 IPv6 的域名才退回原顺序。
+ */
+internal object Ipv4FirstDns : Dns {
+    override fun lookup(hostname: String): List<InetAddress> =
+        orderByFamily(Dns.SYSTEM.lookup(hostname))
+}
+
+/** 抽成纯函数是为了能在 JVM 单测里验排序，不依赖真实网络。 */
+internal fun orderByFamily(all: List<InetAddress>): List<InetAddress> {
+    if (all.isEmpty()) return all
+    val v4 = all.filterIsInstance<Inet4Address>()
+    if (v4.isEmpty()) return all
+    return v4 + all.filterIsInstance<Inet6Address>()
 }
