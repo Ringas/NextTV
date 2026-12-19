@@ -192,10 +192,19 @@ internal object UpstreamGate {
      * 家才按线族记账。两者互斥，不能互相顶替。
      */
     fun note(url: String, body: String): Long? {
+        // 正文说了「限流」（通行说法）：这是网关自己忙，不归某一家，直接走全局闸门，
+        // 也不该顺带给这一族记冷却。
         if (GatewayCooldown.isThrottleBody(body)) {
             GatewayCooldown.mute(GatewayCooldown.THROTTLE_MUTE_MS)
             runCatching { android.util.Log.w("ZapThrottle", "gateway throttle: ${body.take(40).replace('\n', ' ')}") }
             return null
+        }
+        // 行为判据：短时间内被连着拒了好几条不同地址。这仍然只算「顺手把全局闸门收紧
+        // 一点」，不改变这一族的记账——三条不同地址恰好都坏掉是可能的，不能因为
+        // 猜「我们在撞额度」就把真正坏掉的那一族漏记。
+        if (GatewayCooldown.noteRejection(url)) {
+            GatewayCooldown.mute(GatewayCooldown.THROTTLE_MUTE_MS)
+            runCatching { android.util.Log.w("ZapThrottle", "rejection burst: ${body.take(40).replace('\n', ' ')}") }
         }
         val ms = GatewayCooldown.upstreamCooldownMs(body) ?: return null
         // 结构层在有些源上分不出信息：整份订阅都挂在同一个共用段下，那一族就等于全源。

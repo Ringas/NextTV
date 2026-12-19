@@ -173,6 +173,9 @@ suspend fun resolveStream(url: String, headers: Map<String, String> = emptyMap()
                         if (count > 0) String(buffer, 0, count, Charsets.UTF_8) else ""
                     }
                     val mime = streamMime(current, contentType, prefix)
+                    // 真清单里指向本机别的目录，就是这台主机在自述「我还有这个出口」。
+                    // 这一条让兜底不必依赖任何人工登记的目录名。
+                    if (mime != null) runCatching { com.nexttv.core.tv.SiblingMounts.learnPlaylist(current, prefix) }
                     // 网关的限流、以及「上游拒绝了我们」，都是 200 + 中文正文。认出
                     // 来就踩刹车，否则每一次重试都在往同一个额度上撞。
                     if (mime == null) noteGatewayRejection(current, prefix)

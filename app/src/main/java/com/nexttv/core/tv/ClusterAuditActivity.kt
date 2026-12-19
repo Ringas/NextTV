@@ -41,7 +41,9 @@ import java.util.zip.GZIPInputStream
  * - `resolve` 跑生产解析，看 302 终点把几族并回去；
  * - `split` 跑出画反证的五步判定链；
  * - `mute` 只把某一族打进冷却（`-e ms`）；
- * - `shape` 跑两轮生产竞速，验证串行通道自测量（`-e ch 台名关键字`）。
+ * - `shape` 跑两轮生产竞速，验证串行通道自测量（`-e ch 台名关键字`）；
+ * - `fallback` 按台名推兄弟出口并真探一次（`-e ch 台名关键字`、`-e learn <主清单地址>`、
+ *   `-e noseed 1` 关掉登记种子，只看「从主清单学到的出口」能不能单独撑起来）。
  */
 class ClusterAuditActivity : Activity() {
 
@@ -235,7 +237,15 @@ class ClusterAuditActivity : Activity() {
         }
         com.nexttv.SiblingFallback.reset()
         SiblingMounts.reset()
+        // `-e noseed 1`：关掉人工登记的兜底种子，验证「纯靠清单学习」也能找到出口。
+        SiblingMounts.seedsEnabled = intent?.getStringExtra("noseed")?.trim() != "1"
         routes.forEach { SiblingMounts.learn(it.url) }
+        // `-e learn <清单地址>`：先真拉一份清单喂给学习器（模拟「这台主机自己说过」）。
+        intent?.getStringExtra("learn")?.trim()?.takeIf { it.isNotEmpty() }?.let { probeUrl ->
+            val body = fetchWithDeadline(probeUrl, 20_000).getOrElse { "" }
+            SiblingMounts.learnPlaylist(probeUrl, body)
+            out.appendLine("  learn $probeUrl bytes=${body.length}")
+        }
         routes.distinctBy { it.url }.take(6).forEach { route ->
             val siblings = SiblingMounts.siblings(route.url)
             out.appendLine("  ${route.url}")

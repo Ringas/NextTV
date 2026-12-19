@@ -146,18 +146,27 @@ class LineFamilyTest {
     @Test
     fun unknownWordingStillCoolsTheFamily() {
         // 换一份订阅源，没人保证它还写中文、还写「冷却中」。正文确实不是播放列表，
-        // 就按保守值冷却这一族，不认措辞。
-        assertEquals(8_000L, GatewayCooldown.upstreamCooldownMs("502 Bad Gateway"))
+        // 就按「短文本告警 = 上游明确拒绝」冷却这一族，不认具体措辞。
+        assertEquals(15_000L, GatewayCooldown.upstreamCooldownMs("502 Bad Gateway"))
+        // 整页 HTML 多半是网关自己的错误皮肤，按更保守（更短）的值处理。
         assertEquals(8_000L, GatewayCooldown.upstreamCooldownMs("<html><body>Forbidden</body></html>"))
         assertNull(GatewayCooldown.upstreamCooldownMs("   "))
     }
 
     @Test
-    fun throttledBodyIsNotTreatedAsFamilyCooldown() {
-        // 网关自身限流走全局冷却，不能顺带把整族停掉。
+    fun throttleIsDetectedByBehaviourNotByWording() {
+        // 换源之后没人保证正文还是这句话：中文措辞不再参与判定。
         val body = "当前请求疑似播放器批量探测，已暂停解析，请稍后再试"
-        assertTrue(GatewayCooldown.isThrottleBody(body))
-        assertNull(GatewayCooldown.upstreamCooldownMs(body))
+        assertFalse(GatewayCooldown.isThrottleBody(body))
+        // 行为判据：短时间内被拒了三条**不同**地址，就是我们撞了网关额度。
+        GatewayCooldown.reset()
+        assertFalse(GatewayCooldown.noteRejection("http://a.test/1"))
+        assertFalse(GatewayCooldown.noteRejection("http://a.test/1"))
+        assertFalse(GatewayCooldown.noteRejection("http://a.test/2"))
+        assertTrue(GatewayCooldown.noteRejection("http://a.test/3"))
+        // 判过之后清零，别让一次批量把后面几十秒都按下去。
+        assertFalse(GatewayCooldown.noteRejection("http://a.test/4"))
+        GatewayCooldown.reset()
     }
 
     @Test

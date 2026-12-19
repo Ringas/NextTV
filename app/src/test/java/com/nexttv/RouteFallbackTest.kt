@@ -69,6 +69,24 @@ class RouteFallbackTest {
         assertNull(SiblingFallback.take(id, relay))
     }
 
+    @Test fun cooldownSecondsAreReadWithoutKnowingTheWording() {
+        // 中文原句
+        assertEquals(17_000L, com.nexttv.core.tv.GatewayCooldown.upstreamCooldownMs(
+            "CCTV1综合链接请求失败：官方 CDN 刚回 403（疑似限流），冷却中，17 秒后再向官方请求"))
+        // 换了措辞、换了语言，数字照样认
+        assertEquals(12_000L, com.nexttv.core.tv.GatewayCooldown.upstreamCooldownMs("retry after 12 s"))
+        assertEquals(20_000L, com.nexttv.core.tv.GatewayCooldown.upstreamCooldownMs("please wait 20 seconds"))
+        // 没给秒数的短文本：按「明确拒绝」保守估
+        assertEquals(15_000L, com.nexttv.core.tv.GatewayCooldown.upstreamCooldownMs("CCTV2财经链接请求失败：主、备用 CDN 均不可用"))
+        // 整页 HTML：多半是网关自己的错误页，不该压这一族太久
+        assertEquals(8_000L, com.nexttv.core.tv.GatewayCooldown.upstreamCooldownMs("<html><body>404</body></html>"))
+        // 中文限流句不再按措辞判定：单看正文就是「一段短文本告警」。
+        // 「我们在批量撞网关」这件事改由行为判据（连续被拒的地址条数）认定，
+        // 见 LineFamilyTest.throttleIsDetectedByBehaviourNotByWording。
+        assertEquals(15_000L, com.nexttv.core.tv.GatewayCooldown.upstreamCooldownMs("疑似播放器批量探测，已暂停解析"))
+        assertNull(com.nexttv.core.tv.GatewayCooldown.upstreamCooldownMs(""))
+    }
+
     @Test fun errorBodyBeatsPlaylistSuffix() {
         val json = """{"code":500,"msg":"CCTV16 奥林匹克 失败：主源、备源 CDN 均不可用"}"""
         assertNull(streamMime(relay, "application/json;charset=UTF-8", json))
@@ -93,8 +111,10 @@ class RouteFallbackTest {
     }
 
     @Test fun throttleBodyIsRecognisedAsGatewayBusy() {
-        val body = "央视频：短时间内连续请求了 7 个不同频道，疑似播放器批量探测，已暂停解析；停止 10 秒后重试"
-        assertTrue(com.nexttv.core.tv.GatewayCooldown.isThrottleBody(body))
+        // 只认通行说法；某一家网关的自定义措辞不算（那由行为判据兜底）。
+        assertTrue(com.nexttv.core.tv.GatewayCooldown.isThrottleBody("HTTP 429 rate limit exceeded"))
+        assertTrue(com.nexttv.core.tv.GatewayCooldown.isThrottleBody("Too Many Requests"))
+        assertFalse(com.nexttv.core.tv.GatewayCooldown.isThrottleBody("央视频：短时间内连续请求了 7 个不同频道，已暂停解析"))
         assertFalse(com.nexttv.core.tv.GatewayCooldown.isThrottleBody("#EXTM3U\n#EXT-X-VERSION:3"))
         // 上游 403 的中文错误正文不是限流，不该让预热停 3 秒。
         assertFalse(com.nexttv.core.tv.GatewayCooldown.isThrottleBody("CCTV16 奥林匹克 失败：主源、备源 CDN 均不可用"))

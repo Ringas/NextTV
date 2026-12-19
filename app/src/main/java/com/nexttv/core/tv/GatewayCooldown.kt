@@ -38,6 +38,7 @@ internal object GatewayCooldown {
 
     fun reset() {
         until = 0L
+        synchronized(rejections) { rejections.clear() }
     }
 
     /** 这些状态码代表「网关忙」，不是「线路坏」。 */
@@ -66,45 +67,87 @@ internal object GatewayCooldown {
      *  - `CCTV1综合链接请求失败：官方 CDN 刚回 403（疑似限流），冷却中，17 秒后再向官方请求`
      *  - `CCTV2财经链接请求失败：主、备用 CDN 均不可用（live-dtocnc-cdn.ysp.cc…）`
      *
-     * 前一种尊重它给的秒数；后一种没有秒数，按 [UPSTREAM_DEAD_MUTE_MS] 估。返回
+     * 前一种尊重它给的秒数；后一种没有秒数，按 [TEXT_NOTICE_MUTE_MS] 估。返回
      * null 表示这不是我们认得的对外告警。注意这里只算「该族冷却多久」，具体冷
      * 却哪一族由调用方按 URL 判定（见 LineFamily）。
      *
-     * 措辞是随上游变的，所以最后留了一条**不认措辞**的兜底：调用方只在「正文确实
-     * 不是播放列表」时才进来问，那么无论它写中文、英文还是吐一张 HTML 错误页，
-     * 结论都一样——这一家现在不给我们。换个订阅源也照样成立。
+     * 措辞是随上游变的，所以这里**不认整句措辞**：先抓「N 秒」这类数字和单位，
+     * 抓不到就按「是不是一段短文本」分档——是，说明上游明确拒绝了；不是（例如
+     * 一整页 HTML 错误页），按更保守的值。调用方只在「正文确实不是播放列表」时
+     * 才进来问，所以结论在这三种情况下都成立，换个订阅源也照样成立。
      */
     fun upstreamCooldownMs(body: String): Long? {
         // 我们自己的批量探测被拦，是全局闸门的事，不是某一家上游坏了。
         if (isThrottleBody(body)) return null
-        COOLING_SECONDS.find(body)?.groupValues?.getOrNull(1)?.toLongOrNull()?.let { sec ->
+        // 正文自己说了「N 秒后再来」就用它给的数：中文「秒」、英文 s/sec/seconds 都认。
+        // 不认整句措辞，所以换一家网关、换一种语言都不用改代码。
+        RETRY_SECONDS.find(body)?.groupValues?.getOrNull(1)?.toLongOrNull()?.let { sec ->
             return (sec * 1_000L).coerceIn(MIN_UPSTREAM_MUTE_MS, MAX_UPSTREAM_MUTE_MS)
         }
         return when {
-            body.contains(UPSTREAM_DEAD_MARKER) -> UPSTREAM_DEAD_MUTE_MS
             body.isBlank() -> null
+            // 一段短文本（不含 HTML 标签）说明上游明确拒绝了我们，只是没给秒数。
+            looksLikeTextNotice(body) -> TEXT_NOTICE_MUTE_MS
             else -> UNRECOGNIZED_MUTE_MS
         }
     }
 
-    // 实测这段告警正文是 UTF-8（不是 GBK），所以按字符串判就够，不必再解字节。
-    // 英文/HTML 网关的自报限流也算进来：认出来就走全局闸门，别当某一家坏了。
+    /** 一行字的告警，还是整页 HTML 错误页——后者往往只是网关自己的 404 皮肤。 */
+    private fun looksLikeTextNotice(body: String): Boolean =
+        body.length <= 300 && '<' !in body
+
+    // 只认「协议里通行的说法」，不认某一家网关的整句措辞：换源、换语言都不用改。
+    // 认不出也没关系——下面的 [noteRejection] 用行为兜底：短时间被连着拒好几次，
+    // 说明是我们把额度打满了，而不是某一家上游坏了。
     private val THROTTLE_MARKERS = listOf(
-        "疑似播放器批量探测", "已暂停解析",
         "rate limit", "too many requests", "throttl", "slow down",
+        "quota", "retry later",
     )
 
-    /** 「冷却中，17 秒后再向官方请求」——只认秒数，前面的措辞可能随上游变化。 */
-    private val COOLING_SECONDS = Regex("""冷却中[，,]\s*(\d+)\s*秒""")
+    /**
+     * 行为判据：最近 [BURST_WINDOW_MS] 内被拒的不同地址达到 [BURST_DISTINCT] 条，
+     * 就是我们在批量撞网关，不是某一家坏了。
+     *
+     * 不认正文、不认语言：只看「短时间内被拒了几条不同的地址」。单条地址重试不算，
+     * 所以一台真的好不了不会把整个网关按下去。
+     */
+    fun noteRejection(url: String): Boolean {
+        val now = SystemClock.elapsedRealtime()
+        synchronized(rejections) {
+            rejections.addLast(now to url)
+            while (rejections.isNotEmpty() && now - rejections.first().first > BURST_WINDOW_MS) rejections.removeFirst()
+            if (rejections.size > 12) while (rejections.size > 12) rejections.removeFirst()
+            val distinct = rejections.map { it.second }.distinct().size
+            if (distinct >= BURST_DISTINCT) {
+                rejections.clear()
+                return true
+            }
+        }
+        return false
+    }
 
-    private const val UPSTREAM_DEAD_MARKER = "主、备用 CDN 均不可用"
+    /** 最近被拒的地址（时间 + 地址），只留行为判据需要的那一点。 */
+    private val rejections = ArrayDeque<Pair<Long, String>>()
+    private const val BURST_WINDOW_MS = 6_000L
+    private const val BURST_DISTINCT = 3
+
+    /**
+     * 「…17 秒后再向官方请求」「retry after 12 s」「wait 20 seconds」。
+     *
+     * 只抓数字和单位，不认前面的措辞：措辞随网关和语言变，数字不变。
+     * 上限 3 位，避免把一段长文本里的时间戳当成冷却。
+     */
+    private val RETRY_SECONDS = Regex(
+        """(\d{1,3})\s*(?:秒|s(?![a-z])|secs?(?![a-z])|seconds?(?![a-z]))""",
+        RegexOption.IGNORE_CASE,
+    )
 
     /** 上游自报的冷却可能很短，短到没有意义；也可能很长，长到该换线而不是干等。 */
     private const val MIN_UPSTREAM_MUTE_MS = 3_000L
     private const val MAX_UPSTREAM_MUTE_MS = 60_000L
 
-    /** 主备 CDN 都不可用，网关不给秒数，按这条线的历史恢复时间取个保守值。 */
-    private const val UPSTREAM_DEAD_MUTE_MS = 15_000L
+    /** 上游明确回了一句「我不给你」，但没给秒数：按这家上游的历史恢复时间取保守值。 */
+    private const val TEXT_NOTICE_MUTE_MS = 15_000L
 
     /**
      * 认不出措辞时的保守冷却：比正常恢复（≤4 s）留一点余量，又不至于把一次抖动

@@ -389,6 +389,8 @@ internal object RouteRacer {
             // 很快的字节，但它给的既不是播放列表也不是可识别的分片，切过去就是
             // 一次「上游 4 秒无数据」。只有拿到真正的 m3u8 或明确的分片直链才算数。
             var usable = !html && (isManifest(head) || isDirectMedia(finalUrl))
+            // 探针读到的也是真清单：顺手学这台主机还有哪些出口，零额外请求。
+            if (!html && isManifest(head)) runCatching { SiblingMounts.learnPlaylist(finalUrl, raw) }
             if (usable && isManifest(head)) {
                 // 多码率主清单合法 ≠ 能播：变体清单才是真正要播的东西。网关里有
                 // 线路的主清单是漂亮的多码率列表，变体却回「地址格式错误」纯文本，
