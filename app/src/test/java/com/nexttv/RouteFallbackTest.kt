@@ -80,7 +80,7 @@ class RouteFallbackTest {
         val body = "央视频：短时间内连续请求了 7 个不同频道，疑似播放器批量探测，已暂停解析；停止 10 秒后重试"
         assertTrue(com.nexttv.core.tv.GatewayCooldown.isThrottleBody(body))
         assertFalse(com.nexttv.core.tv.GatewayCooldown.isThrottleBody("#EXTM3U\n#EXT-X-VERSION:3"))
-        // 上游 403 的中文错误正文不是限流，不该让预热停 8 秒。
+        // 上游 403 的中文错误正文不是限流，不该让预热停 3 秒。
         assertFalse(com.nexttv.core.tv.GatewayCooldown.isThrottleBody("CCTV16 奥林匹克 失败：主源、备源 CDN 均不可用"))
     }
 

@@ -38,6 +38,8 @@ internal class PlaybackSourceFactory(
  private val app: App,
  private val transfer: TransferListener,
  private val isCurrent: (String, Int, Long?) -> Boolean,
+ /** 本轮解析出的最终地址（可能是 cast 通道），会话据此判断这次失败该记在哪条路上。 */
+ internal val onResolved: (String, String) -> Unit = { _, _ -> },
 ) {
  suspend fun create(channel:Channel,index:Int,replay:Program?=null,onPreloadHttpFailure:((Exception)->Unit)?=null):androidx.media3.exoplayer.source.MediaSource{
   val route=channel.playbackRoutes[index]
@@ -65,6 +67,11 @@ internal class PlaybackSourceFactory(
    else resolveStream(rawUrl,headers,app.prefs.httpsOnly,probe=mustProbe)
   runCatching{android.util.Log.i("ZapResolve","ch=${channel.number} ${channel.name} route=${index+1} probe=$mustProbe mime=${resolved.mime} from=$rawUrl to=${resolved.url}")}
   if(mustProbe&&resolved.mime==null)throw SourceTextError()
+  // playbackRoutes 里存的永远是 m3u 给的原地址（relay），cast 替换只发生在这一次
+  // 解析里，不会回写。所以在这里记：解析出真清单就说明这条 cast 通道是通的，
+  // 下次进同一个台可以直接用，不必再撞一次 relay 的假 200。
+  if(com.nexttv.CastFallback.isCast(resolved.url))com.nexttv.CastFallback.remember(channel.id,resolved.url)
+  onResolved(channel.id,resolved.url)
   if(app.prefs.httpsOnly&&!resolved.url.startsWith("https://",true))throw HttpsRequired()
   val expectedReplay=replay?.start
  // 读取给到 15 s：4K 高码率弱网下 10 s 无数据就断会误杀可恢复的流；

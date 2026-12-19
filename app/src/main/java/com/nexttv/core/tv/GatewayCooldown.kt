@@ -50,6 +50,8 @@ internal object GatewayCooldown {
      * 也就是说：预热本身安全，**用户快速连按扫台**才是触发源，而扫台时每个台
      * 都表现为「起播失败 → 播放异常 → 跳台」，越扫越坏。
      */
-    fun isThrottleBody(body: String): Boolean =
-        body.contains("疑似播放器批量探测") || body.contains("已暂停解析")
+    fun isThrottleBody(body: String): Boolean = THROTTLE_MARKERS.any { body.contains(it) }
+
+    // 实测这段告警正文是 UTF-8（不是 GBK），所以按字符串判就够，不必再解字节。
+    private val THROTTLE_MARKERS = listOf("疑似播放器批量探测", "已暂停解析")
 }

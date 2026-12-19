@@ -204,9 +204,13 @@ class PlaybackSession(private val context:Context,initial:Channel,private val sc
   }
  }
  private val resources=context.getSystemService(Context.ACTIVITY_SERVICE) as android.app.ActivityManager
- private val sourceFactory=PlaybackSourceFactory(app,transfer){id,index,replayStart->
-  current.id==id&&routeIndex==index&&replay?.start==replayStart
- }
+ private val sourceFactory=PlaybackSourceFactory(
+  app,transfer,
+  isCurrent={id,index,replayStart->current.id==id&&routeIndex==index&&replay?.start==replayStart},
+  // playbackRoutes 里存的永远是 m3u 原地址（relay），cast 替换只活在这一轮解析里，
+  // 所以「这次失败到底是 relay 还是 cast 的」只能从这里回传。
+  onResolved={channelId,url->tuneResolvedChannel=channelId;tuneResolvedUrl=url},
+ )
  private val preloader=PlaybackPreloader(app,resources,preloadPool,sourceFactory,::preferredRoute,::sweepDirection)
  // 单槽：规范明确不做双槽；相邻台预热由 PlaybackPreloader 串行、错开 2 秒执行。
  // 4K 稳定前不预热：刚起播的超高清正在抢带宽与硬解，邻居预热会把它拖成卡顿；
@@ -235,6 +239,9 @@ class PlaybackSession(private val context:Context,initial:Channel,private val sc
  private var tuneWarmHit=false
  private var tuneWarmReady=false
  private var readyAt=0L
+ /** 本轮解析出的最终地址，只在判断「cast 也失败了」时用。 */
+ @Volatile private var tuneResolvedChannel: String?=null
+ @Volatile private var tuneResolvedUrl: String?=null
  private var firstFrameAt=0L
  // Boundary between pulling and decoding: the first video sample handed to the
  // renderer, plus the decoder's own init cost reported by ExoPlayer.
@@ -693,7 +700,7 @@ class PlaybackSession(private val context:Context,initial:Channel,private val sc
   runCatching{probe{done->if(!result.isCompleted)result.complete(done)}}
   return withTimeoutOrNull(UhdBlankGuard.PROBE_TIMEOUT_MS){result.await()}?:false
  }
- private fun markFirstFrame(target:ExoPlayer,serial:Int){if(closed||serial!=tuneSerial||rendered)return;manualPick=false;rendered=true;failureInfo=null;surfaceHasFrame=true;error="";uhdNote=null;autoHopNote=null;softNotice=null;recovering=false;quietRecovery=false;recordVideoAspect(target.videoSize.width,target.videoSize.height,target.videoSize.pixelWidthHeightRatio);quietRecovery=false;currentRoute?.let(RouteHealth::markPlaybackSuccess);currentRoute?.let{com.nexttv.CastFallback.remember(current.id,it.url)};RouteFailureJournal.clear(routeKey(current,routeIndex));recentFailures.clear();recoveryBudget.pause();lastVideoFormat=target.videoFormat;target.videoFormat?.let{decoderHistory.success(routeKey(current,routeIndex),it.sampleMimeType.orEmpty(),decoderName)};lastGoodRoutes[current.id]=routeKey(current,routeIndex);lastGoodAt[current.id]=android.os.SystemClock.elapsedRealtime();preloadPool.releaseBorrowed();val frameNow=android.os.SystemClock.elapsedRealtime();firstFrameAt=frameNow;firstFrameMs=frameNow-tuneStarted;RouteTiming.record(routeKey(current,routeIndex),(firstByteAt-tuneStarted).coerceAtLeast(0),firstFrameMs,true)
+ private fun markFirstFrame(target:ExoPlayer,serial:Int){if(closed||serial!=tuneSerial||rendered)return;manualPick=false;rendered=true;failureInfo=null;surfaceHasFrame=true;error="";uhdNote=null;autoHopNote=null;softNotice=null;recovering=false;quietRecovery=false;recordVideoAspect(target.videoSize.width,target.videoSize.height,target.videoSize.pixelWidthHeightRatio);quietRecovery=false;currentRoute?.let(RouteHealth::markPlaybackSuccess);RouteFailureJournal.clear(routeKey(current,routeIndex));recentFailures.clear();recoveryBudget.pause();lastVideoFormat=target.videoFormat;target.videoFormat?.let{decoderHistory.success(routeKey(current,routeIndex),it.sampleMimeType.orEmpty(),decoderName)};lastGoodRoutes[current.id]=routeKey(current,routeIndex);lastGoodAt[current.id]=android.os.SystemClock.elapsedRealtime();preloadPool.releaseBorrowed();val frameNow=android.os.SystemClock.elapsedRealtime();firstFrameAt=frameNow;firstFrameMs=frameNow-tuneStarted;RouteTiming.record(routeKey(current,routeIndex),(firstByteAt-tuneStarted).coerceAtLeast(0),firstFrameMs,true)
    // 「READY 已到、首帧未到」这段以前还被 loading 覆盖着，现在直接让画面接上。
    // 打点记下到底让出了多少毫秒，防止我凭感觉说"提前了"。
    // ZapLoading hold=（「READY 早于出画多久」）已删：readyAt 在本函数之前一定是 0
@@ -1209,7 +1216,7 @@ class PlaybackSession(private val context:Context,initial:Channel,private val sc
   synchronized(this){byteCount=0;transferWindow.clear();rateSampleAt=android.os.SystemClock.elapsedRealtime()};bytesPerSecond=0
   current=channel;routeIndex=index;app.prefs.lastChannelId=channel.playbackRoutes.getOrNull(index)?.originalId?:channel.id;error=softNotice.orEmpty();ready=false;rendered=false;loading=false
   val serial=tuneSerial
-  tuneStarted=android.os.SystemClock.elapsedRealtime();firstFrameMs=0;failureInfo=null;firstByteAt=0;manifestAt=0;firstSegmentAt=0;tuneWarmHit=false;tuneWarmReady=false;readyAt=0;firstFrameAt=0;videoSampleAt=0;decoderInitAt=0;decoderInitMs=0;lastRebufferAt=0;peakVideoBitrate=0;lastLoadMs=0;statsListener=null;rebufferCount=0;downgradedThisTune=false
+  tuneStarted=android.os.SystemClock.elapsedRealtime();tuneResolvedChannel=null;tuneResolvedUrl=null;firstFrameMs=0;failureInfo=null;firstByteAt=0;manifestAt=0;firstSegmentAt=0;tuneWarmHit=false;tuneWarmReady=false;readyAt=0;firstFrameAt=0;videoSampleAt=0;decoderInitAt=0;decoderInitMs=0;lastRebufferAt=0;peakVideoBitrate=0;lastLoadMs=0;statsListener=null;rebufferCount=0;downgradedThisTune=false
   val old=activePlayer
   val pristine=old!=null&&old===pristinePlayer
   pristinePlayer=null
@@ -1416,7 +1423,9 @@ class PlaybackSession(private val context:Context,initial:Channel,private val sc
  }
  private fun failed(message:String,serial:Int,definitive:Boolean=false){RouteTiming.record(routeKey(current,routeIndex),(firstByteAt-tuneStarted).coerceAtLeast(0),-1,false);
   // cast 通道也倒了才算两条路都走不通：这时才该冷却，避免在 relay/cast 之间反复弹。
-  current.playbackRoutes.getOrNull(routeIndex)?.url?.takeIf{com.nexttv.CastFallback.isCast(it)}?.let{com.nexttv.CastFallback.markFailed(current.id)}
+  // playbackRoutes 里是 m3u 原地址，看不出实际播的是 cast，所以用本轮解析结果判。
+  if(tuneResolvedChannel==current.id&&tuneResolvedUrl?.let{com.nexttv.CastFallback.isCast(it)}==true)
+   com.nexttv.CastFallback.markFailed(current.id)
   if(closed||serial!=tuneSerial||recovering||!foreground)return
   // 设备解不出超高清是终态结论：不再按源站繁忙重试，也不自动跳台，直接把
   // 「该设备不支持超高清，请换台或换线路」留在屏幕上。多线路台先让 failed()

@@ -177,6 +177,7 @@ suspend fun resolveStream(url: String, headers: Map<String, String> = emptyMap()
                     // 否则越扫越坏（每次扫台都会再多撞几路）。
                     if (mime == null && com.nexttv.core.tv.GatewayCooldown.isThrottleBody(prefix)) {
                         com.nexttv.core.tv.GatewayCooldown.mute(com.nexttv.core.tv.GatewayCooldown.THROTTLE_MUTE_MS)
+                        runCatching { android.util.Log.i("ZapThrottle", "gateway throttle: ${prefix.take(40).replace('\n', ' ')}") }
                     }
                     return@withContext ResolvedStream(current, mime)
                 }
