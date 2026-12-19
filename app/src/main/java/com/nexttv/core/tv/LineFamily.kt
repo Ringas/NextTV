@@ -150,10 +150,22 @@ internal val DefaultClock: () -> Long = {
 internal class FamilyCooldowns(private val clock: () -> Long = DefaultClock) {
     private val until = ConcurrentHashMap<String, Long>()
 
+    /**
+     * 这一族是「什么时候开始」被拒的。
+     *
+     * 和 [until] 分开记，是因为跳台挑台时要区分「刚拒了我们的这一族」和「早就挂掉的
+     * 那一族」：前者必须避开（它刚刚说过不许来），后者只是没恢复，避不避都一样。
+     * 没有这个时间戳就只能把当前台的全部族一起拉黑——多线路台（relay+proxy）会因此
+     * 连自己那条好路都被判掉。
+     */
+    private val since = ConcurrentHashMap<String, Long>()
+
     fun mute(family: String, ms: Long) {
         if (family.isBlank() || ms <= 0L) return
-        val target = clock() + ms
+        val now = clock()
+        val target = now + ms
         until.merge(family, target) { a, b -> maxOf(a, b) }
+        since[family] = now
     }
 
     fun remainingMs(family: String): Long =
@@ -161,11 +173,23 @@ internal class FamilyCooldowns(private val clock: () -> Long = DefaultClock) {
 
     fun cooling(family: String): Boolean = remainingMs(family) > 0L
 
+    /** 近 [windowMs] 内才被拒、且此刻仍在冷却的族。挑台时这些必须避开。 */
+    fun recentlyCooled(windowMs: Long): Set<String> {
+        if (until.isEmpty()) return emptySet()
+        val now = clock()
+        return until.entries
+            .filter { it.value > now && now - (since[it.key] ?: 0L) <= windowMs }
+            .mapTo(LinkedHashSet()) { it.key }
+    }
+
     /** 所有线族里最长的剩余冷却，用于「全都在冷却」时决定等多久。 */
     fun maxRemainingMs(): Long =
         until.values.maxOfOrNull { it - clock() }?.coerceAtLeast(0L) ?: 0L
 
-    fun reset() = until.clear()
+    fun reset() {
+        until.clear()
+        since.clear()
+    }
 }
 
 internal val FamilyCooldown = FamilyCooldowns()

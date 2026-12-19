@@ -22,10 +22,23 @@ class PlaybackSession(private val context:Context,initial:Channel,private val sc
   internal const val MSG_ROUTE_SWITCHING="线路不可用，正在切换"
   internal const val MSG_ROUTE_UNAVAILABLE="此线路暂不可用，请切换其他线路"
   internal const val MSG_ALL_ROUTES_DEAD="该频道所有线路均暂不可用"
-  /** 附近可选频道所属上游都在冷却：不硬撞，等冷却过去再自己换过去。 */
-  internal const val MSG_ALL_COOLING="附近频道所属上游正在冷却，稍后自动切换"
+  /**
+   * 整份订阅都试完了还是没台能播：这是「源」的问题，不是「这台」的问题。
+   *
+   * 以前这种情况也说「该频道所有线路均暂不可用」，观众会以为是自己运气差挑到了一个
+   * 坏台，于是一个个点过去——而其实整个源都黑了，该做的是刷新订阅或换个源。
+   */
+  /** 单簇源整簇在冷却：不是「源里没台」，是「这家上游让我们歇一会儿」。 */
+  internal const val HOP_COOLING_TEXT="上游正在冷却，请稍后重试"
+  internal const val MSG_SOURCE_DEAD="该源当前没有可播放的频道，请刷新订阅或切换源"
   /** 上游额满（429/5xx）或接触预算用尽时的终态：只让人等，不让人换个台继续撞。 */
   internal const val MSG_SOURCE_BUSY="源站繁忙，请稍后重试"
+  /** 同一个族在一次自救链里最多用几次；总量仍受 AutoRecoveryPolicy 的硬额度约束。 */
+  private const val HOP_PER_FAMILY=1
+  /** 多久之内被拒的族算「刚拒过我们」，挑台时必须避开。 */
+  private const val HOP_AVOID_FRESH_MS=6_000L
+  /** 一族占到全源这个比例，就认为结构层没分出信息，族过滤整档退化成顺序挑。 */
+  private const val BROAD_FAMILY_SHARE_PERCENT=55L
   private var activeRef:java.lang.ref.WeakReference<PlaybackSession>?=null
   /** 只保留弱引用：Activity 非正常销毁时不会把 Context 长期钉在静态字段上。 */
   internal var active:PlaybackSession?
@@ -329,6 +342,21 @@ class PlaybackSession(private val context:Context,initial:Channel,private val sc
   // 台为止（上限由 AutoRecoveryPolicy 的硬/软跳台额度管），所以这个标记让
   // 后续失败按「明确点台」同等待遇处理。观众一按遥控器就清掉。
   private var hopChain=false
+ // 本次自救链「不该再碰」的族：刚失败那条线路的族、以及链上已经跳过的那一族。
+ // 只在链内累积，链一结束（出画稳定/观众按键）就清空——否则一次坏源会把某一家
+ // 上游永久拉黑，直到重启 App。
+ private val hopAvoid=mutableSetOf<String>()
+ // 本次自救链里每一族已经用掉几次（上限 HOP_PER_FAMILY，总量仍受硬额度管）。
+ private val hopByFamily=mutableMapOf<String,Int>()
+ // 本次自救链已经「等 → 重试」过几次（上限 HopWaitPolicy.MAX_AUTO_RETRIES）。
+ private var hopWaits=0
+ // 正在等的原因；非空表示屏幕上挂的是倒计时而不是错误结论。
+ private var waitReason:HopPlanner.Reason?=null
+ private var countdownJob:Job?=null
+ // planHop 的结果按「这一次落台 + 方向 + 已试集合大小」缓存：一轮失败里会问它三遍
+ // （候选、推迟、等待），每次都遍历整份频道表重复算族不划算。
+ private var hopPlanKey:String?=null
+ private var hopPlanValue:HopPlanner.Plan?=null
  // 单线路退避期间的温和提示：不会被 attemptPrepared 的「起播即清空」冲掉。
  private var softNotice:String?=null
  private var rebufferCount=0
@@ -494,7 +522,19 @@ class PlaybackSession(private val context:Context,initial:Channel,private val sc
   recovery.reset(routeIndex);replayRecovery.reset(replayRoutes().indexOf(routeIndex))
   attempt(current,routeIndex,autoplay)
  }
- private fun resetAutoHopWindow(){autoChannelHops=0;softChannelHops=0;quietRecovery=false}
+ private fun resetAutoHopWindow(){autoChannelHops=0;softChannelHops=0;quietRecovery=false;resetHopChain()}
+ /**
+  * 一次自救链结束（观众自己落台、或某个台稳定出画 30 秒）。
+  *
+  * 三个集合必须一起清：避让族、按族计数、等待次数。只清前两个的话，下一次自救
+  * 会因为「已经等过一次」而直接放弃；只清等待次数的话，某一家上游会被上一轮
+  * 的避让永久拉黑，直到重启 App。
+  */
+ private fun resetHopChain(){
+  hopAvoid.clear();hopByFamily.clear();hopWaits=0
+  waitReason=null;countdownJob?.cancel();countdownJob=null
+  hopPlanKey=null;hopPlanValue=null
+ }
  private fun waitForNetwork(){
   if(waitingForNetwork)return
   waitingForNetwork=true
@@ -1552,7 +1592,8 @@ class PlaybackSession(private val context:Context,initial:Channel,private val sc
    // 单线路台更难自救。软/硬跳台额度、观众正在按键、手动选线这些保护照算。
    val orderedBudget=app.channels.displayChannels
    // 预算封顶这一支同样按线族挑：跳台换的是另一个台，不该继续撞刚拒了我们的那一簇。
-   val jump=planHop(current,orderedBudget).channel
+   val planBudget=planHopCached(current,orderedBudget)
+   val jump=planBudget.channel
    val hop=HopPolicy.afterBudgetExhausted(
     autoRecovery=RollbackFlags.AUTO_RECOVERY,autoHop=app.prefs.autoHop,
     intentionalPick=intentionalPick||hopChain,manualPick=manualPick,quietRecovery=quietRecovery,
@@ -1562,11 +1603,15 @@ class PlaybackSession(private val context:Context,initial:Channel,private val sc
    if(hop.allowed&&jump!=null){
     exhausted+=current.id
     if(hopHard)autoChannelHops++ else softChannelHops++
-    runCatching{android.util.Log.w("ZapHop","budget-exhausted ch=${current.number} ${current.name} -> ${jump.number} ${jump.name} definitive=$hopHard contacts=$tuneContacts")}
+    rememberHopFamily()
+    runCatching{android.util.Log.w("ZapHop","budget-exhausted ch=${current.number} ${current.name} -> ${jump.number} ${jump.name} definitive=$hopHard contacts=$tuneContacts tier=${planBudget.tier}")}
     player.pause();autoHopNote=AUTO_HOP_NOTE
     retryJob=scope.launch{delay(300);if(!closed&&serial==tuneSerial&&foreground){error="";val index=preferredRoute(jump);tuneContacts=0;fallbackUsed=false;roundIndex=0;recovery.reset(index);hopChain=true;attempt(jump,index)}}
     return
    }
+   // 没台可跳，但「没台可跳」本身分三种：都在冷却、族额度用完、真的全试过。
+   // 前两种值得等一次（8 秒内原地转圈，45 秒内给倒计时），不该甩一句「源站繁忙」。
+   if(!noHopThisTune&&scheduleWaitRetry(current,planBudget,serial,hopHard))return
    // 以前这里静默落到「源站繁忙」，看不出是哪一条闸门拦的。原因落日志，
    // 下次「为什么没跳台」一条 ZapHop skip 就能回答。
    runCatching{android.util.Log.w("ZapHop","skip ch=${current.number} ${current.name} reason=${hop.reason} definitive=$hopHard hops=$autoChannelHops/$softChannelHops candidates=${orderedBudget.size}")}
@@ -1675,17 +1720,20 @@ class PlaybackSession(private val context:Context,initial:Channel,private val sc
    } else {
     // 按线族挑，不按「下一个是哪一号」挑：紧挨着的几个台常常同属刚拒了我们
     // 的那一簇，逐个试过去等于反复撞同一份额度。
-    val plan=planHop(channel,ordered)
+    val plan=planHopCached(channel,ordered)
     plan.channel?.let{ch->
-     android.util.Log.w("NextTVSwitch","dir=$direction cur=${channel.name}#${channel.number} all=${app.channels.channels.size} exhausted=${exhausted.size} soft=$softChannelHops auto=$autoChannelHops definitive=$hopHard chosen=${ch.name} switched=${plan.switchedFamily} skipped=${plan.skipped.size} wait=${plan.shortestWaitMs}")
-    } ?: android.util.Log.w("NextTVSwitch","dir=$direction cur=${channel.name}#${channel.number} no-playable-family skipped=${plan.skipped.joinToString(",")} wait=${plan.shortestWaitMs}")
+     android.util.Log.w("NextTVSwitch","dir=$direction cur=${channel.name}#${channel.number} all=${app.channels.channels.size} exhausted=${exhausted.size} soft=$softChannelHops auto=$autoChannelHops definitive=$hopHard tier=${plan.tier} chosen=${ch.name} switched=${plan.switchedFamily} skipped=${plan.skipped.size} wait=${plan.shortestWaitMs}")
+    } ?: android.util.Log.w("NextTVSwitch","dir=$direction cur=${channel.name}#${channel.number} tier=${plan.tier} reason=${plan.reason} skipped=${plan.skipped.size} wait=${plan.shortestWaitMs} unknown=${plan.unknownFamily}")
     plan.channel
    }
   }else null
-  if(nextChannel!=null){if(hopHard)autoChannelHops++ else softChannelHops++}
+  if(nextChannel!=null){if(hopHard)autoChannelHops++ else softChannelHops++;rememberHopFamily()}
   if(nextRoute==null&&nextChannel==null){
    quietRecovery=false;player.pause()
    if(uhdUnsupported){uhdNote=message;error=message;return}
+   // 终态文案要看「这份源还认不认得出第二条上游」：单簇源里没有台可跳是真的整源
+   // 都黑了，说「该频道所有线路均暂不可用」会把观众引去一个个点台。
+   val planFinal=if(app.prefs.autoHop&&RollbackFlags.AUTO_RECOVERY)planHopCached(channel,app.channels.displayChannels)else null
    // 「刚换台 2 秒内不跳」只是推迟跳台，不是取消跳台：观众点一个 404 的台，失败在
    // 几十毫秒内回来，正落在这个窗口里，旧写法把这一次判定当成了最终判定——自动换台
    // 开着也一直停在「该频道所有线路均暂不可用」。这里等窗口过去再判一次；期间观众
@@ -1694,7 +1742,8 @@ class PlaybackSession(private val context:Context,initial:Channel,private val sc
    if(!noHopThisTune&&browsing&&app.prefs.autoHop&&RollbackFlags.AUTO_RECOVERY){
     val orderedDefer=app.channels.displayChannels
     val waitDefer=AutoRecoveryPolicy.deferMillis(android.os.SystemClock.elapsedRealtime(),lastManualZapAt)
-    val jumpDefer=planHop(channel,orderedDefer).channel
+    val planDefer=planHopCached(channel,orderedDefer)
+    val jumpDefer=planDefer.channel
     if(waitDefer!=null&&jumpDefer!=null&&AutoRecoveryPolicy.canHop(autoChannelHops,softChannelHops,hopHard,orderedDefer.size)){
      runCatching{android.util.Log.w("ZapHop","defer ch=${channel.number} ${channel.name} wait=${waitDefer}ms -> ${jumpDefer.number} ${jumpDefer.name}")}
      retryJob?.cancel()
@@ -1712,36 +1761,19 @@ class PlaybackSession(private val context:Context,initial:Channel,private val sc
       if(!AutoRecoveryPolicy.canHop(autoChannelHops,softChannelHops,hopHard,app.channels.displayChannels.size))return@launch
       exhausted+=channel.id
       if(hopHard)autoChannelHops++ else softChannelHops++
+      rememberHopFamily()
       runCatching{android.util.Log.w("ZapHop","deferred-now ch=${channel.number} ${channel.name} -> ${jumpDefer.number} ${jumpDefer.name} hops=$autoChannelHops/$softChannelHops")}
       val index=preferredRoute(jumpDefer);tuneContacts=0;fallbackUsed=false;roundIndex=0;recovery.reset(index);autoHopNote=AUTO_HOP_NOTE;hopChain=true;error=""
       attempt(jumpDefer,index)
      }
     }
    }
-   // 附近能去的台，整台的线路都在冷却里（这一簇刚拒过我们 / 额度打满）。按线族的
-   // 意义就是「别再去撞它」：不再盲试下一个台，等这一簇歇过来再换过去。等不起
-   // （冷却太久）或没额度了就走下面的常规结论。
+   // 附近能去的台，整台的线路都在冷却里（这一簇刚拒过我们 / 族额度已经用过）。
+   // 按线族的意义就是「别再去撞它」：不盲试下一个台，等它歇过来再换过去。
+   // ≤8 s 原地转圈，8–45 s 倒计时（允许观众随时自己换），>45 s 直接说结论。
    if(!noHopThisTune&&app.prefs.autoHop&&RollbackFlags.AUTO_RECOVERY){
-    val orderedCool=app.channels.displayChannels
-    val planCool=planHop(channel,orderedCool)
-    val waitCool=planCool.shortestWaitMs
-    if(planCool.channel==null&&waitCool!=null&&waitCool in 1L..25_000L&&
-     AutoRecoveryPolicy.canHop(autoChannelHops,softChannelHops,hopHard,orderedCool.size)){
-     error=MSG_ALL_COOLING
-     runCatching{android.util.Log.w("ZapHop","cooling-wait ch=${channel.number} ${channel.name} wait=${waitCool}ms skipped=${planCool.skipped.joinToString(",")}")}
-     retryJob?.cancel()
-     retryJob=scope.launch{
-      delay(waitCool+300L)
-      if(closed||serial!=tuneSerial||!foreground||!app.prefs.autoHop||error!=MSG_ALL_COOLING)return@launch
-      val target=planHop(channel,app.channels.displayChannels).channel?:return@launch
-      exhausted+=channel.id
-      if(hopHard)autoChannelHops++ else softChannelHops++
-      runCatching{android.util.Log.w("ZapHop","cooling-now ch=${channel.number} ${channel.name} -> ${target.number} ${target.name} hops=$autoChannelHops/$softChannelHops")}
-      val index=preferredRoute(target);tuneContacts=0;fallbackUsed=false;roundIndex=0;recovery.reset(index);autoHopNote=AUTO_HOP_NOTE;hopChain=true;error=""
-      attempt(target,index)
-     }
-     return
-    }
+    val planCool=planFinal?:planHopCached(channel,app.channels.displayChannels)
+    if(scheduleWaitRetry(channel,planCool,serial,hopHard))return
    }
    // 用户看到的是「播放源服务器异常（HTTP 503）」这种技术码，但它其实只说明上游
    // 网关这会儿忙。码留在 ZapFail 日志里给排查用，界面上说人话。
@@ -1761,7 +1793,14 @@ class PlaybackSession(private val context:Context,initial:Channel,private val sc
    // 再拿它当「别的线路其实好好的」就是假话——观众看到的是「请切换其他线路」，
    // 可其他线路刚刚全都试完了（新疆卫视实测：两条线全死，界面还在让他切）。
    val healthySibling=failRoutes.indices.any{it!=routeIndex&&it !in triedRoutes&&!unusableRoute(it)}
-   error=if(noHopThisTune)reason else routeFailureMessage(routeCount,healthySibling,allProvenDead,allRoutesTried,browsing,searchPaused,reason)
+   error=when{
+    noHopThisTune->reason
+    // 单簇源里「附近一个能去的台都没有」等于整份源都黑了。这时候说「该频道所有
+    // 线路均暂不可用」是把源的问题说成台的问题，观众会一个台一个台点过去。
+    planFinal?.let{it.tier==HopPlanner.Tier.SEQUENTIAL&&it.channel==null}==true->
+     if(planFinal.reason==HopPlanner.Reason.ALL_COOLING)HOP_COOLING_TEXT else MSG_SOURCE_DEAD
+    else->routeFailureMessage(routeCount,healthySibling,allProvenDead,allRoutesTried,browsing,searchPaused,reason)
+   }
    runCatching{android.util.Log.w("ZapStop","final ch=${current.number} ${current.name} reason=$reason text=${error.replace('\n',' ').take(60)} hops=${autoChannelHops}/${softChannelHops} canHop=${AutoRecoveryPolicy.canHop(autoChannelHops,softChannelHops,hopHard,failRoutes.size)} line=${AutoRecoveryPolicy.canHop(autoChannelHops,softChannelHops,hopHard,app.channels.displayChannels.size)}")}
    return
   }
@@ -1796,22 +1835,151 @@ class PlaybackSession(private val context:Context,initial:Channel,private val sc
  }
 
  /**
-  * 自动换台的候选挑选：按线族（管线簇）过滤，避开正在冷却/额度打满的那一簇。
+  * 自动换台的候选挑选：按线族（管线簇）过滤，避开刚拒过我们的那一簇。
   *
   * 顺次换台的做法是「下一个台不管属于谁，先请求了再说」，于是紧挨着的几个台
   * 同属一簇时，每个都要先去撞一次已经拒过我们的上游。线族的用处恰恰是：知道
   * A 簇到额度了，就直接去找 B/C 簇的台。
+  *
+  * [avoid] 只放「刚失败那一条线路的族」+「近几秒新进冷却的族」+「链上已避开的族」，
+  * 不放当前台的全部族：多线路台（relay 坏、proxy 好）失败时把两族一起拉黑，第一轮
+  * 就永远选不出来，只能一路退到「同族兜底」。
   */
  private fun planHop(from:Channel,ordered:List<Channel>):HopPlanner.Plan{
   val nearby=fallbackCandidates(from,ordered)
+  // 拉黑谁：这一跳真正试过的那一族，加上这个台身上「已经被判死」的线路所属族。
+  // 后者是坑出来的——快检/预热已经把这个台的线路判了 404，落台时直接判失败，
+  // 这时 routeIndex 还是 -1（根本没 attempt 过），只看 routeIndex 就等于谁都没拉黑，
+  // 第一跳会原地撞回同一簇里紧挨着的下一个台，白烧一次额度。
+  // 只取「已判死」的那几条，不取整台的全部族：多线路台（relay 坏 proxy 好）不能一起拉黑。
+  val deadFamilies=current.playbackRoutes
+   .filter{com.nexttv.core.data.RouteHealth.status(it)==com.nexttv.core.data.RouteHealth.Status.UNAVAILABLE}
+   .map{LineFamily.of(it.url)}
+  val failedFamily=current.playbackRoutes.getOrNull(routeIndex)?.let{LineFamily.of(it.url)}
+  val avoid=buildSet{
+   if(failedFamily!=null)failedFamily.takeIf{it!=LineFamily.OTHER}?.let{add(it)}
+   else deadFamilies.filter{it!=LineFamily.OTHER}.forEach{add(it)}
+   addAll(FamilyCooldown.recentlyCooled(HOP_AVOID_FRESH_MS))
+   addAll(hopAvoid)
+  }
+  // 真机上「该跳走却跳回同族」这类问题只能靠这一行对账：谁被拉黑、每个候选落在哪族。
+  runCatching{android.util.Log.w("ZapFamily","hop-plan from=${from.name} route=${routeIndex}/${current.playbackRoutes.size} avoid=$avoid cand="+nearby.joinToString(","){c->c.name+"@"+c.playbackRoutes.map{LineFamily.of(it.url)}.joinToString("+")})}
   return HopPlanner.plan(
    candidates=nearby,
    excluded=exhausted,
    familyOf={ch->ch.playbackRoutes.map{LineFamily.of(it.url)}},
    cooling={f->FamilyCooldown.cooling(f)},
    remaining={f->FamilyCooldown.remainingMs(f)},
-   avoid=from.playbackRoutes.map{LineFamily.of(it.url)}.toSet(),
+   avoid=avoid,
+   broad={f->isBroadFamily(f)},
+   familyHops={f->hopByFamily[f]?:0},
+   perFamilyLimit=HOP_PER_FAMILY,
   )
+ }
+
+ /** 一轮失败里会问 planHop 三遍（候选 / 推迟 / 等待），同一次落台只算一遍。 */
+ private fun planHopCached(from:Channel,ordered:List<Channel>):HopPlanner.Plan{
+  val key="${tuneSerial}:${from.id}:${direction}:${exhausted.size}:${hopByFamily.size}:${ordered.size}"
+  hopPlanValue?.let{if(hopPlanKey==key)return it}
+  val plan=planHop(from,ordered)
+  hopPlanKey=key;hopPlanValue=plan
+  return plan
+ }
+
+ /**
+  * 真的跳走了，就记一笔：这一族本次自救已经用过（[HOP_PER_FAMILY] 用完不再去），
+  * 并且不要在一个链里回头再碰它。
+  */
+ private fun rememberHopFamily(){
+  val family=current.playbackRoutes.getOrNull(routeIndex)?.let{LineFamily.of(it.url)}?:return
+  if(family==LineFamily.OTHER)return
+  hopAvoid+=family
+  hopByFamily[family]=(hopByFamily[family]?:0)+1
+  hopPlanKey=null;hopPlanValue=null
+ }
+
+ /**
+  * 这一族是不是「大得没有信息量」：占了全源一半以上。
+  *
+  * 结构层在有些源上分不出信息（整份订阅都挂在同一个共用段下），那一族等于全源。
+  * 这种族按族过滤只会一扣冷却就全源陪跑，所以整档退化成顺序跳台。
+  */
+ private fun isBroadFamily(family:String):Boolean{
+  val prefix=family.substringAfter(':',family)
+  val size=com.nexttv.core.data.RouteTopology.sizeOf(prefix)
+  val total=com.nexttv.core.data.RouteTopology.total()
+  if(size<=0||total<=0)return false
+  return size*100L/total>=BROAD_FAMILY_SHARE_PERCENT
+ }
+
+ /**
+  * 「附近暂时没得挑」时排队等一次。
+  *
+  * ≤8 s 原地转圈（观众还在加载的心理区里），8–45 s 给倒计时并允许观众随时自己
+  * 换台，>45 s 不排定时器（那就不是等待，是骗人）。返回 true 表示已经排上队，
+  * 调用方不要再落到终态文案。
+  */
+ private fun scheduleWaitRetry(channel:Channel,plan:HopPlanner.Plan,serial:Int,hard:Boolean):Boolean{
+  if(plan.channel!=null)return false
+  val decision=HopWaitPolicy.decide(plan.reason,plan.shortestWaitMs,hopWaits)
+  if(!decision.scheduled)return false
+  val ordered=app.channels.displayChannels
+  // 等待不占跳台名额：冷却/族额度耗尽时我们并没有「一路往前试台」，而是停在原地
+  // 等上游恢复。软额度（1 次）已经用掉不该阻止这次等待——它一次落台最多发生一次
+  // （HopWaitPolicy 的 MAX_AUTO_RETRIES=1），真正的闸门是硬额度。
+  // 真机踩到过：429 第一次软跳之后全族冷却，canHop 立刻变 false，倒计时方案从来没机会跑，
+  // 观众直接吃到「源站繁忙，请稍后重试」。
+  val hardLeft=autoChannelHops.coerceAtLeast(0)<AutoRecoveryPolicy.channelHopLimit(ordered.size)
+  if(!hardLeft&&!AutoRecoveryPolicy.canHop(autoChannelHops,softChannelHops,hard,ordered.size))return false
+  hopWaits++
+  waitReason=plan.reason
+  countdownJob?.cancel()
+  runCatching{android.util.Log.w("ZapHop","wait ch=${channel.number} ${channel.name} mode=${decision.mode} wait=${decision.waitMs}ms reason=${plan.reason} tier=${plan.tier} retry=$hopWaits skipped=${plan.skipped.size}")}
+  if(decision.mode==HopWaitPolicy.Mode.QUICK){
+   // 加载态而不是错误态：8 秒内的等待不该先给观众一个「坏了」的结论。
+   error="";loading=true
+  }else{
+   error=HopWaitPolicy.countdownText(plan.reason,(decision.waitMs/1000L).toInt())
+   countdownJob=scope.launch{
+    var left=decision.waitMs
+    while(left>0L&&!closed&&serial==tuneSerial&&foreground&&waitReason==plan.reason){
+     delay(1_000L);left-=1_000L
+     if(left<=0L)break
+     if(waitReason==plan.reason)error=HopWaitPolicy.countdownText(plan.reason,((left+999L)/1000L).toInt())
+    }
+   }
+  }
+  retryJob?.cancel()
+  retryJob=scope.launch{
+   delay(decision.waitMs)
+   // 观众这期间自己换了台/换了线路/退了前台，这次等待就作废——不能在别人的
+   // 落台上补跳一下。
+   if(closed||serial!=tuneSerial||!foreground||!app.prefs.autoHop||waitReason!=plan.reason){
+    runCatching{android.util.Log.w("ZapHop","wait-skip ch=${channel.number} ${channel.name} closed=$closed serial=$serial/$tuneSerial fg=$foreground hop=${app.prefs.autoHop}")}
+    return@launch
+   }
+   waitReason=null;countdownJob?.cancel()
+   if(autoChannelHops.coerceAtLeast(0)>=AutoRecoveryPolicy.channelHopLimit(app.channels.displayChannels.size)){
+    error=if(plan.tier==HopPlanner.Tier.SEQUENTIAL)MSG_SOURCE_DEAD else MSG_ALL_ROUTES_DEAD
+    return@launch
+   }
+   // 等过了「额度归还窗口」，按族计数也该重新起算：否则一个两簇源在各自用掉一次
+   // 之后就永远被自己的记账拦住，而硬额度还剩 6 次。
+   hopByFamily.clear()
+   hopPlanKey=null
+   val next=planHopCached(channel,app.channels.displayChannels).channel
+   if(next==null){
+    runCatching{android.util.Log.w("ZapHop","wait-none ch=${channel.number} ${channel.name}")}
+    error=if(plan.tier==HopPlanner.Tier.SEQUENTIAL)MSG_SOURCE_DEAD else MSG_ALL_ROUTES_DEAD
+    return@launch
+   }
+   exhausted+=channel.id
+   if(hard)autoChannelHops++ else softChannelHops++
+   runCatching{android.util.Log.w("ZapHop","wait-now ch=${channel.number} ${channel.name} -> ${next.number} ${next.name} hops=$autoChannelHops/$softChannelHops")}
+   val index=preferredRoute(next);tuneContacts=0;fallbackUsed=false;roundIndex=0;recovery.reset(index);autoHopNote=AUTO_HOP_NOTE;hopChain=true;error=""
+   attempt(next,index)
+  }
+  return true
  }
  /** 触摸手势、外部回调等入口：同样只更新预览，停止后统一落台。 */
  fun zap(delta:Int) {
