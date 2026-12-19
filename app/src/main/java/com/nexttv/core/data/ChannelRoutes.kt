@@ -46,3 +46,21 @@ class RouteRecovery {
   return null
  }
 }
+
+/**
+ * 事前竞速的候选排序：只要这个台有多条线路就参与竞速，不按画质档过滤。
+ *
+ * 「能播优先」——档位高的线路未必先出画，未声明档也可能是唯一活着的那条。
+ * 历史教训：CCTV1 是「1080p 主线路 + 未声明备线」，旧实现先按最高档筛候选，
+ * 筛完只剩 1 条，`candidates.size>=2` 不成立，于是这个台从来没走过竞速，
+ * 一遇 700 ms 窗口到期就只能靠单线路硬扛。
+ *
+ * [preferred]（通常由预热/历史/竞速缓存算出）排第一位，其余按声明分辨率
+ * 从高到低，未声明（0）排最后。最多 [limit] 条：留 1 次接触给起播，合计不超 3 次。
+ */
+fun raceCandidates(routes:List<ChannelRoute>,preferred:Int,limit:Int=2):List<Int> {
+ if(routes.size<2)return emptyList()
+ val head=if(preferred in routes.indices)listOf(preferred)else emptyList()
+ val rest=routes.indices.filter{it!=preferred}.sortedByDescending{routes[it].routePixels}
+ return (head+rest).distinct().take(limit)
+}

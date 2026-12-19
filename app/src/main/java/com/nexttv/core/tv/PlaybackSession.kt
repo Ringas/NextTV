@@ -976,16 +976,17 @@ class PlaybackSession(private val context:Context,initial:Channel,private val sc
   RouteRacer.cancelActiveProbes()
   // 先作废旧会话的回调，再决定事前竞速还是直接起播。
   val serial=++tuneSerial
-  val tier=preferredTier(channel)
   val now=android.os.SystemClock.elapsedRealtime()
-  val cached=RouteRaceCache.best(channel.id,now)?.takeIf{it in tier}
+  // 能播优先：缓存不再按画质档过滤。竞速挑出来的可能是低档线路，若这里仍要求
+  // 「落在最高档内」，下次换台就会推翻自己的结论、把同一个台反复重竞速。
+  val cached=RouteRaceCache.best(channel.id,now)
   // B（2026-12-18）：本会话里这个频道已经真出过画，且记录还在 30 分钟内 —— 直接起播。
   // 竞速要并发碰 2 条线路，等于用 2 次网关接触换一个「我们其实已经知道」的答案。
   // 记录过期、线路被判死、画质档变了，都照旧走竞速，不做无条件跳过。
   val healthyIndex=lastGoodAt[channel.id]?.takeIf{now-it<=PerfTuning.long("healthy_window_ms",HEALTHY_WINDOW_MS,0,24*60*60_000L)}
-   ?.let{tier.firstOrNull{i->routeKey(channel,i)==lastGoodRoutes[channel.id]&&RouteHealth.isAvailable(channel.playbackRoutes[i])}}
+   ?.let{channel.playbackRoutes.indices.firstOrNull{i->routeKey(channel,i)==lastGoodRoutes[channel.id]&&RouteHealth.isAvailable(channel.playbackRoutes[i])}}
   if(healthyIndex!=null)runCatching{android.util.Log.i("ZapRace","skip ch=${channel.number} ${channel.name} reason=healthy route=$healthyIndex")}
-  val candidates=preRaceCandidates(channel,tier)
+  val candidates=preRaceCandidates(channel)
   // 三层分工：第 1 层事前竞速 + 第 2 层轻度预热 + 第 3 层深度预热。
   // 4K 只接入到第 2 层（1+2 层，不做第 3 层真播）；非 4K 三层全接入。
   val raceEligible=replay==null&&candidates.size>=2&&cached==null&&healthyIndex==null&&
@@ -1003,7 +1004,7 @@ class PlaybackSession(private val context:Context,initial:Channel,private val sc
   runCatching{activePlayer?.pause()}
   val concurrency=candidates.size.coerceAtMost(2)
   val raceWindow=PerfTuning.long("race_window_ms",RouteRacer.WINDOW_MS,0,5_000)
-  runCatching{android.util.Log.i("ZapRace","prerace ch=${channel.number} ${channel.name} routes=${channel.playbackRoutes.size} tier=$tier cand=$candidates window=$raceWindow")}
+  runCatching{android.util.Log.i("ZapRace","prerace ch=${channel.number} ${channel.name} routes=${channel.playbackRoutes.size} cand=$candidates window=$raceWindow")}
   raceJob=scope.launch{
    val outcome=RouteRacer.race(app,channel.playbackRoutes,candidates,concurrency,raceWindow)
    if(closed||serial!=tuneSerial||!foreground||replay!=null)return@launch
@@ -1035,12 +1036,9 @@ class PlaybackSession(private val context:Context,initial:Channel,private val sc
    channel.resolution.contains("2160")||channel.resolution.contains("4320")||
    channel.name.contains("4K",true)||channel.name.contains("8K",true)||
    channel.name.contains("UHD",true)
- /** 事前竞速候选：只在最高档里挑，最多 2 条（留 1 次接触给起播，合计不超 3 次）。 */
- private fun preRaceCandidates(channel:Channel,tier:List<Int>):List<Int> {
-  if(tier.size<2)return emptyList()
-  val preferred=preferredRoute(channel).takeIf{it in tier}
-  return (listOfNotNull(preferred)+tier).distinct().take(2)
- }
+ /** 事前竞速候选：多线路就参与，不看画质档。排序规则与单测见 [raceCandidates]。 */
+ private fun preRaceCandidates(channel:Channel):List<Int> =
+  raceCandidates(channel.playbackRoutes,preferredRoute(channel))
  /** 避开已被判死/被标坏的线路，按画质优先挑第一条还能试的。 */
  private fun firstNonDeadRoute(channel:Channel):Int? {
   val routes=channel.playbackRoutes
@@ -1057,9 +1055,11 @@ class PlaybackSession(private val context:Context,initial:Channel,private val sc
   // 再在档内用预热/历史/竞速结果挑最快的，不能用画质换速度。
   val tier=preferredTier(channel)
   val fromPool=preloadPool.routeIndex(channel.id)?.takeIf{it in tier}
-  val fromRace=RouteRaceCache.best(channel.id)?.takeIf{it in tier}
-  val fromGood=tier.firstOrNull{routeKey(channel,it)==lastGoodRoutes[channel.id]}
-  val fromDec=tier.firstOrNull{decoderHistory.hasSuccess(routeKey(channel,it))}
+  // 能播优先：竞速赢家 / 上次真出画 / 解码器验证过，这三种都是实测证据，
+  // 不再要求落在最高档内。画质档只是推断，实测出过画的线路比它可信。
+  val fromRace=RouteRaceCache.best(channel.id)?.takeIf{it in available}
+  val fromGood=available.firstOrNull{routeKey(channel,it)==lastGoodRoutes[channel.id]}
+  val fromDec=available.firstOrNull{decoderHistory.hasSuccess(routeKey(channel,it))}
   val (picked,src)=when{
    fromPool!=null->fromPool to "pool"
    fromRace!=null->fromRace to "race"
