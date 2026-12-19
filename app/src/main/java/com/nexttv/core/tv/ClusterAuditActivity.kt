@@ -89,6 +89,32 @@ class ClusterAuditActivity : Activity() {
         out.appendLine("NextTV 线族分簇 · 设备自检")
         out.appendLine("android=${android.os.Build.VERSION.RELEASE} uriImpl=${java.net.URI::class.java.name}")
         out.appendLine("sources=${sources.size} mode=$mode cap=$cap")
+        if (mode == "mute") {
+            // 只在进程里把某一族打进冷却，不做别的。随后立刻起播，让真实播放路径
+            // 的第一帧去调 notePlayed —— 这才是「出画反证」的真接线验证。
+            val ms = intent.getStringExtra("ms")?.toIntOrNull()?.toLong() ?: 60_000L
+            val pick = intent.getStringExtra("only")
+            sources.firstOrNull()?.let { src ->
+                val raw = fetchWithDeadline(src, 25_000).getOrElse { "" }
+                val routes = runCatching {
+                    M3uParser.parse(raw, "mute").channels.flatMap { it.playbackRoutes }.map { it.url }
+                }.getOrDefault(emptyList())
+                RouteTopology.reindex(routes)
+                val family = routes.groupBy { RouteTopology.prefix(it) }
+                    .entries.filter { it.key != RouteTopology.OTHER && it.value.size >= 2 }
+                    .let { list -> list.firstOrNull { pick != null && it.key.contains(pick.orEmpty()) } ?: list.firstOrNull() }
+                family?.let {
+                    FamilyCooldown.mute("st:${it.key}", ms)
+                    emit("muted st:${it.key} ${ms}ms routes=${it.value.size}")
+                }
+            }
+            return "mute done"
+        }
+        if (mode == "split") {
+            sources.forEachIndexed { index, url -> out.append(splitOne(index, url)) }
+            emit(out.toString())
+            return out.toString()
+        }
         if (mode == "resolve") {
             sources.forEachIndexed { index, url -> out.append(resolveOne(index, url)) }
             emit(out.toString())
@@ -112,6 +138,48 @@ class ClusterAuditActivity : Activity() {
             .getOrElse { return "AUDIT[$index] $url\n  解析失败: ${it.message}\n\n".also { emit(it) } }
         val routes = parsed.channels.flatMap { it.playbackRoutes }.map { it.url }
         out.append(report(index, url, routes, "bytes=${raw.length} fetchMs=$fetchMs skipped=${parsed.skippedUnsupported} dup=${parsed.duplicates}"))
+        emit(out.toString())
+        return out.toString()
+    }
+
+    /**
+     * 第三级证据：出画反证。用真实来源里的一族两条线路，在本进程里跑一遍
+     * `LineFamily.notePlayed` 的判定链（冷却没冷却、拆过没有、学过终点没有），
+     * 让设备上的真实类自己回答「该不该拆」。
+     *
+     * 这不是我另写一份规则，是直接调生产代码；差别只在于「族冷却」是我显式打进去
+     * 的（真实场景要等上游自己报冷却，自动化等不到）。
+     */
+    private fun splitOne(index: Int, url: String): String {
+        val out = StringBuilder()
+        val raw = fetchWithDeadline(url, 25_000).getOrElse {
+            return "AUDIT[$index] $url\n  fetch 失败: ${it.message}\n\n".also { emit(it) }
+        }
+        val parsed = runCatching { M3uParser.parse(raw, "audit$index") }
+            .getOrElse { return "AUDIT[$index] $url\n  解析失败: ${it.message}\n\n".also { emit(it) } }
+        val routes = parsed.channels.flatMap { it.playbackRoutes }.map { it.url }
+        RouteTopology.reindex(routes)
+        LineFamily.reset()
+        FamilyCooldown.reset()
+        val family = routes.groupBy { RouteTopology.prefix(it) }
+            .entries.firstOrNull { it.key != RouteTopology.OTHER && it.value.size >= 2 }
+            ?: return "AUDIT[$index] $url\n  没有两条以上共用一族的前缀，测不了拆分\n\n"
+        val prefix = family.key
+        val first = family.value[0]
+        val second = family.value[1]
+        val key = "st:$prefix"
+
+        out.appendLine("AUDIT[$index] $url")
+        out.appendLine("  取样族=$prefix（${family.value.size} 条）")
+        out.appendLine("  ① 没冷却就出画 → notePlayed=${LineFamily.notePlayed(second)}（应为 false）")
+        FamilyCooldown.mute(key, 30_000)
+        out.appendLine("  ② 打进 30s 冷却 → cooling=${FamilyCooldown.cooling(key)}")
+        out.appendLine("  ③ 冷却中出画 → notePlayed=${LineFamily.notePlayed(second)}（应为 true，且日志有 split）")
+        out.appendLine("  ④ 同族再出画 → notePlayed=${LineFamily.notePlayed(second)}（应为 false，只拆一次）")
+        LineFamily.noteResolved(first, "http://learned.example/live/x.m3u8")
+        out.appendLine("  ⑤ 已学到终点后再出画 → notePlayed=${LineFamily.notePlayed(first)}（应为 false，不覆盖终点）")
+        out.appendLine("  stats=${LineFamily.stats()}")
+        out.appendLine()
         emit(out.toString())
         return out.toString()
     }
