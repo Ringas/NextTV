@@ -985,7 +985,6 @@ class PlaybackSession(private val context:Context,initial:Channel,private val sc
   // 记录过期、线路被判死、画质档变了，都照旧走竞速，不做无条件跳过。
   val healthyIndex=lastGoodAt[channel.id]?.takeIf{now-it<=PerfTuning.long("healthy_window_ms",HEALTHY_WINDOW_MS,0,24*60*60_000L)}
    ?.let{channel.playbackRoutes.indices.firstOrNull{i->routeKey(channel,i)==lastGoodRoutes[channel.id]&&RouteHealth.isAvailable(channel.playbackRoutes[i])}}
-  if(healthyIndex!=null)runCatching{android.util.Log.i("ZapRace","skip ch=${channel.number} ${channel.name} reason=healthy route=$healthyIndex")}
   val candidates=preRaceCandidates(channel)
   // 三层分工：第 1 层事前竞速 + 第 2 层轻度预热 + 第 3 层深度预热。
   // 4K 只接入到第 2 层（1+2 层，不做第 3 层真播）；非 4K 三层全接入。
@@ -995,6 +994,21 @@ class PlaybackSession(private val context:Context,initial:Channel,private val sc
   // 竞速探测与预热共用全局每分钟 12 次接触额度；余额不够就退回直接起播。
   val canRace=raceEligible&&GatewayContactBudget.tryReserve(candidates.size,now)
   if(!canRace){
+   // 诊断：一句话说清这次为什么没竞速。拒绝原因有五种且表现完全一样，
+   // 不打这行就只能靠猜——排查「这个台怎么没走竞速」时先看 reason=。
+   val why=when{
+    replay!=null->"replay"
+    candidates.size<2->"single"
+    cached!=null->"cached"
+    healthyIndex!=null->"healthy"
+    !PreheatPolicy.raceAllowed(isUhdChannel(channel))->"policy"
+    RouteRaceCache.isMuted(channel.id,now)->"muted"
+    GatewayCooldown.cooling()->"cooling"
+    else->"budget"
+   }
+   // 单线路台没竞速可言，不刷日志；只记「本来该竞速却没竞速」的台。
+   if(channel.playbackRoutes.size>=2)runCatching{android.util.Log.w("ZapRace",
+    "skip ch=${channel.number} ${channel.name} reason=$why cand=${candidates.size} routes=${channel.playbackRoutes.size} used=${GatewayContactBudget.countLastMinute(now)}/${PreheatBudget.PER_MINUTE_CAP}")}
    val index=cached?:healthyIndex?:preferredRoute(channel)
    recovery.reset(index);attempt(channel,index)
    return
@@ -1004,7 +1018,7 @@ class PlaybackSession(private val context:Context,initial:Channel,private val sc
   runCatching{activePlayer?.pause()}
   val concurrency=candidates.size.coerceAtMost(2)
   val raceWindow=PerfTuning.long("race_window_ms",RouteRacer.WINDOW_MS,0,5_000)
-  runCatching{android.util.Log.i("ZapRace","prerace ch=${channel.number} ${channel.name} routes=${channel.playbackRoutes.size} cand=$candidates window=$raceWindow")}
+  runCatching{android.util.Log.w("ZapRace","prerace ch=${channel.number} ${channel.name} routes=${channel.playbackRoutes.size} cand=$candidates window=$raceWindow used=${GatewayContactBudget.countLastMinute(now)}/${PreheatBudget.PER_MINUTE_CAP}")}
   raceJob=scope.launch{
    val outcome=RouteRacer.race(app,channel.playbackRoutes,candidates,concurrency,raceWindow)
    if(closed||serial!=tuneSerial||!foreground||replay!=null)return@launch
@@ -1014,7 +1028,7 @@ class PlaybackSession(private val context:Context,initial:Channel,private val sc
    val winner=outcome.winner
    if(winner!=null){
     RouteRaceCache.put(channel.id,winner)
-    runCatching{android.util.Log.i("ZapRace","prerace win ch=${channel.number} ${channel.name} win=$winner raced=${outcome.raced} ms=${outcome.timings.joinToString(","){"${it.first}:${it.second}"}}")}
+    runCatching{android.util.Log.w("ZapRace","prerace win ch=${channel.number} ${channel.name} win=$winner raced=${outcome.raced} ms=${outcome.timings.joinToString(","){"${it.first}:${it.second}"}}")}
     recovery.reset(winner);attempt(channel,winner)
     return@launch
    }
@@ -1070,7 +1084,7 @@ class PlaybackSession(private val context:Context,initial:Channel,private val sc
   // 多线路频道才打，单线路没有"选"可言。这一行回答"这条线是谁定的"，
   // 排查起播慢时先看它，能立刻区分是预热/竞速/历史/表序哪一环出了结论。
   // 注意：历史首帧加权（TTFF）验证过一版、无收益已撤，别再重走，理由见 HANDOFF 文档。
-  if(tier.size>=2)runCatching{android.util.Log.i("ZapRoute",
+  if(tier.size>=2)runCatching{android.util.Log.w("ZapRoute",
    "pick ch=${channel.number} ${channel.name} route=$picked src=$src tier=$tier")}
   return picked
  }
@@ -1085,7 +1099,7 @@ class PlaybackSession(private val context:Context,initial:Channel,private val sc
   val top=topTier(channel)
   val clean=top.filter{!com.nexttv.StreamFormatGuard.isSuspect(routes[it].url)}
   if(clean.isNotEmpty())return clean
-  if(top.size<routes.size)android.util.Log.i("ZapRace","ch=${channel.number} ${channel.name} top tier all suspect -> attempt top anyway (${top.size})")
+  if(top.size<routes.size)android.util.Log.w("ZapRace","ch=${channel.number} ${channel.name} top tier all suspect -> attempt top anyway (${top.size})")
   return top
  }
  /** 比最高档低一级的那一档；没有声明分辨率时返回 null。 */
@@ -1192,7 +1206,7 @@ class PlaybackSession(private val context:Context,initial:Channel,private val sc
   // 再交给 failed() 去换线/跳台，判死只认硬错误。
   if(!forceReuse&&channel.playbackRoutes.size>1&&
    channel.playbackRoutes.all{com.nexttv.StreamFormatGuard.isSuspect(it.url)}){
-   android.util.Log.i("ZapRace","ch=${channel.number} ${channel.name} all ${channel.playbackRoutes.size} routes suspect -> still attempt")
+   android.util.Log.w("ZapRace","ch=${channel.number} ${channel.name} all ${channel.playbackRoutes.size} routes suspect -> still attempt")
   }
   if(beforeRetune!=null&&foreground){
    rendered=false

@@ -160,7 +160,7 @@ internal object RouteRacer {
                         GatewayCooldown.mute()
                     }
                     if (probe.usable) timings += index to probe.latencyMs
-                    runCatching { android.util.Log.i("ZapRace", "probe idx=$index status=${probe.status} usable=${probe.usable} ms=${probe.latencyMs} url=${routes[index].url}") }
+                    runCatching { android.util.Log.w("ZapRace", "probe idx=$index status=${probe.status} usable=${probe.usable} ms=${probe.latencyMs} url=${routes[index].url}") }
                     probe
                 }
             }
@@ -210,7 +210,7 @@ internal object RouteRacer {
         if (winner == null) {
             winner = probed.entries.filter { it.value.usable }.minByOrNull { it.value.latencyMs }?.key
             if (winner != null) runCatching {
-                android.util.Log.i("ZapRace", "late usable idx=$winner after window; using it anyway")
+                android.util.Log.w("ZapRace", "late usable idx=$winner after window; using it anyway")
             }
         }
         Outcome(winner, racedCount, throttled, timings.toList(), probed.toMap())
