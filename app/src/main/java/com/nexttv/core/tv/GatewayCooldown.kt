@@ -17,6 +17,9 @@ internal object GatewayCooldown {
     /** 默认冷却时长：实测恢复 ≤1 s，留 3 s 余量覆盖排队中的请求。 */
     const val DEFAULT_MUTE_MS = 3_000L
 
+    /** 「不同频道数」限流的冷却：实测停手后 ≤4 s 恢复，取 3 s 与 429/503 对齐。 */
+    const val THROTTLE_MUTE_MS = 3_000L
+
     @Volatile
     private var until = 0L
 
@@ -36,4 +39,17 @@ internal object GatewayCooldown {
     /** 这些状态码代表「网关忙」，不是「线路坏」。 */
     fun isGatewayBusyCode(code: Int?): Boolean =
         code == 429 || code == 500 || code == 502 || code == 503 || code == 504
+
+    /**
+     * 「不同频道数」形式的限流，状态码仍是 200。
+     *
+     * 实测（2026-12-19，192.168.9.115:1905）：
+     *  - 间隔 0.2 s / 1 s 连扫 8 个不同频道，第 6–8 个开始返回该正文；
+     *  - 间隔 2 s 连扫 8 个，0 次命中——这正是预热的 NEIGHBOR_GAP_MS；
+     *  - 触发后停手 **≤4 s 恢复**（4 s 步进探测，第一次就正常）。
+     * 也就是说：预热本身安全，**用户快速连按扫台**才是触发源，而扫台时每个台
+     * 都表现为「起播失败 → 播放异常 → 跳台」，越扫越坏。
+     */
+    fun isThrottleBody(body: String): Boolean =
+        body.contains("疑似播放器批量探测") || body.contains("已暂停解析")
 }

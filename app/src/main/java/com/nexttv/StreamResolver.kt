@@ -30,15 +30,23 @@ object StreamFormatGuard {
  * 网关里同一路央视频道有两条通道：`/relay/ysp-x.m3u8`（代理官方 CDN，官方 403
  * 时就回一句中文错误正文）和 `/ysp-cast/cast/ysp-x.m3u8`（网关转封装，官方 403
  * 时它照样出图）。官方清单只暴露了前者，所以「两条线都死了」经常是假象：实测
- * CCTV1/CCTV3/CCTV17 的 relay 全是 403 正文，cast 全是 200 正常清单。
+ * CCTV1/CCTV3/CCTV16/CCTV17 的 relay 全是 403 正文，cast 全是 200 正常清单。
  *
- * 这里只做一件事：把 relay 地址映射成同名 cast 地址，并且每个频道 30 秒内只
- * 允许兜底一次。冷启 1.6–1.9 s，所以它不参与竞速、也不进预热，只在 relay 判死
- * 之后试一次。
+ * 兜底分两步：
+ *  - [take]：relay 判死后把地址换成同名 cast，只在「换线换无可换」时用一次；
+ *  - [remember]：cast 通道真的出过画就记住它，下次进这个台直接用，不再撞 relay。
+ *
+ * 冷却只在 **cast 也失败** 之后才生效（[markFailed]）。之前的写法是拿到 cast
+ * 地址就先锁 30 秒，于是 cast 明明已经出画、用户再按一次同一个台时拿不到兜底，
+ * 只能退回 relay 再死一次，最后被判「两条线都坏」自动跳台——CCTV16 那次
+ * 04:26 的闪断就是这么来的。
  */
 object CastFallback {
-    private const val COOLDOWN_MS = 30_000L
-    private val recent = java.util.concurrent.ConcurrentHashMap<String, Long>()
+    private const val FAIL_COOLDOWN_MS = 30_000L
+    /** channelId → 冷却截止时间。只有 cast 通道也失败才写。 */
+    private val cooldown = java.util.concurrent.ConcurrentHashMap<String, Long>()
+    /** channelId → 已经验证过能出画的 cast 地址。 */
+    private val working = java.util.concurrent.ConcurrentHashMap<String, String>()
     private val relay = Regex("""^(https?://[^/]+)/relay/([^/]+)\.m3u8.*$""")
 
     internal fun castUrl(relayUrl: String): String? {
@@ -46,22 +54,56 @@ object CastFallback {
         return "${m.groupValues[1]}/ysp-cast/cast/${m.groupValues[2]}.m3u8"
     }
 
-    /** 同一频道 30 秒内只兜底一次，避免在两条死路之间来回弹。 */
+    /** 这条地址是不是 cast 通道。 */
+    fun isCast(url: String): Boolean = url.contains("/ysp-cast/cast/")
+
+    /** cast 通道出过画：记住它，下次进这个台不必再撞一次 relay。 */
+    fun remember(channelId: String, url: String) {
+        if (!isCast(url)) return
+        working[channelId] = url
+        cooldown.remove(channelId)
+    }
+
+    /** cast 通道也失败了，这才是进入冷却的理由：两条路都走不通就别再弹。 */
+    fun markFailed(channelId: String) {
+        // 记住的地址既然没播成，就别再当它是好的。
+        working.remove(channelId)
+        cooldown[channelId] = System.currentTimeMillis() + FAIL_COOLDOWN_MS
+    }
+
     fun take(channelId: String, relayUrl: String): String? {
-        val now = System.currentTimeMillis()
-        val until = recent[channelId] ?: 0L
-        if (until > now) return null
-        val cast = castUrl(relayUrl) ?: return null
-        recent[channelId] = now + COOLDOWN_MS
-        return cast
+        if ((cooldown[channelId] ?: 0L) > System.currentTimeMillis()) return null
+        return working[channelId] ?: castUrl(relayUrl)
     }
 }
 
 data class ResolvedStream(val url: String, val mime: String?)
 internal class StreamHttpStatusException(val status: Int) : IllegalArgumentException("HTTP $status")
+/**
+ * 判定一段响应是不是可播的清单。
+ *
+ * 判定顺序很重要：**读到正文就以正文为准**。网关会把上游 403 包装成
+ * `200 + Content-Type: application/json + 一段中文错误正文` 发回来
+ * （CCTV16 的 `/relay/ysp-cctv16.m3u8` 实测就是这样），如果先看 URL 后缀，
+ * 这种「假成功」会被判成可播，探针白跑一趟，播放器再撞一次才报
+ * `Input does not start with the #EXTM3U header`，然后整条重试链从头再来。
+ *
+ * 含 NUL 字节的是二进制分片而不是清单，交回后缀去判断。
+ */
 fun streamMime(url: String, contentType: String = "", prefix: String = ""): String? {
     val path = url.substringBefore('?').lowercase()
-    return if(path.endsWith(".m3u8") || contentType.substringBefore(';').trim().lowercase() in setOf("application/vnd.apple.mpegurl", "application/x-mpegurl", "audio/mpegurl", "audio/x-mpegurl") || prefix.trimStart('\uFEFF',' ','\n','\r').startsWith("#EXTM3U")) HLS_MIME else null
+    val body = prefix.trimStart('\uFEFF', ' ', '\n', '\r', '\t')
+    if (body.isNotEmpty()) {
+        if (body.startsWith("#EXTM3U")) return HLS_MIME
+        // 读到了正文、却不是清单头：要么是错误页（JSON/HTML/中文告警），要么是
+        // 二进制分片。前者必须否掉；后者靠 NUL 区分开，继续交给后缀判断。
+        if (!body.contains('\u0000')) return null
+    }
+    return if (path.endsWith(".m3u8") ||
+        contentType.substringBefore(';').trim().lowercase() in setOf(
+            "application/vnd.apple.mpegurl", "application/x-mpegurl", "audio/mpegurl", "audio/x-mpegurl"
+        )
+    ) HLS_MIME else null
 }
 
 private fun validateStreamUrl(url: String, httpsOnly: Boolean) {
@@ -129,7 +171,14 @@ suspend fun resolveStream(url: String, headers: Map<String, String> = emptyMap()
                         val count = input.read(buffer)
                         if (count > 0) String(buffer, 0, count, Charsets.UTF_8) else ""
                     }
-                    return@withContext ResolvedStream(current, streamMime(current, contentType, prefix))
+                    val mime = streamMime(current, contentType, prefix)
+                    // 网关的「不同频道数」限流也是 200，正文是一句中文告警。
+                    // 认出来就踩刹车：预热的批量请求一停，网关几秒内就恢复，
+                    // 否则越扫越坏（每次扫台都会再多撞几路）。
+                    if (mime == null && com.nexttv.core.tv.GatewayCooldown.isThrottleBody(prefix)) {
+                        com.nexttv.core.tv.GatewayCooldown.mute(com.nexttv.core.tv.GatewayCooldown.THROTTLE_MUTE_MS)
+                    }
+                    return@withContext ResolvedStream(current, mime)
                 }
                 if (status in setOf(301, 302, 303, 307, 308)) {
                     val location = connection.getHeaderField("Location")

@@ -16,6 +16,24 @@ import com.nexttv.ResolvedStream
 import com.nexttv.StreamFormatGuard
 import com.nexttv.resolveStream
 
+/**
+ * 局域网明文地址（私有 IP / 回环）。对这类地址做一次探测只花一个局域网 RTT，
+ * 拿到的却是「这条线路的正文到底是不是清单」这个确定性答案，所以值得探。
+ * 走公网的 https 台不在此列：那里一次探测要多付一次 TLS 握手（实测 0.6–10.8 s
+ * 波动），代价远大于收益。
+ */
+internal fun isLanHttp(url: String): Boolean {
+    if (!url.startsWith("http://", true)) return false
+    val host = runCatching { java.net.URI(url).host }.getOrNull() ?: return false
+    if (host == "localhost" || host.startsWith("127.")) return true
+    if (host.startsWith("192.168.") || host.startsWith("10.")) return true
+    if (host.startsWith("172.")) {
+        val second = host.split('.').getOrNull(1)?.toIntOrNull() ?: return false
+        return second in 16..31
+    }
+    return false
+}
+
 internal class PlaybackSourceFactory(
  private val app: App,
  private val transfer: TransferListener,
@@ -31,8 +49,11 @@ internal class PlaybackSourceFactory(
   val hasCredentialHeaders=headers.keys.any{!it.equals("User-Agent",true)}
   val rawUrl=replay?.let{replayAddress(route,it,System.currentTimeMillis())}?:route.url
   // 上一轮这条线路拿回来的正文不是播放列表时，这次强制探测：跟随 302 找到真正的
-  // CDN 清单，避免把一段错误文本原样交给解析器。
-  val mustProbe=hasCredentialHeaders||StreamFormatGuard.isSuspect(rawUrl)
+  // CDN 清单，避免把一段错误文本原样交给解析器。内网网关地址也强制探测：那只是
+  // 一个局域网 RTT（实测 3–5 ms），却能把「网关把上游 403 包装成 200 + 错误正文」
+  // 当场认出来，省掉「播放器撞一次、整体重建一次」的两三秒——CCTV16 5.7 秒起播
+  // 里有一半是这么浪费掉的。
+  val mustProbe=hasCredentialHeaders||StreamFormatGuard.isSuspect(rawUrl)||isLanHttp(rawUrl)
   // 没有后缀的地址（网关里整类「数字路径」线路，如 /673168256）不走我们自己的
   // 嗅探：那是「先按 GET 跟一遍 302，再看正文首包像不像清单」，而播放器自己
   // 跟跳（DefaultHttpDataSource）带的是完整头部。两套策略只要有一处不同，就会
