@@ -3,7 +3,6 @@ package com.nexttv
 
 import com.nexttv.core.tv.PLAYER_CLOCK_ALWAYS
 import com.nexttv.core.tv.PLAYER_CLOCK_HALF_HOURLY
-import com.nexttv.core.tv.PLAYER_CLOCK_HIDDEN
 import com.nexttv.core.tv.PLAYER_CLOCK_HOURLY
 import com.nexttv.core.tv.playerClockVisible
 import org.junit.Assert.assertFalse
@@ -20,7 +19,7 @@ class PlayerClockPolicyTest {
         }.timeInMillis
 
     @Test fun hiddenIsDefaultAndAlwaysStaysVisible() {
-        assertFalse(playerClockVisible(PLAYER_CLOCK_HIDDEN, at(10, 0, 5)))
+        assertFalse(playerClockVisible(0, at(10, 0, 5)))
         assertTrue(playerClockVisible(PLAYER_CLOCK_ALWAYS, at(10, 15, 5)))
     }
 

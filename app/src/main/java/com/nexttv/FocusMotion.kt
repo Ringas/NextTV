@@ -8,9 +8,6 @@ internal object MotionProbe {
     @Volatile var frame: ((Float,Float,Int,Int)->Unit)? = null
 }
 
-fun fastReturnDuration(distance:Float,viewport:Int):Int =
-    (220+(kotlin.math.abs(distance)/viewport.coerceAtLeast(1)*35).toInt()).coerceIn(220,420)
-
 /** Observe actual grid draws for debug scroll tests; paints no selection layer. */
 fun Modifier.observeGridDraws(state:LazyGridState):Modifier=drawWithContent {
     drawContent()

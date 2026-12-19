@@ -3,7 +3,6 @@ package com.nexttv.core.tv
 
 import java.util.Calendar
 
-internal const val PLAYER_CLOCK_HIDDEN = 0
 internal const val PLAYER_CLOCK_ALWAYS = 1
 internal const val PLAYER_CLOCK_HOURLY = 2
 internal const val PLAYER_CLOCK_HALF_HOURLY = 3

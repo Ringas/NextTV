@@ -7,18 +7,16 @@ import org.junit.Test
 class DiagnosticLabelsTest {
     @Test
     fun liveDashWithoutReasonStaysBare() {
-        assertEquals("—", notedLabel(0L, ""))
         assertEquals("—", notedText("—", ""))
         assertEquals("起播中", startupTotalLabel(0L, failed = false))
     }
 
     @Test
     fun deadAttemptNamesDecodeFailureOnEveryDash() {
-        assertEquals("—（解码失败）", notedLabel(0L, "解码失败"))
         assertEquals("—（解码失败）", notedText("—", "解码失败"))
         assertEquals("失败", startupTotalLabel(0L, failed = true))
         // A failure note must never overwrite a value that was actually measured.
-        assertEquals("1.2 s", notedLabel(1200L, "解码失败"))
+        assertEquals("1.2 s", notedText(secondsLabel(1200L), "解码失败"))
         assertEquals("1080P", notedText("1080P", "解码失败"))
     }
 
@@ -51,7 +49,7 @@ class FailureDisplayTest {
     fun noFirstByteSaysNoDataInsteadOfBlamingTheDecoder() {
         val d = failureDisplay(decodeFailed, totalMs = 0L, packetMs = 0L, prepareMs = 0L, readyAt = 0L, firstFrameAt = 0L, decoderLabel = "OMX.google.hevc.decoder")
         assertEquals("未读到数据", d.bytesNote)
-        assertEquals("—（未读到数据）", notedLabel(0L, d.bytesNote))
+        assertEquals("—（未读到数据）", notedText("—", d.bytesNote))
     }
 
     @Test
@@ -69,6 +67,6 @@ class FailureDisplayTest {
         assertEquals(null, d.rowLabel)
         // READY arrived with the first frame: still explained, never bare.
         assertEquals("READY 晚于出画", d.packetNote)
-        assertEquals("—（READY 晚于出画）", notedLabel(0L, d.packetNote))
+        assertEquals("—（READY 晚于出画）", notedText("—", d.packetNote))
     }
 }

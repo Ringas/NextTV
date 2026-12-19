@@ -2,7 +2,8 @@
 package com.nexttv
 
 import com.nexttv.core.data.M3uParser
-import com.nexttv.core.data.mergeChannelRoutes
+import com.nexttv.core.data.SimilarMergeMode
+import com.nexttv.core.data.planChannelMerge
 import com.nexttv.core.data.resolutionPixels
 import org.junit.Assert.assertEquals
 import org.junit.Test
@@ -43,7 +44,11 @@ class RouteResolutionTest {
             #EXTINF:-1 tvg-id="js" tvg-name="江苏卫视" x-resolution="1920x1080",江苏卫视
             http://gw.test/proxy/1080.m3u8
         """.trimIndent()
-        val channel = mergeChannelRoutes(M3uParser.parse(text, "provider").channels).single()
+        val channel = planChannelMerge(
+            M3uParser.parse(text, "provider").channels,
+            SimilarMergeMode.STANDARD,
+            mapOf("provider" to 0),
+        ).channels.single()
         assertEquals(2, channel.playbackRoutes.size)
         // 4K 那条排在最前面，说明合并后仍能按声明分辨率区分档位。
         assertEquals(3840L * 2160L, channel.playbackRoutes.maxOf { it.routePixels })

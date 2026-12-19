@@ -18,13 +18,6 @@ import java.util.Locale
 internal fun secondsLabel(ms: Long): String =
     if (ms <= 0L) "—" else String.format(Locale.ROOT, "%.1f s", ms / 1000.0)
 
-/** "—" when a phase never happened, with the cause attached when there is one. */
-internal fun notedLabel(ms: Long, note: String): String = when {
-    ms > 0L -> secondsLabel(ms)
-    note.isBlank() -> "—"
-    else -> "—（$note）"
-}
-
 /** Same idea for values that are already formatted strings. */
 internal fun notedText(value: String, note: String): String =
     if (note.isNotBlank() && value == "—") "—（$note）" else value

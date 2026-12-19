@@ -125,14 +125,10 @@ internal class PlaybackPreloader(
     }
    }
    // 第 2 层（反方向）：与主方向至少错开 2 秒，串行不并发。
-   // 连按扫台时不做反方向：用户正一路往下走、不会回头，那一次接触 100% 浪费，
-   // 而每分钟 12 次配额恰好被它吃掉一半。实测扫台：每台双向各 1 次，扫到第 6 个台
-   // used=12 撞顶，之后连主方向预热都被拒，第 7 台掉回 1.7 s 冷启（hit=0）。
-   // 只留主方向，同样的配额能覆盖 12 台，正好跟上扫台速度。停手 15 s 后自动恢复双向。
-   // 扫台时跳过反方向：用户正一路往前走、不会回头，那一次接触 100% 浪费，而每分钟
-   // 12 次配额恰好被它吃掉一半。实测：双向每台 2 次，扫到第 6 个台 used=12 撞顶，
-   // 之后连主方向预热都被拒，第 7 台掉回 1.7 s 冷启（hit=0）；只留主方向同样的配额
-   // 能覆盖 12 台，正好跟上扫台速度。停手 15 s 后自动恢复双向。
+   // 连按扫台时不做反方向：用户正一路往前走、不会回头，那一次接触 100% 浪费，
+   // 而每分钟 12 次配额恰好被它吃掉一半。实测：双向每台 2 次，扫到第 6 个台
+   // used=12 撞顶，之后连主方向预热都被拒，第 7 台掉回 1.7 s 冷启（hit=0）；
+   // 只留主方向同样的配额能覆盖 12 台，正好跟上扫台速度。停手 15 s 后自动恢复双向。
    val sweepSkipOpposite=sweep
    if(sweepSkipOpposite&&!sweepNoted&&manifestOpposite!=null){sweepNoted=true
     runCatching{android.util.Log.i("ZapPreheat","layer=skip-opposite reason=sweep ch=${settledChannels[manifestOpposite].name} used=${budget.contactsLastMinute()}")}}

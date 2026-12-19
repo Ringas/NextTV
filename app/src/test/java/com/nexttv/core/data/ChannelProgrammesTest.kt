@@ -9,7 +9,9 @@ class ChannelProgrammesTest {
         id = "b", name = "News Live", sourceId = "alternate", url = "https://example.test/b",
     )
     private val guides = mapOf("primary" to "a.xml", "alternate" to "b.xml")
-    private val channel = mergeChannelRoutes(listOf(primary, alternate), acrossSources = true).single()
+    private val channel = primary.copy(
+        routes = listOf(primary.playbackRoutes.single(), alternate.playbackRoutes.single()),
+    )
 
     @Test
     fun combinesGapsAndKeepsHigherPriorityTimes() {

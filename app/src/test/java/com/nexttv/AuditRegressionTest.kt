@@ -9,7 +9,9 @@ class AuditRegressionTest {
  }
  @Test fun sourceNamespacesCannotCollide(){
   val text="#EXTM3U\n#EXTINF:-1 tvg-id=\"1\",News\nhttps://example.test/live"
-  assertEquals(2,mergeChannelRoutes(M3uParser.parse(text,"a").channels+M3uParser.parse(text,"b").channels).size)
+  val a=M3uParser.parse(text,"a").channels.single()
+  val b=M3uParser.parse(text,"b").channels.single()
+  assertNotEquals(a.id,b.id)
  }
  @Test fun quoteAwareDelimiterAndRelativeAddressAndHeaders(){
   val text="#EXTM3U\n#EXTINF:-1 tvg-logo=\"https://example.test/logo,a.png\",News\n#EXTVLCOPT:http-user-agent=Special TV\n#EXTVLCOPT:http-referrer=https://example.test/\nstreams/one.m3u8"

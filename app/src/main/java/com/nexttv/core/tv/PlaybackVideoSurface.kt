@@ -95,13 +95,6 @@ internal fun playerResizeMode(aspect: Int, forceSurface: Boolean = false): Int =
  else -> AspectRatioVideoLayout.RESIZE_ZOOM
 }
 
-/** Content scale for still images drawn over the video frame; live video is handled by [AspectRatioVideoLayout]. */
-internal fun playbackContentScale(aspect: Int): ContentScale = when (aspect.coerceIn(0,ASPECT_MAX)) {
- ASPECT_ORIGINAL -> ContentScale.Fit
- ASPECT_FILL -> ContentScale.FillBounds
- else -> ContentScale.Crop
-}
-
 /**
  * Places the video inside the real target frame. For 原始 the frame follows the
  * source; for 4:3 / 16:9 / 2.35:1 it is the fixed frame; for 填充 / 裁剪 it stays

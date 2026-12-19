@@ -40,9 +40,6 @@ import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.first
 import com.nexttv.observeGridDraws
 
-@Composable fun ChannelArtwork(channel:Channel,modifier:Modifier=Modifier){
- ChannelLogo(channel, modifier)
-}
 @Composable fun HomeScreen(onExit:()->Unit,onLaunchReady:(()->Unit)?=null){
  val homeCompositionCount=remember{intArrayOf(0)}
  SideEffect{homeCompositionCount[0]++}
