@@ -9,7 +9,16 @@ import android.widget.ScrollView
 import android.widget.TextView
 import com.nexttv.BuildConfig
 import com.nexttv.core.data.M3uParser
+import com.nexttv.core.data.Prefs
 import com.nexttv.core.data.RouteTopology
+import com.nexttv.resolveStream
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.runBlocking
+import java.util.concurrent.ConcurrentHashMap
 import java.io.File
 import java.net.HttpURLConnection
 import java.net.URL
@@ -30,6 +39,15 @@ import java.util.zip.GZIPInputStream
 class ClusterAuditActivity : Activity() {
 
     private val tag = "ClusterAudit"
+
+    /** cluster=只按 URL 形态分簇；resolve=真跑生产解析路径，看 302 终点把几族并回去。 */
+    private val mode by lazy { intent?.getStringExtra("mode")?.trim().orEmpty().ifBlank { "cluster" } }
+    private val cap by lazy { intent?.getStringExtra("cap")?.toIntOrNull() ?: 60 }
+    /** 并发与批间隔：网关有额度，批量探活必须能压到 1 并发 + 慢节奏。 */
+    private val conc by lazy { (intent?.getStringExtra("conc")?.toIntOrNull() ?: 3).coerceAtLeast(1) }
+    private val gap by lazy { intent?.getStringExtra("gap")?.toIntOrNull() ?: 120 }
+    /** 只探匹配这个正则的线路，方便定点验证某一段（比如纯数字短链）。 */
+    private val only by lazy { intent?.getStringExtra("only")?.trim().orEmpty() }
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -70,7 +88,12 @@ class ClusterAuditActivity : Activity() {
         val out = StringBuilder()
         out.appendLine("NextTV 线族分簇 · 设备自检")
         out.appendLine("android=${android.os.Build.VERSION.RELEASE} uriImpl=${java.net.URI::class.java.name}")
-        out.appendLine("sources=${sources.size}")
+        out.appendLine("sources=${sources.size} mode=$mode cap=$cap")
+        if (mode == "resolve") {
+            sources.forEachIndexed { index, url -> out.append(resolveOne(index, url)) }
+            emit(out.toString())
+            return out.toString()
+        }
         sources.forEachIndexed { index, url -> out.append(auditOne(index, url)) }
         out.append(auditSynthetic())
         emit(out.toString())
@@ -89,6 +112,99 @@ class ClusterAuditActivity : Activity() {
             .getOrElse { return "AUDIT[$index] $url\n  解析失败: ${it.message}\n\n".also { emit(it) } }
         val routes = parsed.channels.flatMap { it.playbackRoutes }.map { it.url }
         out.append(report(index, url, routes, "bytes=${raw.length} fetchMs=$fetchMs skipped=${parsed.skippedUnsupported} dup=${parsed.duplicates}"))
+        emit(out.toString())
+        return out.toString()
+    }
+
+    /**
+     * 第二级证据：真跑生产解析路径（[resolveStream] probe=true，内部就是播放与竞速
+     * 用的同一段代码），让 `LineFamily.noteResolved` 学到 302 终点，再看结构族收成了
+     * 几族。只跑「结构上还没被合并」的线路（族内 ≤2 条），那些才是需要终点去收敛的。
+     *
+     * 上游压力按低并发方针控制：并发 3、每批之间停 120ms、总数由 `cap` 封顶。
+     */
+    private fun resolveOne(index: Int, url: String): String {
+        val out = StringBuilder()
+        val fetched = fetchWithDeadline(url, 25_000)
+        val raw = fetched.getOrElse {
+            return "AUDIT[$index] $url\n  fetch 失败: ${it.message}\n\n".also { emit(it) }
+        }
+        val parsed = runCatching { M3uParser.parse(raw, "audit$index") }
+            .getOrElse { return "AUDIT[$index] $url\n  解析失败: ${it.message}\n\n".also { emit(it) } }
+        val allRoutes = parsed.channels.flatMap { it.playbackRoutes }.map { it.url }
+        RouteTopology.reindex(allRoutes)
+        LineFamily.reset()
+        // 先把自己这次 reindex 的结构前缀钉住：App 启动后还会用自己的频道集再 reindex 一次，
+        // 索引被换掉之后现场算 prefix 得到的就不是这份源的结果了（第一版就吃了这个亏）。
+        val prefixes = allRoutes.associateWith { RouteTopology.prefix(it) }
+        val structural = allRoutes.groupBy { prefixes.getValue(it) }
+        // 结构层已经认出来的大族（relay/proxy 这种）不用再探：它们 200 直出，探了也学不到东西。
+        val pattern = only.takeIf { it.isNotEmpty() }?.let { runCatching { Regex(it) }.getOrNull() }
+        val targets = structural.entries
+            .filter { it.value.size <= 2 }
+            .flatMap { it.value }
+            .distinct()
+            .filter { pattern == null || pattern.containsMatchIn(it) }
+            .take(cap)
+        out.appendLine("AUDIT[$index] $url")
+        out.appendLine("  routes=${allRoutes.size} 结构族=${structural.size} 待探=${targets.size}（cap=$cap，并发 $conc，间隔 ${gap}ms）")
+
+        val results = ConcurrentHashMap<String, String>()
+        val startedAt = System.currentTimeMillis()
+        runBlocking(Dispatchers.IO) {
+            targets.chunked(conc).forEach { batch ->
+                coroutineScope {
+                    batch.map { route ->
+                        async {
+                            // 必须带 App 自己的 UA：网关对没有 UA 的请求会回 200 + 一段错误正文，
+                            // 探针会把它当成「同主机直出」，第一版就这么把 51 条数字短链看错了。
+                            val outcome = runCatching {
+                                resolveStream(route, headers = mapOf("User-Agent" to Prefs.DEFAULT_UA), probe = true)
+                            }
+                            results[route] = outcome.map { it.url }.getOrElse { "ERR ${it.message}" }
+                        }
+                    }.awaitAll()
+                }
+                delay(gap.toLong())
+            }
+        }
+        val elapsed = System.currentTimeMillis() - startedAt
+        val ok = results.values.count { !it.startsWith("ERR ") }
+        out.appendLine("  探完 ${results.size} 条（${elapsed}ms，成功 $ok 失败 ${results.size - ok}）")
+        results.filterValues { it.startsWith("ERR ") }.entries.take(6).forEach {
+            out.appendLine("  失败 ${it.value} ← ${it.key}")
+        }
+
+        runCatching {
+            File(filesDir, "resolve-$index.txt").writeText(
+                results.entries.joinToString("\n") { "${it.key}\t${it.value}" },
+            )
+        }
+        val sameHost = results.count { (start, end) -> !end.startsWith("ERR ") && hostKey(start) == hostKey(end) }
+        val crossHost = results.values.count { it.startsWith("ERR ") || true } - sameHost - results.values.count { it.startsWith("ERR ") }
+        out.appendLine("  终点分布：同主机 $sameHost 条，跨主机 $crossHost 条")
+        results.filterValues { !it.startsWith("ERR ") }
+            .map { (start, end) -> hostKey(end) to (hostKey(start) == hostKey(end)) }
+            .groupBy { it }
+            .entries.sortedByDescending { it.value.size }.take(6).forEach { (key, list) ->
+                out.appendLine("  ${list.size} 条 → ${key.first}${if (key.second) "（与起点同主机，学不到上游）" else ""}")
+            }
+
+        fun familyOf(route: String): String =
+            if (LineFamily.of(route).startsWith("up:")) LineFamily.of(route) else "st:" + prefixes.getValue(route)
+        val after = allRoutes.groupBy { familyOf(it) }
+        val learned = after.entries.filter { it.key.startsWith("up:") }
+        out.appendLine("  解析后族=${after.size}（其中靠终点认定 ${learned.size} 族，覆盖 ${learned.sumOf { it.value.size }} 条）" +
+            " ${LineFamily.stats()}")
+        // 结构族 → 终点族：并了多少，是这一级的核心结论。
+        learned.sortedByDescending { it.value.size }.take(10).forEach { entry ->
+            val merged = entry.value.map { prefixes.getValue(it) }.distinct()
+            if (merged.size <= 1) return@forEach
+            out.appendLine("  ${merged.size} 个结构族 → ${entry.key}（${entry.value.size} 条）")
+        }
+        val unlearned = after.entries.filter { !it.key.startsWith("up:") }
+        out.appendLine("  仍是结构族 ${unlearned.size} 个，最大 ${unlearned.maxOfOrNull { it.value.size } ?: 0} 条")
+        out.appendLine()
         emit(out.toString())
         return out.toString()
     }
