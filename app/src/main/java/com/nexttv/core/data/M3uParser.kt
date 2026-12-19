@@ -44,6 +44,8 @@ object M3uParser {
             if (!seen.add(name to url)) { duplicates++; return }
             // 播放引擎仅支持 HTTP(S)：其余协议在导入期就跳过，避免"能导入、点了必失败"。
             if (!isPlayableUrl(url)) { skippedUnsupported++; return }
+            // 只记地址形状（主机/目录/文件名），不发请求：兜底时要靠它找同一份内容的兄弟出口。
+            com.nexttv.core.tv.SiblingMounts.learn(url)
             if (channels.size == ImportPolicy.CHANNELS) throw ImportLimitException("播放源频道/线路数量超过上限")
             channels += Channel(
                 stableChannelId(sourceId, name, entry.tvgId), name, entry.tvgId, entry.logo,

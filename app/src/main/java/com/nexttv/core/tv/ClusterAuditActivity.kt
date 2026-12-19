@@ -122,6 +122,11 @@ class ClusterAuditActivity : Activity() {
             emit(out.toString())
             return out.toString()
         }
+        if (mode == "fallback") {
+            sources.forEachIndexed { index, url -> out.append(fallbackOne(index, url)) }
+            emit(out.toString())
+            return out.toString()
+        }
         if (mode == "shape") {
             sources.forEachIndexed { index, url -> out.append(shapeOne(index, url)) }
             emit(out.toString())
@@ -205,6 +210,51 @@ class ClusterAuditActivity : Activity() {
      *
      * 选台：`-e ch <名称关键字>` 指定；不指定就挑第一个「同前缀 ≥2 条」的台。
      */
+    /**
+     * 兄弟出口兜底在设备上的真接线：拿真实源里的一个台，看「主出口判死」之后
+     * [SiblingFallback] 能不能按地址形状推出兄弟地址，以及那条地址是不是真能出清单。
+     *
+     * 只发一到两个请求（一个主出口 + 一条兄弟地址），不跑批量、不进竞速。
+     * 用法：`-e mode fallback -e ch CCTV16`。
+     */
+    private fun fallbackOne(index: Int, url: String): String {
+        val out = StringBuilder()
+        val raw = fetchWithDeadline(url, 25_000).getOrElse {
+            return "AUDIT[$index] $url\n  fetch 失败: ${it.message}\n\n".also { emit(it) }
+        }
+        val parsed = runCatching { M3uParser.parse(raw, "audit$index") }
+            .getOrElse { return "AUDIT[$index] $url\n  解析失败: ${it.message}\n\n".also { emit(it) } }
+        val pick = intent.getStringExtra("ch")?.trim().orEmpty()
+        val routes = parsed.channels
+            .filter { pick.isEmpty() || it.name.contains(pick) }
+            .flatMap { it.playbackRoutes }
+        out.appendLine("AUDIT[$index] $url")
+        out.appendLine("  pick=$pick routes=${routes.size}")
+        if (routes.isEmpty()) {
+            out.appendLine("  没有匹配的台"); out.appendLine(); return out.toString()
+        }
+        com.nexttv.SiblingFallback.reset()
+        SiblingMounts.reset()
+        routes.forEach { SiblingMounts.learn(it.url) }
+        routes.distinctBy { it.url }.take(6).forEach { route ->
+            val siblings = SiblingMounts.siblings(route.url)
+            out.appendLine("  ${route.url}")
+            out.appendLine("    isSibling=${SiblingMounts.isSibling(route.url)} 兄弟=${siblings.size} $siblings")
+            siblings.take(2).forEach { candidate ->
+                val t0 = android.os.SystemClock.uptimeMillis()
+                val resolved = runCatching {
+                    kotlinx.coroutines.runBlocking {
+                        com.nexttv.resolveStream(candidate, emptyMap(), false, probe = true)
+                    }
+                }
+                val ms = android.os.SystemClock.uptimeMillis() - t0
+                out.appendLine("    probe $candidate -> mime=${resolved.getOrNull()?.mime} ms=$ms err=${resolved.exceptionOrNull()?.message}")
+            }
+        }
+        out.appendLine()
+        return out.toString()
+    }
+
     private fun shapeOne(index: Int, url: String): String {
         val out = StringBuilder()
         val raw = fetchWithDeadline(url, 25_000).getOrElse {

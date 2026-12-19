@@ -1458,10 +1458,10 @@ class PlaybackSession(private val context:Context,initial:Channel,private val sc
   // 没有任何意义，按硬失败给足跳台额度。但它不参与 RouteHealth 判死——网关可能只是
   // 拒了一下，把线路拉进隐藏组会把好线路藏起来。
   val hopHard=definitive||unreachable
-  // cast 通道也倒了才算两条路都走不通：这时才该冷却，避免在 relay/cast 之间反复弹。
-  // playbackRoutes 里是 m3u 原地址，看不出实际播的是 cast，所以用本轮解析结果判。
-  if(tuneResolvedChannel==current.id&&tuneResolvedUrl?.let{com.nexttv.CastFallback.isCast(it)}==true)
-   com.nexttv.CastFallback.markFailed(current.id)
+  // 兄弟出口也倒了才算两条路都走不通：这时才该冷却，避免在主出口/兄弟出口之间反复弹。
+  // playbackRoutes 里是 m3u 原地址，看不出实际播的是兄弟出口，所以用本轮解析结果判。
+  if(tuneResolvedChannel==current.id&&tuneResolvedUrl?.let{com.nexttv.SiblingFallback.isSibling(it)}==true)
+   com.nexttv.SiblingFallback.markFailed(current.id)
   runCatching{android.util.Log.w("ZapStop","enter ch=${current.number} ${current.name} contacts=$tuneContacts rounds=$roundIndex definitive=$definitive unreachable=$unreachable closed=$closed serial=${serial==tuneSerial} recovering=$recovering fg=$foreground msg=${message.replace('\n',' ').take(50)}")}
   if(closed||serial!=tuneSerial||recovering||!foreground){runCatching{android.util.Log.w("ZapStop","guard-drop ch=${current.number} ${current.name} closed=$closed serial=${serial==tuneSerial} recovering=$recovering fg=$foreground")};return}
   // 设备解不出超高清是终态结论：不再按源站繁忙重试，也不自动跳台，直接把
@@ -1597,16 +1597,17 @@ class PlaybackSession(private val context:Context,initial:Channel,private val sc
   // 否则 relay 冷却期间整个台会被当成全死、直接跳台。
   fun coolingRoute(i:Int)=FamilyCooldown.cooling(LineFamily.of(failRoutes[i].url))
   while(nextRoute!=null&&(unusableRoute(nextRoute)||coolingRoute(nextRoute)))nextRoute=recovery.nextPreferSameTier(failRoutes,nextRoute)
-  // 换线换无可换，但这个台的 relay 可能只是官方 CDN 拒了网关：同名 cast 通道
-  // 往往还活着。只试一次、不进竞速、不进预热，失败了照旧走跳台。
+  // 换线换无可换，但主出口可能只是被上游拒了：同一份内容在别的目录下往往还活着。
+  // 兄弟出口由 SiblingMounts 按地址形状给（源里写明的优先），只试一次、
+  // 不进竞速、不进预热，失败了照旧走跳台。
   if(nextRoute==null){
    val dead=current.playbackRoutes.getOrNull(routeIndex)
-   val cast=dead?.let{com.nexttv.CastFallback.take(current.id,it.url)}
-   if(cast!=null){
-    val patched=current.playbackRoutes.toMutableList().also{it[routeIndex]=it[routeIndex].copy(url=cast)}
+   val sibling=dead?.let{com.nexttv.SiblingFallback.take(current.id,it.url)}
+   if(sibling!=null){
+    val patched=current.playbackRoutes.toMutableList().also{it[routeIndex]=it[routeIndex].copy(url=sibling)}
     val next=current.copy(routes=patched)
     current=next
-    runCatching{android.util.Log.i("ZapFallback","ch=${current.number} ${current.name} relay dead -> cast $cast")}
+    runCatching{android.util.Log.i("ZapFallback","ch=${current.number} ${current.name} primary dead -> sibling $sibling")}
     recovery.reset(routeIndex)
     retryJob?.cancel()
     retryJob=scope.launch{delay(300);if(!closed&&foreground&&serial==tuneSerial)attempt(next,routeIndex)}

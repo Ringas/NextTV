@@ -1,9 +1,11 @@
 package com.nexttv
 
+import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
+import org.junit.Before
 import org.junit.Test
 
 /**
@@ -17,40 +19,54 @@ class RouteFallbackTest {
     private val relay = "http://192.168.9.115:1905/relay/ysp-cctv16.m3u8"
     private val cast = "http://192.168.9.115:1905/ysp-cast/cast/ysp-cctv16.m3u8"
 
-    @Test fun relayMapsToCastChannel() {
-        assertEquals(cast, CastFallback.castUrl(relay))
-        assertTrue(CastFallback.isCast(cast))
-        assertFalse(CastFallback.isCast(relay))
-        // 已经是 cast 地址时不能再映射一次。
-        assertNull(CastFallback.castUrl(cast))
+    @Before fun warm() {
+        com.nexttv.core.tv.SiblingMounts.reset()
+        com.nexttv.SiblingFallback.reset()
+        // 订阅源里出现的目录，导入时就是这样逐条喂进 SiblingMounts 的。
+        com.nexttv.core.tv.SiblingMounts.learn(relay)
+        com.nexttv.core.tv.SiblingMounts.learn("http://192.168.9.115:1905/proxy/jstv-670.m3u8")
     }
 
-    @Test fun castStaysAvailableAcrossRepeatedTunes() {
+    @After fun cool() {
+        com.nexttv.core.tv.SiblingMounts.reset()
+        com.nexttv.SiblingFallback.reset()
+    }
+
+    @Test fun relayFindsSiblingMount() {
+        assertEquals(listOf(cast), com.nexttv.core.tv.SiblingMounts.siblings(relay))
+        assertTrue(SiblingFallback.isSibling(cast))
+        assertFalse(SiblingFallback.isSibling(relay))
+        // 兄弟关系是对称的：站在兄弟出口上看，源里的目录同样是它的兄弟候选
+        // （但那条线已经判死，调用方不会再用它）。
+        assertEquals(listOf(relay), com.nexttv.core.tv.SiblingMounts.siblings(cast))
+    }
+
+    @Test fun siblingStaysAvailableAcrossRepeatedTunes() {
         val id = "test-reuse"
-        assertEquals(cast, CastFallback.take(id, relay))
+        assertEquals(cast, SiblingFallback.take(id, relay))
         // 旧实现：take 一旦发出地址就锁 30 秒，这里第二次会拿到 null，
         // 于是「出画后立刻再切回来」只能退回 relay 再死一次。
-        assertEquals(cast, CastFallback.take(id, relay))
+        assertEquals(cast, SiblingFallback.take(id, relay))
     }
 
-    @Test fun rememberedCastIsPreferredOverRelayMapping() {
+    @Test fun rememberedSiblingIsPreferredOverDerived() {
         val id = "test-remember"
         val other = "http://192.168.9.115:1905/ysp-cast/cast/ysp-cctv16-hd.m3u8"
-        CastFallback.remember(id, other)
-        assertEquals(other, CastFallback.take(id, relay))
+        SiblingFallback.remember(id, other)
+        assertEquals(other, SiblingFallback.take(id, relay))
     }
 
-    @Test fun rememberIgnoresNonCastUrl() {
+    @Test fun rememberIgnoresPrimaryUrl() {
         val id = "test-remember-relay"
-        CastFallback.remember(id, relay)
-        assertEquals(cast, CastFallback.take(id, relay))
+        SiblingFallback.remember(id, relay)
+        assertEquals(cast, SiblingFallback.take(id, relay))
     }
 
-    @Test fun cooldownOnlyAfterCastAlsoFails() {
+    @Test fun cooldownOnlyAfterSiblingAlsoFails() {
         val id = "test-fail"
-        assertEquals(cast, CastFallback.take(id, relay))
-        CastFallback.markFailed(id)
-        assertNull(CastFallback.take(id, relay))
+        assertEquals(cast, SiblingFallback.take(id, relay))
+        SiblingFallback.markFailed(id)
+        assertNull(SiblingFallback.take(id, relay))
     }
 
     @Test fun errorBodyBeatsPlaylistSuffix() {

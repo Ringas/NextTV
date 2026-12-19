@@ -43,6 +43,9 @@ internal class PlaybackSourceFactory(
 ) {
  suspend fun create(channel:Channel,index:Int,replay:Program?=null,onPreloadHttpFailure:((Exception)->Unit)?=null):androidx.media3.exoplayer.source.MediaSource{
   val route=channel.playbackRoutes[index]
+  // 缓存里的频道不一定刚被解析过（冷启动直接读缓存），这里补一次「地址形状」登记：
+  // 兜底找兄弟出口要用它，纯字符串运算，不发请求。
+  channel.playbackRoutes.forEach{runCatching{SiblingMounts.learn(it.url)}}
   val src=app.channels.sources.firstOrNull{it.id==route.sourceId}
   val headers=playbackHeaders(src,app.prefs.defaultUserAgent,app.prefs.defaultReferer,route.headers)
   val ua=playbackUserAgent(headers,app.prefs.defaultUserAgent)
@@ -70,7 +73,7 @@ internal class PlaybackSourceFactory(
   // playbackRoutes 里存的永远是 m3u 给的原地址（relay），cast 替换只发生在这一次
   // 解析里，不会回写。所以在这里记：解析出真清单就说明这条 cast 通道是通的，
   // 下次进同一个台可以直接用，不必再撞一次 relay 的假 200。
-  if(com.nexttv.CastFallback.isCast(resolved.url))com.nexttv.CastFallback.remember(channel.id,resolved.url)
+  if(com.nexttv.SiblingFallback.isSibling(resolved.url))com.nexttv.SiblingFallback.remember(channel.id,resolved.url)
   onResolved(channel.id,resolved.url)
   if(app.prefs.httpsOnly&&!resolved.url.startsWith("https://",true))throw HttpsRequired()
   val expectedReplay=replay?.start

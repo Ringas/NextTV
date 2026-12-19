@@ -27,53 +27,53 @@ object StreamFormatGuard {
     }
 }
 /**
- * 网关里同一路央视频道有两条通道：`/relay/ysp-x.m3u8`（代理官方 CDN，官方 403
- * 时就回一句中文错误正文）和 `/ysp-cast/cast/ysp-x.m3u8`（网关转封装，官方 403
- * 时它照样出图）。官方清单只暴露了前者，所以「两条线都死了」经常是假象：实测
- * CCTV1/CCTV3/CCTV16/CCTV17 的 relay 全是 403 正文，cast 全是 200 正常清单。
+ * 兜底：一路内容在本机网关上不止一个出口时，主出口判死后换到同一个文件的其它出口。
  *
- * 兜底分两步：
- *  - [take]：relay 判死后把地址换成同名 cast，只在「换线换无可换」时用一次；
- *  - [remember]：cast 通道真的出过画就记住它，下次进这个台直接用，不再撞 relay。
+ * 「出口在哪」不写死在这个对象里，交给 [SiblingMounts] 按地址形状去找；这里只负责
+ * 记账——哪条兄弟地址真的出过画（[remember]）、哪条也失败了（[markFailed]）。
  *
- * 冷却只在 **cast 也失败** 之后才生效（[markFailed]）。之前的写法是拿到 cast
- * 地址就先锁 30 秒，于是 cast 明明已经出画、用户再按一次同一个台时拿不到兜底，
- * 只能退回 relay 再死一次，最后被判「两条线都坏」自动跳台——CCTV16 那次
- * 04:26 的闪断就是这么来的。
+ * 顺序仍然是「换线换无可换」才用一次：兄弟地址会多一次请求，宁可先试源里写明的线路。
+ * 冷却只在**兄弟地址也失败**之后才生效，否则会出现「兄弟出过画、用户再按同一个台却
+ * 拿不到兜底、退回主出口再死一次、最后被判两条线都坏自动跳台」。
  */
-object CastFallback {
+object SiblingFallback {
     private const val FAIL_COOLDOWN_MS = 30_000L
-    /** channelId → 冷却截止时间。只有 cast 通道也失败才写。 */
+    /** channelId → 冷却截止时间。只有兄弟地址也失败才写。 */
     private val cooldown = java.util.concurrent.ConcurrentHashMap<String, Long>()
-    /** channelId → 已经验证过能出画的 cast 地址。 */
+    /** channelId → 已经验证过能出画的兄弟地址。 */
     private val working = java.util.concurrent.ConcurrentHashMap<String, String>()
-    private val relay = Regex("""^(https?://[^/]+)/relay/([^/]+)\.m3u8.*$""")
 
-    internal fun castUrl(relayUrl: String): String? {
-        val m = relay.find(relayUrl) ?: return null
-        return "${m.groupValues[1]}/ysp-cast/cast/${m.groupValues[2]}.m3u8"
-    }
+    /** 这条地址是不是兜底拼出来的兄弟地址。 */
+    fun isSibling(url: String): Boolean = com.nexttv.core.tv.SiblingMounts.isSibling(url)
 
-    /** 这条地址是不是 cast 通道。 */
-    fun isCast(url: String): Boolean = url.contains("/ysp-cast/cast/")
-
-    /** cast 通道出过画：记住它，下次进这个台不必再撞一次 relay。 */
+    /** 兄弟地址出过画：记住它，下次进这个台不必再撞一次主出口。 */
     fun remember(channelId: String, url: String) {
-        if (!isCast(url)) return
+        if (!isSibling(url)) return
         working[channelId] = url
         cooldown.remove(channelId)
     }
 
-    /** cast 通道也失败了，这才是进入冷却的理由：两条路都走不通就别再弹。 */
+    /** 兄弟地址也失败了，这才是进入冷却的理由：两条路都走不通就别再弹。 */
     fun markFailed(channelId: String) {
-        // 记住的地址既然没播成，就别再当它是好的。
         working.remove(channelId)
         cooldown[channelId] = System.currentTimeMillis() + FAIL_COOLDOWN_MS
     }
 
-    fun take(channelId: String, relayUrl: String): String? {
-        if ((cooldown[channelId] ?: 0L) > System.currentTimeMillis()) return null
-        return working[channelId] ?: castUrl(relayUrl)
+    /** 这个台可以试哪些兄弟地址：验证过的优先，其次是形状推出来的。 */
+    fun alternates(channelId: String, deadUrl: String): List<String> {
+        if ((cooldown[channelId] ?: 0L) > System.currentTimeMillis()) return emptyList()
+        val remembered = working[channelId]
+        val derived = com.nexttv.core.tv.SiblingMounts.siblings(deadUrl)
+        if (remembered == null) return derived
+        return listOf(remembered) + derived.filter { it != remembered }
+    }
+
+    /** 只取第一条，给只需要一个候选的调用方。 */
+    fun take(channelId: String, deadUrl: String): String? = alternates(channelId, deadUrl).firstOrNull()
+
+    fun reset() {
+        cooldown.clear()
+        working.clear()
     }
 }
 
