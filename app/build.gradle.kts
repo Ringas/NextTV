@@ -81,6 +81,8 @@ android {
  kotlinOptions { jvmTarget = "17" }
  buildFeatures { compose = true; buildConfig = true }
  testOptions { unitTests { isIncludeAndroidResources = true; isReturnDefaultValues = true } }
+ // 临时拿一份订阅源验分族规则：-PextraSource=<地址>，见 LineFamilyAnySourceTest。
+ tasks.withType(org.gradle.api.tasks.testing.Test::class.java).configureEach { systemProperty("nexttv.extraSource", providers.gradleProperty("extraSource").getOrElse("")) }
  buildTypes {
   // Emulator images are x86 and have no ARM translator, so a debug build may add
   // x86 via -PtestAbis=x86. Release never reads testAbis: shipped packages stay
