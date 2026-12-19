@@ -107,12 +107,15 @@ internal object RouteRacer {
      * with the stream the viewer is about to watch.
      */
     /**
-     * 网关代理的转封装/切片通道是单通道串行的：实测 /ysp-cast/ 5 条并发每条都
-     * 2.93 s（排队），而 /relay/ 3 条并发各 375 ms 互不影响。所以并发预算不能只
-     * 看分辨率，必须按 URL 类别分：串行通道同一时刻只允许一条在飞。
+     * 并发预算不能只看分辨率：有些上游通道是**单通道串行**的（同一目录下并发
+     * 请求会排队，实测 5 并发每条都 2.93 s，而另一条通道 3 并发各 375 ms）。
+     *
+     * 这里不按 URL 字面认通道，而是问 [SerialChannels]：它用「同前缀单独在飞
+     * 的耗时 vs 并发在飞的耗时」自己量，量出来是排队就记成串行（详见
+     * [SerialShape]）。没量过的通道按并行处理——真串行的通道本来就要排队，
+     * 多发的这一条不会让它更慢，而误把并行通道当串行会白丢竞速能力。
      */
-    internal fun isSerial(url: String): Boolean =
-        "/ysp-cast/" in url || "/proxy/" in url
+    internal fun isSerial(url: String): Boolean = SerialChannels.isSerial(url)
 
     internal fun concurrencyFor(width: Int, height: Int): Int {
         if (width <= 0 || height <= 0) return 2
@@ -183,6 +186,16 @@ internal object RouteRacer {
             cancelActiveProbes(raceId)
             if (settled == null) runCatching {
                 android.util.Log.w("ZapRace", "window expired ${win}ms pending=${jobs.count { !it.second.isCompleted }}")
+            }
+            // 同前缀这一批的结果交给通道形状：单个能过、并发里超时（或明显变慢），
+            // 就是那条通道在排队。不同前缀的探活不参与比较。
+            batchIndexes.groupBy { prefixOf(routes[it].url) }.forEach { (prefix, idxs) ->
+                if (prefix != null && idxs.size >= 2) {
+                    val results = idxs.mapNotNull { i ->
+                        probed[i]?.let { BatchProbe(routes[i].url, it.latencyMs, it.status, it.usable) }
+                    }
+                    SerialChannels.observeBatch(prefix, results)
+                }
             }
             settled
         }

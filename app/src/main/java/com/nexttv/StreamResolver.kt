@@ -149,6 +149,7 @@ suspend fun resolveStream(url: String, headers: Map<String, String> = emptyMap()
     if (!probe && listOf(".mp4", ".ts", ".mkv", ".mp3", ".aac").any { path.endsWith(it) }) return ResolvedStream(url, null)
 
     return withContext(Dispatchers.IO) {
+        val startedAt = android.os.SystemClock.elapsedRealtime()
         var current = url
         var requestHeaders = headers.toMap()
         for (hop in 0..5) {
@@ -178,6 +179,13 @@ suspend fun resolveStream(url: String, headers: Map<String, String> = emptyMap()
                     // 跳转终点才是这条线路真正走的那一家：记下来，下次不必再按路径
                     // 猜（数字 id 全部落到同一 CDN 时，分族会自动并回去）。
                     com.nexttv.core.tv.LineFamily.noteResolved(url, current)
+                    // 单线路解析（预热 / 起播前的清单校验）本来就是一条在飞，正是
+                    // 「底速」样本。竞速侧拿它当参照，判断同一条地址被并发压着跑
+                    // 时到底慢了多少——见 SerialShape。
+                    com.nexttv.core.tv.SerialChannels.observeSolo(
+                        url,
+                        android.os.SystemClock.elapsedRealtime() - startedAt,
+                    )
                     return@withContext ResolvedStream(current, mime)
                 }
                 if (status in setOf(301, 302, 303, 307, 308)) {

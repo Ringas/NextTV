@@ -35,6 +35,13 @@ import java.util.zip.GZIPInputStream
  * ```
  * `-e src` 可重复（src / src1 / src2 …），也可以一个 extra 里用换行分隔多条。
  * 不给地址就只跑内置的异形合成源。
+ *
+ * `-e mode` 可选：
+ * - `cluster`（默认）只看 URL 形态分簇；
+ * - `resolve` 跑生产解析，看 302 终点把几族并回去；
+ * - `split` 跑出画反证的五步判定链；
+ * - `mute` 只把某一族打进冷却（`-e ms`）；
+ * - `shape` 跑两轮生产竞速，验证串行通道自测量（`-e ch 台名关键字`）。
  */
 class ClusterAuditActivity : Activity() {
 
@@ -115,6 +122,11 @@ class ClusterAuditActivity : Activity() {
             emit(out.toString())
             return out.toString()
         }
+        if (mode == "shape") {
+            sources.forEachIndexed { index, url -> out.append(shapeOne(index, url)) }
+            emit(out.toString())
+            return out.toString()
+        }
         if (mode == "resolve") {
             sources.forEachIndexed { index, url -> out.append(resolveOne(index, url)) }
             emit(out.toString())
@@ -179,6 +191,82 @@ class ClusterAuditActivity : Activity() {
         LineFamily.noteResolved(first, "http://learned.example/live/x.m3u8")
         out.appendLine("  ⑤ 已学到终点后再出画 → notePlayed=${LineFamily.notePlayed(first)}（应为 false，不覆盖终点）")
         out.appendLine("  stats=${LineFamily.stats()}")
+        out.appendLine()
+        emit(out.toString())
+        return out.toString()
+    }
+
+    /**
+     * 串行通道自测量在设备上的真接线：用真实源里的一个台，跑两轮生产竞速。
+     *
+     * - 第一轮故意用 2 并发（盖过 4K 的 1 并发上限，这是测试手段，不是生产值），
+     *   同前缀的两条线路一起在飞，给 [SerialChannels] 喂样本；
+     * - 第二轮看它有没有学到：学到就只放一条在飞，`raced=` 的批次结构会变。
+     *
+     * 选台：`-e ch <名称关键字>` 指定；不指定就挑第一个「同前缀 ≥2 条」的台。
+     */
+    private fun shapeOne(index: Int, url: String): String {
+        val out = StringBuilder()
+        val raw = fetchWithDeadline(url, 25_000).getOrElse {
+            return "AUDIT[$index] $url\n  fetch 失败: ${it.message}\n\n".also { emit(it) }
+        }
+        val parsed = runCatching { M3uParser.parse(raw, "audit$index") }
+            .getOrElse { return "AUDIT[$index] $url\n  解析失败: ${it.message}\n\n".also { emit(it) } }
+        val pick = intent.getStringExtra("ch")?.trim().orEmpty()
+        // 单份源解析出来的每个频道只有一条线路（同一台的多条线路是解析结果里的
+        // 多条同名频道，合并发生在仓库层）。这里按名字把同名线路拼回一个台，
+        // 正是 RouteRacer 在换台时看到的那份 routes。
+        val byName = parsed.channels.groupBy { it.name }.mapValues { (_, list) ->
+            list.flatMap { it.playbackRoutes }
+        }
+        val candidate = byName.entries
+            .filter { it.value.size >= 2 }
+            .map { entry ->
+                val groups = entry.value.groupBy { prefixOf(it.url) }
+                Triple(entry.key, entry.value, groups.values.maxOfOrNull { it.size } ?: 0)
+            }
+            .filter { it.third >= 2 }
+            .filter { pick.isEmpty() || it.first.contains(pick) }
+            .maxByOrNull { it.third }
+        val channelName = candidate?.first
+        val routes = candidate?.second
+        if (routes == null) return buildString {
+            appendLine("AUDIT[$index] $url")
+            appendLine("  没有「同前缀 ≥2 条」的台，测不了串行形状（pick=$pick）")
+            appendLine("  channels=${parsed.channels.size} 同名组=${byName.size}")
+            byName.entries.sortedByDescending { it.value.size }.take(6).forEach { (name, urls) ->
+                appendLine("    $name routes=${urls.size} 前缀=${urls.map { prefixOf(it.url) }.distinct()}")
+            }
+            appendLine()
+        }.also { emit(it) }
+        val app = application as com.nexttv.core.App
+        // 只比同一个目录：同前缀的两条以上线路才是「能不能并发」这个问题本身。
+        val group = routes.groupBy { prefixOf(it.url) }.maxByOrNull { it.value.size }
+        val picked = group?.value.orEmpty()
+        val prefix = group?.key
+
+        out.appendLine("AUDIT[$index] $url")
+        out.appendLine("  取样台=$channelName 前缀=$prefix routes=${picked.size}")
+        SerialChannels.reset()
+        // 先按生产路径（预热 / 起播前校验用的同一段代码）把每条线路单独跑一次，
+        // 这就是「底速」样本；之后并发跑才知道同一条地址被压慢了没有。
+        picked.forEach { route ->
+            val started = System.currentTimeMillis()
+            val ok = runCatching { runBlocking { resolveStream(route.url, probe = true) } }
+            out.appendLine("  单跑 ${route.url.substringAfterLast('/')} ${System.currentTimeMillis() - started}ms ok=${ok.isSuccess}")
+        }
+        repeat(2) { round ->
+            val started = System.currentTimeMillis()
+            val outcome = runBlocking {
+                RouteRacer.race(app, picked, picked.indices.toList(), 2)
+            }
+            val cost = System.currentTimeMillis() - started
+            out.appendLine(
+                "  第${round + 1}轮 raced=${outcome.raced} winner=${outcome.winner} cost=${cost}ms " +
+                    "timings=${outcome.timings}",
+            )
+            if (prefix != null) out.appendLine("    前缀 $prefix 串行=${SerialChannels.isSerialPrefix(prefix)}")
+        }
         out.appendLine()
         emit(out.toString())
         return out.toString()
