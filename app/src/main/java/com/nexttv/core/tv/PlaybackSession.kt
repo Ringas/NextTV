@@ -693,10 +693,13 @@ class PlaybackSession(private val context:Context,initial:Channel,private val sc
   runCatching{probe{done->if(!result.isCompleted)result.complete(done)}}
   return withTimeoutOrNull(UhdBlankGuard.PROBE_TIMEOUT_MS){result.await()}?:false
  }
- private fun markFirstFrame(target:ExoPlayer,serial:Int){if(closed||serial!=tuneSerial||rendered)return;manualPick=false;rendered=true;failureInfo=null;surfaceHasFrame=true;error="";uhdNote=null;autoHopNote=null;softNotice=null;recovering=false;quietRecovery=false;recordVideoAspect(target.videoSize.width,target.videoSize.height,target.videoSize.pixelWidthHeightRatio);quietRecovery=false;currentRoute?.let(RouteHealth::markPlaybackSuccess);RouteFailureJournal.clear(routeKey(current,routeIndex));recentFailures.clear();recoveryBudget.pause();lastVideoFormat=target.videoFormat;target.videoFormat?.let{decoderHistory.success(routeKey(current,routeIndex),it.sampleMimeType.orEmpty(),decoderName)};lastGoodRoutes[current.id]=routeKey(current,routeIndex);lastGoodAt[current.id]=android.os.SystemClock.elapsedRealtime();preloadPool.releaseBorrowed();val frameNow=android.os.SystemClock.elapsedRealtime();firstFrameAt=frameNow;firstFrameMs=frameNow-tuneStarted;RouteTiming.record(routeKey(current,routeIndex),(firstByteAt-tuneStarted).coerceAtLeast(0),firstFrameMs,true)
+ private fun markFirstFrame(target:ExoPlayer,serial:Int){if(closed||serial!=tuneSerial||rendered)return;manualPick=false;rendered=true;failureInfo=null;surfaceHasFrame=true;error="";uhdNote=null;autoHopNote=null;softNotice=null;recovering=false;quietRecovery=false;recordVideoAspect(target.videoSize.width,target.videoSize.height,target.videoSize.pixelWidthHeightRatio);quietRecovery=false;currentRoute?.let(RouteHealth::markPlaybackSuccess);currentRoute?.let{com.nexttv.CastFallback.remember(current.id,it.url)};RouteFailureJournal.clear(routeKey(current,routeIndex));recentFailures.clear();recoveryBudget.pause();lastVideoFormat=target.videoFormat;target.videoFormat?.let{decoderHistory.success(routeKey(current,routeIndex),it.sampleMimeType.orEmpty(),decoderName)};lastGoodRoutes[current.id]=routeKey(current,routeIndex);lastGoodAt[current.id]=android.os.SystemClock.elapsedRealtime();preloadPool.releaseBorrowed();val frameNow=android.os.SystemClock.elapsedRealtime();firstFrameAt=frameNow;firstFrameMs=frameNow-tuneStarted;RouteTiming.record(routeKey(current,routeIndex),(firstByteAt-tuneStarted).coerceAtLeast(0),firstFrameMs,true)
    // 「READY 已到、首帧未到」这段以前还被 loading 覆盖着，现在直接让画面接上。
    // 打点记下到底让出了多少毫秒，防止我凭感觉说"提前了"。
-   if(ready&&readyAt>0L&&readyAt<frameNow)runCatching{android.util.Log.i("ZapLoading","hold=${frameNow-readyAt}ms ch=${current.number} ${current.name}")};runCatching{android.util.Log.w("ZapStat","ch=${current.number} ${current.name} ff=$firstFrameMs pull=$startupPullMillis dec=$startupDecodeMillis hit=${if(tuneWarmHit)1 else 0} ready=${if(tuneWarmReady)1 else 0} res=${videoWidth}x${videoHeight} route=$routeIndex routeN=${current.playbackRoutes.size} pl=${if(manifestAt>tuneStarted)manifestAt-tuneStarted else -1} seg=${if(firstSegmentAt>tuneStarted)firstSegmentAt-tuneStarted else -1} hdr=${displayHdrLabel(context)} srcColor=${colorInfoLogLabel(target.videoFormat?.colorInfo)} uiDisp=${currentDisplayModeLabel(context)} pcm=${if(pcmForced)1 else 0} devpcm=${if(AudioOutputPolicy.shouldForcePcm(context))1 else 0} uhd=${if(videoPinSize!=null)1 else 0} reuse=${if(tuneReused)1 else 0}")};startUhdBlankGuard(serial);timeoutJob?.cancel();loadingJob?.cancel();loading=false;stableJob?.cancel();stableJob=scope.launch{delay(30000);if(!closed&&serial==tuneSerial&&target.isPlaying){exhausted.clear();recoveryBudget.reset();videoFailedRoutes.clear();resetAutoHopWindow();recovery.reset(routeIndex);replayRecovery.reset(replayRoutes().indexOf(routeIndex))}};warmJob?.cancel()
+   // ZapLoading hold=（「READY 早于出画多久」）已删：readyAt 在本函数之前一定是 0
+   // （tuneStarted 时清零，READY 回调在 markFirstFrame 之后才赋值），条件永假、
+   // 从未打印过。真实关系看下一行的 readyAfterFrame（恒为正，READY 晚于出画）。
+   runCatching{android.util.Log.w("ZapStat","ch=${current.number} ${current.name} ff=$firstFrameMs pull=$startupPullMillis dec=$startupDecodeMillis hit=${if(tuneWarmHit)1 else 0} ready=${if(tuneWarmReady)1 else 0} res=${videoWidth}x${videoHeight} route=$routeIndex routeN=${current.playbackRoutes.size} pl=${if(manifestAt>tuneStarted)manifestAt-tuneStarted else -1} seg=${if(firstSegmentAt>tuneStarted)firstSegmentAt-tuneStarted else -1} hdr=${displayHdrLabel(context)} srcColor=${colorInfoLogLabel(target.videoFormat?.colorInfo)} uiDisp=${currentDisplayModeLabel(context)} pcm=${if(pcmForced)1 else 0} devpcm=${if(AudioOutputPolicy.shouldForcePcm(context))1 else 0} uhd=${if(videoPinSize!=null)1 else 0} reuse=${if(tuneReused)1 else 0}")};startUhdBlankGuard(serial);timeoutJob?.cancel();loadingJob?.cancel();loading=false;stableJob?.cancel();stableJob=scope.launch{delay(30000);if(!closed&&serial==tuneSerial&&target.isPlaying){exhausted.clear();recoveryBudget.reset();videoFailedRoutes.clear();resetAutoHopWindow();recovery.reset(routeIndex);replayRecovery.reset(replayRoutes().indexOf(routeIndex))}};warmJob?.cancel()
    if(uhd){
     // 4K 稳定前一格预热都不发：只清池 + 起稳定计时，3 秒后由 startUhdSettle 拉起。
     // 稳定后仍只做清单层（warm() 传 shallowOnly=uhd），不做真播探针。
@@ -768,11 +771,11 @@ class PlaybackSession(private val context:Context,initial:Channel,private val sc
   override fun onPlayerError(e:PlaybackException){if(valid()){
    val http=generateSequence<Throwable>(e){it.cause}.take(8).filterIsInstance<androidx.media3.datasource.HttpDataSource.InvalidResponseCodeException>().firstOrNull()?.responseCode
    val routeUrl=current.playbackRoutes.getOrNull(routeIndex)?.url
-   val knownTextError=(e.errorCode==PlaybackException.ERROR_CODE_PARSING_MANIFEST_MALFORMED||e.errorCode==PlaybackException.ERROR_CODE_PARSING_CONTAINER_MALFORMED)&&
-    routeUrl!=null&&com.nexttv.StreamFormatGuard.isSuspect(routeUrl)
-   if(e.errorCode==PlaybackException.ERROR_CODE_PARSING_MANIFEST_MALFORMED||e.errorCode==PlaybackException.ERROR_CODE_PARSING_CONTAINER_MALFORMED){
-    routeUrl?.let{route->com.nexttv.StreamFormatGuard.mark(route);runCatching{android.util.Log.i("ZapResolve","ch=${current.number} ${current.name} route=${routeIndex+1} marked suspect: body was not a playlist")}}
-   }
+   // 先落 suspect 标记，再判 knownTextError：顺序反了的话第一次报错永远读不到
+   // 刚写的那条，观众看到的是通用文案，第二次重试才变成「线路返回内容异常」。
+   val malformed=e.errorCode==PlaybackException.ERROR_CODE_PARSING_MANIFEST_MALFORMED||e.errorCode==PlaybackException.ERROR_CODE_PARSING_CONTAINER_MALFORMED
+   if(malformed){routeUrl?.let{route->com.nexttv.StreamFormatGuard.mark(route);runCatching{android.util.Log.i("ZapResolve","ch=${current.number} ${current.name} route=${routeIndex+1} marked suspect: body was not a playlist")}}}
+   val knownTextError=malformed&&routeUrl!=null&&com.nexttv.StreamFormatGuard.isSuspect(routeUrl)
    val message=if(knownTextError)"线路返回内容异常，正在切换" else playbackFailureMessage(e,e.errorCode)
    // 网关忙 → 立刻给预热/竞速踩刹车，否则重试和预热会一起把它继续打满。
    if(GatewayCooldown.isGatewayBusyCode(http)){
@@ -1412,6 +1415,8 @@ class PlaybackSession(private val context:Context,initial:Channel,private val sc
   return true
  }
  private fun failed(message:String,serial:Int,definitive:Boolean=false){RouteTiming.record(routeKey(current,routeIndex),(firstByteAt-tuneStarted).coerceAtLeast(0),-1,false);
+  // cast 通道也倒了才算两条路都走不通：这时才该冷却，避免在 relay/cast 之间反复弹。
+  current.playbackRoutes.getOrNull(routeIndex)?.url?.takeIf{com.nexttv.CastFallback.isCast(it)}?.let{com.nexttv.CastFallback.markFailed(current.id)}
   if(closed||serial!=tuneSerial||recovering||!foreground)return
   // 设备解不出超高清是终态结论：不再按源站繁忙重试，也不自动跳台，直接把
   // 「该设备不支持超高清，请换台或换线路」留在屏幕上。多线路台先让 failed()
