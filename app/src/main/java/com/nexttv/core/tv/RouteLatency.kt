@@ -48,6 +48,12 @@ internal object RouteLatency {
         else -> Tone.SLOW
     }
 
+    /** 直链容器地址本身就是可播内容，没有清单头。 */
+    private fun isDirectMediaPath(url: String): Boolean {
+        val path = url.substringBefore('?').lowercase()
+        return path.endsWith(".ts") || path.endsWith(".mp4") || path.endsWith(".flv")
+    }
+
     private fun check(app: App, route: ChannelRoute): Long? {
         if (!supportsHttpPlayback(route.url)) return null
         val source = app.channels.sources.firstOrNull { it.id == route.sourceId }
@@ -76,8 +82,14 @@ internal object RouteLatency {
             val bytes = ByteArray(MAX_BYTES)
             val count = connection.inputStream.read(bytes)
             if (count <= 0) return null
-            val head = String(bytes, 0, minOf(count, MAX_BYTES), StandardCharsets.UTF_8).lowercase()
+            val raw = String(bytes, 0, minOf(count, MAX_BYTES), StandardCharsets.UTF_8)
+            val head = raw.lowercase()
             if ("<html" in head || "<!doctype" in head || "<body" in head) return null
+            // 200 之外还得看正文。网关会把上游 403 包装成 `200 + 中文告警正文`
+            // 发回来（CCTV16 的 relay 通道实测如此），这种响应 5ms 就到手；只看
+            // 状态码会把它当成「最快的线路」，排序直接把一条死路顶到第一位。
+            val trimmed = raw.trimStart('\uFEFF', ' ', '\r', '\n', '\t')
+            if (!trimmed.startsWith("#EXTM3U", ignoreCase = true) && !isDirectMediaPath(route.url)) return null
             SystemClock.elapsedRealtime() - started
         } catch (_: Exception) {
             null

@@ -216,7 +216,7 @@ internal object RouteRacer {
         Outcome(winner, racedCount, throttled, timings.toList(), probed.toMap())
     }
 
-    private fun isManifest(head: String) = "#extm3u" in head
+    private fun isManifest(head: String) = head.trimStart('\uFEFF', ' ', '\r', '\n', '\t').startsWith("#extm3u")
 
     /**
      * First variant URI of a master playlist, resolved against the playlist URL.
