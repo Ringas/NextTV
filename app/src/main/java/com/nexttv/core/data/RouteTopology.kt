@@ -35,8 +35,14 @@ object RouteTopology {
      * 的答案也会变。
      */
     fun reindex(urls: Collection<String>) {
-        val counts = HashMap<String, Int>(urls.size * MAX_DEPTH + 16)
-        urls.forEach { raw ->
+        // 先按「同一台机器上的同一个地址」去重：同一份订阅里偶尔会把同一条线路写
+        // 两遍（甚至连端口写法都不同，`zohi.tv` 与 `zohi.tv:80`）。重复次数一旦被
+        // 当成「被几条线路共用」，一个频道的独占段就会被抬成上游段，粒度跟着变。
+        val unique = LinkedHashSet<String>()
+        val seen = HashSet<String>(urls.size)
+        urls.forEach { raw -> if (seen.add(identity(raw))) unique += raw }
+        val counts = HashMap<String, Int>(unique.size * MAX_DEPTH + 16)
+        unique.forEach { raw ->
             val parsed = split(raw) ?: return@forEach
             val host = parsed.first
             val segments = parsed.second
@@ -50,7 +56,10 @@ object RouteTopology {
         shared.putAll(counts)
         // 一行诊断：真正在设备上跑起来时，「这份源被切成几族」不该只靠单测推断。
         runCatching {
-            android.util.Log.w("ZapFamily", "index routes=${urls.size} prefixes=${shared.size}")
+            android.util.Log.w(
+                "ZapFamily",
+                "index routes=${urls.size} unique=${unique.size} prefixes=${shared.size}",
+            )
         }
     }
 
@@ -78,6 +87,17 @@ object RouteTopology {
     fun size(): Int = shared.size
 
     fun reset() = shared.clear()
+
+    /** 去重用的地址身份：默认端口、大小写、首尾空白都不该让同一条线路算成两条。 */
+    private fun identity(raw: String): String {
+        val uri = runCatching { java.net.URI(raw.trim()) }.getOrNull()
+            ?: return raw.trim().lowercase()
+        val host = uri.host?.lowercase().orEmpty()
+        if (host.isBlank()) return raw.trim().lowercase()
+        val port = uri.port
+        val authority = if (port > 0 && port != 80 && port != 443) "$host:$port" else host
+        return authority + uri.path.orEmpty().lowercase() + "?" + uri.rawQuery.orEmpty()
+    }
 
     private fun split(url: String): Pair<String, List<String>>? {
         val uri = runCatching { java.net.URI(url.trim()) }.getOrNull() ?: return null

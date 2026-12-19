@@ -117,6 +117,17 @@ class RouteTopologyTest {
     }
 
     @Test
+    fun duplicateRoutesDoNotPromoteAChannelSegment() {
+        // 同一条线路写两遍（zbds 源里 zohi 就是这样）：重复不能被当成「两个频道共用」，
+        // 否则第二段会被抬成上游段，同一个上游被切成两族。
+        val a = "http://z.example/video/ch-1/index.m3u8"
+        val b = "http://z.example/video/ch-2/index.m3u8"
+        RouteTopology.reindex(listOf(a, b, a))
+        assertEquals("z.example/video", RouteTopology.prefix(a))
+        assertEquals("z.example/video", RouteTopology.prefix(b))
+    }
+
+    @Test
     fun unparsableUrlFallsIntoOther() {
         assertEquals(RouteTopology.OTHER, RouteTopology.prefix("not a url"))
         assertEquals(RouteTopology.OTHER, RouteTopology.prefix(""))
