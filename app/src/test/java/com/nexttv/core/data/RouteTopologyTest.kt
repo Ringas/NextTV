@@ -128,6 +128,42 @@ class RouteTopologyTest {
     }
 
     @Test
+    fun sharedDirectoryWinsOverUniqueChannelSegment() {
+        // 吉林台的真实形态：/<频道>/sd/live.m3u8。频道段独占，sd 被 9 条共用，
+        // 该按 sd 成族，而不是把一台 CDN 拆成 9 族。
+        RouteTopology.reindex(
+            listOf(
+                "http://s5.jlntv.cn/hn/sd/live.m3u8",
+                "http://s5.jlntv.cn/df/sd/live.m3u8",
+                "http://s5.jlntv.cn/sl/sd/live.m3u8",
+            ),
+        )
+        assertEquals("s5.jlntv.cn/sd", RouteTopology.prefix("http://s5.jlntv.cn/hn/sd/live.m3u8"))
+        assertEquals(RouteTopology.prefix("http://s5.jlntv.cn/hn/sd/live.m3u8"), RouteTopology.prefix("http://s5.jlntv.cn/sl/sd/live.m3u8"))
+        // 不同机器上同样的 sd 不许并族。
+        RouteTopology.reindex(
+            listOf(
+                "http://s5.jlntv.cn/hn/sd/live.m3u8",
+                "http://s8.jlntv.cn/df/sd/live.m3u8",
+            ),
+        )
+        assertNotEquals(
+            RouteTopology.prefix("http://s5.jlntv.cn/hn/sd/live.m3u8"),
+            RouteTopology.prefix("http://s8.jlntv.cn/df/sd/live.m3u8"),
+        )
+    }
+
+    @Test
+    fun fileNameNeverBecomesAFamily() {
+        // /<频道>/index.m3u8：后面只剩文件名，不能因为都叫 index.m3u8 就把整台并成一族。
+        RouteTopology.reindex(
+            listOf("http://n.example/ch1/index.m3u8", "http://n.example/ch2/index.m3u8"),
+        )
+        assertEquals("n.example/ch1", RouteTopology.prefix("http://n.example/ch1/index.m3u8"))
+        assertEquals("n.example/ch2", RouteTopology.prefix("http://n.example/ch2/index.m3u8"))
+    }
+
+    @Test
     fun unparsableUrlFallsIntoOther() {
         assertEquals(RouteTopology.OTHER, RouteTopology.prefix("not a url"))
         assertEquals(RouteTopology.OTHER, RouteTopology.prefix(""))

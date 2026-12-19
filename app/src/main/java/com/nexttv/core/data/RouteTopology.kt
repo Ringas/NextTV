@@ -8,7 +8,8 @@ import java.util.concurrent.ConcurrentHashMap
  * 纯数字这类具体写法，也不认任何上游名字，换一份订阅源不用改代码。
  *
  * 判据只有一条：**某个路径段被两条以上线路共用，它就是上游分组；只被这一条线路
- * 用，它就是这条频道自己的标识。**
+ * 用，它就是这条频道自己的标识。** 首段独占时会往后看一个目录段（`/<频道>/sd/
+ * live.m3u8` 的 `sd`），频道名和文件名都不会被当成上游。
  *
  *  - `gw/relay/ysp-cctv1.m3u8`：`relay` 被 81 条共用 → 分组；再下一段每条都不同
  *    → 停在 `gw/relay`。
@@ -28,6 +29,11 @@ object RouteTopology {
     /** `host/seg1[/seg2]` → 该前缀下的线路数。每次 [reindex] 整表重建。 */
     private val shared = ConcurrentHashMap<String, Int>()
 
+    /** `host//段` → 这个段在同一台机器上被几条线路当目录用（不看层数）。 */
+    private val sharedSegments = ConcurrentHashMap<String, Int>()
+
+    private const val SEGMENT_JOINER = "//"
+
     /**
      * 用当前订阅里的全部线路地址重建索引。
      *
@@ -42,6 +48,7 @@ object RouteTopology {
         val seen = HashSet<String>(urls.size)
         urls.forEach { raw -> if (seen.add(identity(raw))) unique += raw }
         val counts = HashMap<String, Int>(unique.size * MAX_DEPTH + 16)
+        val directories = HashMap<String, Int>(unique.size * 2 + 16)
         unique.forEach { raw ->
             val parsed = split(raw) ?: return@forEach
             val host = parsed.first
@@ -51,9 +58,17 @@ object RouteTopology {
                 key += "/" + segments[i]
                 counts[key] = (counts[key] ?: 0) + 1
             }
+            // 同时按「段本身」记一遍（不看它在第几层），只记目录段：最后一段是文件名，
+            // `index.m3u8` 这种名字人人都一样，拿它当上游会把整台机器并成一族。
+            for (i in 0 until segments.size - 1) {
+                val segmentKey = host + SEGMENT_JOINER + segments[i]
+                directories[segmentKey] = (directories[segmentKey] ?: 0) + 1
+            }
         }
         shared.clear()
         shared.putAll(counts)
+        sharedSegments.clear()
+        sharedSegments.putAll(directories)
         // 一行诊断：真正在设备上跑起来时，「这份源被切成几族」不该只靠单测推断。
         runCatching {
             android.util.Log.w(
@@ -75,9 +90,10 @@ object RouteTopology {
                 key = next
                 continue
             }
-            // 这一段只有自己用。首段独占仍然单独成族（不同上游可能各占一个名字），
-            // 第二段独占则退回上一级——同一家的频道本来就该归在一起。
-            if (i == 0) key = next
+            // 这一段只有自己用。首段独占时先往后看：如果后面的目录段被多个频道共用
+            // （`/<频道>/sd/live.m3u8` 里的 `sd`），那它才是上游，频道名不该成族。
+            // 看不到共用段就按老规矩：首段独占单独成族，第二段独占退回上一级。
+            if (i == 0) key = lookaheadDirectory(host, segments) ?: next
             break
         }
         return key
@@ -86,7 +102,24 @@ object RouteTopology {
     /** 索引里的前缀条数，只用于诊断日志。 */
     fun size(): Int = shared.size
 
-    fun reset() = shared.clear()
+    fun reset() {
+        shared.clear()
+        sharedSegments.clear()
+    }
+
+    /**
+     * 首段独占时往后找一个「被多个频道当目录用」的段，找到就用它当族名。
+     *
+     * 只看目录段（最后一段是文件名，`live.m3u8` / `index.m3u8` 这种人人一样，
+     * 拿它当上游会把整台机器并成一族），且只在同一台机器（host[:port]）内部比较。
+     */
+    private fun lookaheadDirectory(host: String, segments: List<String>): String? {
+        for (i in 1 until segments.size - 1) {
+            val segment = segments[i]
+            if ((sharedSegments[host + SEGMENT_JOINER + segment] ?: 0) >= 2) return "$host/$segment"
+        }
+        return null
+    }
 
     /** 去重用的地址身份：默认端口、大小写、首尾空白都不该让同一条线路算成两条。 */
     private fun identity(raw: String): String {
