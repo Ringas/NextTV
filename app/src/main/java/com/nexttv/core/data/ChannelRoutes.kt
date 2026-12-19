@@ -13,12 +13,16 @@ class RouteRecovery {
  }
 
  /**
-  * 换线路时先找同分辨率档的备线，再往下降，绝不往上跳。
+  * 换线路时的画质顺序：同档 → 降档 → 未知档 → 升档（兜底）。
   *
   * 顺序轮转的问题是：1080p 挂了可能被换到同台的 720p，而同台其实还有另一条
-  * 1080p；也可能从 720p 被"换"到 1080p，把码率抬上去，本来带宽就紧的线路更撑
-  * 不住。这里按画质分档走：同档（像素相同）→ 更低档（从高到低）→ 没有就 null。
-  * 档位未知（源没声明分辨率）时退回老的顺序轮转，别丢兜底能力。
+  * 1080p，所以先按画质分档走。但「能播」优先于「画质」：同档、降档、未知档都
+  * 没有可用备线时，宁可抬一档也要先把画面给出来——整台判死远比画质差严重。
+  * 未知档（源没声明分辨率）不参与分档比较，排在已知档之后试。
+  *
+  * 历史教训：曾把「绝不往上跳」当硬约束，结果「1080p 主线路 + 未声明备线」的
+  * 频道一条线路失败就整台判死（CCTV1 实测：route=1/2 只试了第 1 条，709 ms 后
+  * 直接跳台）。
   */
  fun nextPreferSameTier(routes:List<ChannelRoute>,current:Int):Int? {
   val cur=routes.getOrNull(current)?.routePixels?:0L
@@ -29,6 +33,16 @@ class RouteRecovery {
   }
   val lower=routes.indices.filter{i->routes[i].routePixels in 1L until cur}.sortedByDescending{routes[it].routePixels}
   for(i in lower)if(attempted.add(i))return i
+  // 备线档位未知（0）不等于"更高档"，只是源没声明：同档与降档都落空时仍要试一次，
+  // 否则「声明 1080p 的主线路 + 未声明的备线」会因一条线路失败就整台判死
+  // （CCTV1 实测：route=1/2 只试了第 1 条，709 ms 后直接跳台）。
+  for(step in 1 until routes.size){
+   val i=(current+step)%routes.size
+   if(routes[i].routePixels==0L&&attempted.add(i))return i
+  }
+  // 兜底抬档：能播优先于画质。同档、降档、未知档都没得选时，宁可上档也要出画面。
+  val higher=routes.indices.filter{i->i!=current&&routes[i].routePixels>cur}.sortedBy{routes[it].routePixels}
+  for(i in higher)if(attempted.add(i))return i
   return null
  }
 }
