@@ -34,6 +34,9 @@ object RouteTopology {
 
     private const val SEGMENT_JOINER = "//"
 
+    /** 最近一次 [reindex] 里去重后的线路条数，用来判断一个族是不是「大到没信息」。 */
+    private val totalRoutes = java.util.concurrent.atomic.AtomicInteger(0)
+
     /**
      * 用当前订阅里的全部线路地址重建索引。
      *
@@ -65,6 +68,7 @@ object RouteTopology {
                 directories[segmentKey] = (directories[segmentKey] ?: 0) + 1
             }
         }
+        totalRoutes.set(unique.size)
         shared.clear()
         shared.putAll(counts)
         sharedSegments.clear()
@@ -102,7 +106,19 @@ object RouteTopology {
     /** 索引里的前缀条数，只用于诊断日志。 */
     fun size(): Int = shared.size
 
+    /**
+     * 这个前缀下面压着多少条线路。
+     *
+     * 用来识别「结构层没分出信息」的源：整份订阅都挂在同一个共用段下时，这个前缀
+     * 会等于线路总数，那时候按它记冷却就是让全源陪跑一家上游。
+     */
+    fun sizeOf(prefix: String): Int = shared[prefix] ?: 0
+
+    /** 最近一次索引里的线路总数。 */
+    fun total(): Int = totalRoutes.get()
+
     fun reset() {
+        totalRoutes.set(0)
         shared.clear()
         sharedSegments.clear()
     }

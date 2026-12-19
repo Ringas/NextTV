@@ -33,7 +33,7 @@ internal object HopPolicy {
 
     /**
      * @param autoRecovery 总开关（RollbackFlags.AUTO_RECOVERY），关掉后一切自动恢复都不做
-     * @param autoHop 「无法播放时自动换台」开关
+     * @param autoHop 「自动换台」开关
      * @param intentionalPick 观众是从列表/侧栏明确点进来的：观众要看的是内容，
      *        这个台全坏就该跳到下一个能播的台，所以它跳过「刚换台」保护
      * @param manualPick 观众手动选了某条线路：不替观众撤销他的选择

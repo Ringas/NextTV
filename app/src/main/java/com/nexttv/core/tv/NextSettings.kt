@@ -98,7 +98,7 @@ private typealias SettingsEntry = SettingsRowData
   category=="播放"->listOf(
    SettingsEntry(START_PAGE,if(p.startLive)LIVE_PAGE else HOME_PAGE,"启动应用时进入首页，或直接播放上次观看的频道。",{edit=START_PAGE}),
    SettingsEntry("换台预加载",listOf("关闭","智能")[p.preloadMode],"提前准备相邻频道以加快换台；方向跟随你的换台习惯自动判断，连按扫台时只备前进方向以省源配额。会增加带宽占用，源受限时自动收敛。",{edit="换台预加载"}),
-   SettingsEntry("无法播放时自动换台",if(p.autoHop)"开启"else"关闭","当前频道所有线路都失败时，按最近一次换台方向跳到最近能播的频道；关闭后停在原频道并提示原因。",{p.autoHop=!p.autoHop;changed()},false),
+   SettingsEntry("自动换台",if(p.autoHop)"开启"else"关闭","当前频道播不出来时，按最近一次换台方向跳到附近能播的频道；关闭后停在原频道并提示原因。",{p.autoHop=!p.autoHop;changed()},false),
    SettingsEntry("时间显示",playerClockTitle(p.playerClockMode),"控制播放器右上角时钟的显示方式。",{edit="时间显示"}))
   category=="高级"->listOf(
    SettingsEntry(REQUEST_PARAMETERS,if(p.defaultReferer.isBlank()&&p.defaultUserAgent==com.nexttv.core.data.Prefs.DEFAULT_UA)"默认"else"自定义","统一设置 User-Agent 与 Referer；源或线路自带时优先使用。",{edit=REQUEST_PARAMETERS}),

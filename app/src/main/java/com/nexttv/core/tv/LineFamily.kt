@@ -63,6 +63,7 @@ internal object LineFamily {
             learns.incrementAndGet()
             // 必须用 w：release 里 d/i 会被剥掉，电视上的 logcat 只剩 w 以上。
             runCatching { android.util.Log.w("ZapFamily", "upstream $start -> $end") }
+            persist?.let { it(snapshot()) }
         }
     }
 
@@ -88,11 +89,35 @@ internal object LineFamily {
                 "split $prefix（同族在冷却但它出了画，判定合得太粗）total=${splits.get()}",
             )
         }
+        persist?.let { it(snapshot()) }
         return true
     }
 
     /** 拆分/学习统计，写进播放详情的诊断行。 */
     fun stats(): String = "learn=${learns.get()} split=${splits.get()} up=${upstream.size}"
+
+    /**
+     * 跨进程重启保留「硬证据」（302 终点、出画反证）。
+     *
+     * 结构层每次都能重算，但终点和出画是实测来的，重启就忘会让每次冷启动的头两台
+     * 重新踩一遍同样的坑。只留这两级，且带 TTL（见 [LineFamilyStore]）——过期结论
+     * 比没有结论更糟。
+     */
+    var persist: ((Snapshot) -> Unit)? = null
+
+    internal data class Snapshot(val upstream: Map<String, String>, val split: Set<String>)
+
+    internal fun snapshot(): Snapshot = Snapshot(HashMap(upstream), HashSet(split.keys))
+
+    internal fun restore(up: Map<String, String>, splits: Collection<String>) {
+        if (up.isNotEmpty()) {
+            upstream.clear()
+            up.entries.take(LEARN_CAP).forEach { (k, v) -> upstream[k] = v }
+        }
+        if (splits.isNotEmpty()) {
+            splits.forEach { split.putIfAbsent(it, true) }
+        }
+    }
 
     fun reset() {
         upstream.clear()
@@ -154,6 +179,12 @@ internal val FamilyCooldown = FamilyCooldowns()
  * 每切一个台都被重新探一次，永远学不到它自己说的「17 秒后再来」。
  */
 internal object UpstreamGate {
+    /** 少于这么多条的源，一个族占一半也可能只是小源，不必告警。 */
+    private const val BROAD_FAMILY_MIN_ROUTES = 40
+
+    /** 一族占到全源这么多百分比，就认为结构层没分出信息。 */
+    private const val BROAD_FAMILY_SHARE_PERCENT = 55L
+
     /**
      * 认得出来就记一笔，返回本次记录的冷却毫秒数。
      *
@@ -167,6 +198,16 @@ internal object UpstreamGate {
             return null
         }
         val ms = GatewayCooldown.upstreamCooldownMs(body) ?: return null
+        // 结构层在有些源上分不出信息：整份订阅都挂在同一个共用段下，那一族就等于全源。
+        // 这种族一扣冷却就是「一家上游忙，全源陪跑」，比不扣更糟。宁可让那几条线自己
+        // 快速失败、按接触预算收手，也不做这种全局牵连。
+        val prefix = RouteTopology.prefix(url)
+        val breadth = RouteTopology.sizeOf(prefix)
+        val total = RouteTopology.total()
+        if (prefix != RouteTopology.OTHER && total >= BROAD_FAMILY_MIN_ROUTES && breadth * 100L >= total * BROAD_FAMILY_SHARE_PERCENT) {
+            runCatching { android.util.Log.w("ZapNotice", "family-too-broad prefix=$prefix size=$breadth total=$total cooling=${ms}ms（源没有可分的信息，不记冷却）") }
+            return null
+        }
         val family = LineFamily.of(url)
         FamilyCooldown.mute(family, ms)
         // 必须用 w：release 里 v/d/i 会被 proguard 剥掉，i 打的日志在电视上看不见。
