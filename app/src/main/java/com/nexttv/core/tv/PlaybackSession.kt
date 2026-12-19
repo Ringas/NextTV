@@ -22,6 +22,8 @@ class PlaybackSession(private val context:Context,initial:Channel,private val sc
   internal const val MSG_ROUTE_SWITCHING="线路不可用，正在切换"
   internal const val MSG_ROUTE_UNAVAILABLE="此线路暂不可用，请切换其他线路"
   internal const val MSG_ALL_ROUTES_DEAD="该频道所有线路均暂不可用"
+  /** 附近可选频道所属上游都在冷却：不硬撞，等冷却过去再自己换过去。 */
+  internal const val MSG_ALL_COOLING="附近频道所属上游正在冷却，稍后自动切换"
   /** 上游额满（429/5xx）或接触预算用尽时的终态：只让人等，不让人换个台继续撞。 */
   internal const val MSG_SOURCE_BUSY="源站繁忙，请稍后重试"
   private var activeRef:java.lang.ref.WeakReference<PlaybackSession>?=null
@@ -1549,7 +1551,8 @@ class PlaybackSession(private val context:Context,initial:Channel,private val sc
    // 所以不能因为本台钱花完就拒绝跳台——否则多线路台（竞速一次记两格）反而比
    // 单线路台更难自救。软/硬跳台额度、观众正在按键、手动选线这些保护照算。
    val orderedBudget=app.channels.displayChannels
-   val jump=fallbackCandidates(current,orderedBudget).firstOrNull{it.id!=current.id&&it.id !in exhausted}
+   // 预算封顶这一支同样按线族挑：跳台换的是另一个台，不该继续撞刚拒了我们的那一簇。
+   val jump=planHop(current,orderedBudget).channel
    val hop=HopPolicy.afterBudgetExhausted(
     autoRecovery=RollbackFlags.AUTO_RECOVERY,autoHop=app.prefs.autoHop,
     intentionalPick=intentionalPick||hopChain,manualPick=manualPick,quietRecovery=quietRecovery,
@@ -1670,12 +1673,13 @@ class PlaybackSession(private val context:Context,initial:Channel,private val sc
     searchPaused=AutoRecoveryPolicy.searchPaused(autoChannelHops,ordered.size)
     null
    } else {
-    val nearby=fallbackCandidates(channel,ordered)
-    val healthy=nearby.filter{it.id!=channel.id && it.id !in exhausted}
-    // 预热结果不参与判死：自动跳台只按频道表/已试过的台筛选，不因预热失败跳过候选。
-    val next=healthy.firstOrNull()
-    android.util.Log.w("NextTVSwitch","dir=$direction size=${ordered.size} cur=${channel.name}#${channel.number} all=${app.channels.channels.size} exhausted=${exhausted.size} soft=$softChannelHops auto=$autoChannelHops definitive=$hopHard candidates=${nearby.size} healthy=${healthy.size} chosen=${next?.name}")
-    next
+    // 按线族挑，不按「下一个是哪一号」挑：紧挨着的几个台常常同属刚拒了我们
+    // 的那一簇，逐个试过去等于反复撞同一份额度。
+    val plan=planHop(channel,ordered)
+    plan.channel?.let{ch->
+     android.util.Log.w("NextTVSwitch","dir=$direction cur=${channel.name}#${channel.number} all=${app.channels.channels.size} exhausted=${exhausted.size} soft=$softChannelHops auto=$autoChannelHops definitive=$hopHard chosen=${ch.name} switched=${plan.switchedFamily} skipped=${plan.skipped.size} wait=${plan.shortestWaitMs}")
+    } ?: android.util.Log.w("NextTVSwitch","dir=$direction cur=${channel.name}#${channel.number} no-playable-family skipped=${plan.skipped.joinToString(",")} wait=${plan.shortestWaitMs}")
+    plan.channel
    }
   }else null
   if(nextChannel!=null){if(hopHard)autoChannelHops++ else softChannelHops++}
@@ -1690,7 +1694,7 @@ class PlaybackSession(private val context:Context,initial:Channel,private val sc
    if(!noHopThisTune&&browsing&&app.prefs.autoHop&&RollbackFlags.AUTO_RECOVERY){
     val orderedDefer=app.channels.displayChannels
     val waitDefer=AutoRecoveryPolicy.deferMillis(android.os.SystemClock.elapsedRealtime(),lastManualZapAt)
-    val jumpDefer=fallbackCandidates(channel,orderedDefer).firstOrNull{it.id!=channel.id&&it.id !in exhausted}
+    val jumpDefer=planHop(channel,orderedDefer).channel
     if(waitDefer!=null&&jumpDefer!=null&&AutoRecoveryPolicy.canHop(autoChannelHops,softChannelHops,hopHard,orderedDefer.size)){
      runCatching{android.util.Log.w("ZapHop","defer ch=${channel.number} ${channel.name} wait=${waitDefer}ms -> ${jumpDefer.number} ${jumpDefer.name}")}
      retryJob?.cancel()
@@ -1712,6 +1716,31 @@ class PlaybackSession(private val context:Context,initial:Channel,private val sc
       val index=preferredRoute(jumpDefer);tuneContacts=0;fallbackUsed=false;roundIndex=0;recovery.reset(index);autoHopNote=AUTO_HOP_NOTE;hopChain=true;error=""
       attempt(jumpDefer,index)
      }
+    }
+   }
+   // 附近能去的台，整台的线路都在冷却里（这一簇刚拒过我们 / 额度打满）。按线族的
+   // 意义就是「别再去撞它」：不再盲试下一个台，等这一簇歇过来再换过去。等不起
+   // （冷却太久）或没额度了就走下面的常规结论。
+   if(!noHopThisTune&&app.prefs.autoHop&&RollbackFlags.AUTO_RECOVERY){
+    val orderedCool=app.channels.displayChannels
+    val planCool=planHop(channel,orderedCool)
+    val waitCool=planCool.shortestWaitMs
+    if(planCool.channel==null&&waitCool!=null&&waitCool in 1L..25_000L&&
+     AutoRecoveryPolicy.canHop(autoChannelHops,softChannelHops,hopHard,orderedCool.size)){
+     error=MSG_ALL_COOLING
+     runCatching{android.util.Log.w("ZapHop","cooling-wait ch=${channel.number} ${channel.name} wait=${waitCool}ms skipped=${planCool.skipped.joinToString(",")}")}
+     retryJob?.cancel()
+     retryJob=scope.launch{
+      delay(waitCool+300L)
+      if(closed||serial!=tuneSerial||!foreground||!app.prefs.autoHop||error!=MSG_ALL_COOLING)return@launch
+      val target=planHop(channel,app.channels.displayChannels).channel?:return@launch
+      exhausted+=channel.id
+      if(hopHard)autoChannelHops++ else softChannelHops++
+      runCatching{android.util.Log.w("ZapHop","cooling-now ch=${channel.number} ${channel.name} -> ${target.number} ${target.name} hops=$autoChannelHops/$softChannelHops")}
+      val index=preferredRoute(target);tuneContacts=0;fallbackUsed=false;roundIndex=0;recovery.reset(index);autoHopNote=AUTO_HOP_NOTE;hopChain=true;error=""
+      attempt(target,index)
+     }
+     return
     }
    }
    // 用户看到的是「播放源服务器异常（HTTP 503）」这种技术码，但它其实只说明上游
@@ -1764,6 +1793,25 @@ class PlaybackSession(private val context:Context,initial:Channel,private val sc
   }else{
    ordered.filter{it.id!=channel.id && it.number<channel.number}.asReversed()
   }
+ }
+
+ /**
+  * 自动换台的候选挑选：按线族（管线簇）过滤，避开正在冷却/额度打满的那一簇。
+  *
+  * 顺次换台的做法是「下一个台不管属于谁，先请求了再说」，于是紧挨着的几个台
+  * 同属一簇时，每个都要先去撞一次已经拒过我们的上游。线族的用处恰恰是：知道
+  * A 簇到额度了，就直接去找 B/C 簇的台。
+  */
+ private fun planHop(from:Channel,ordered:List<Channel>):HopPlanner.Plan{
+  val nearby=fallbackCandidates(from,ordered)
+  return HopPlanner.plan(
+   candidates=nearby,
+   excluded=exhausted,
+   familyOf={ch->ch.playbackRoutes.map{LineFamily.of(it.url)}},
+   cooling={f->FamilyCooldown.cooling(f)},
+   remaining={f->FamilyCooldown.remainingMs(f)},
+   avoid=from.playbackRoutes.map{LineFamily.of(it.url)}.toSet(),
+  )
  }
  /** 触摸手势、外部回调等入口：同样只更新预览，停止后统一落台。 */
  fun zap(delta:Int) {
