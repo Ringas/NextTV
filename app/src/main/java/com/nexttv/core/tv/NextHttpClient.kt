@@ -109,6 +109,6 @@ internal object NextHttpClient {
             if (now - last < 2_000L) return
             lastLogAt[host] = now
         }
-        runCatching { Log.i(TAG, if (created) "new host=$host" else "reuse host=$host") }
+        runCatching { Log.w(TAG, if (created) "new host=$host" else "reuse host=$host") }
     }
 }
