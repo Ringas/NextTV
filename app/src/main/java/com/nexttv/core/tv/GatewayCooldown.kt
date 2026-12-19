@@ -26,6 +26,10 @@ internal object GatewayCooldown {
     fun mute(ms: Long = DEFAULT_MUTE_MS) {
         val target = SystemClock.elapsedRealtime() + ms
         if (target > until) until = target
+        // 被推回来的这一下也告诉首页预览：同理，它接着往下打只会给冷却续命。
+        // 走这里而不是让预览自己认正文，是为了让「429/503」和「自报限流」两条
+        // 来源都汇到同一个信号上。
+        PreviewGate.onThrottle()
     }
 
     fun cooling(): Boolean = SystemClock.elapsedRealtime() < until
