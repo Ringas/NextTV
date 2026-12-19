@@ -12,7 +12,7 @@ internal object RollbackFlags {
  const val PRELOAD = true
  // 1.4.12 基线把它关掉之后，「这个台所有线路都播放失败」就再也不会跳到下一个
  // 能播的台，只能停在黑屏上讲道理。选路/换线/跳台现在都有预算和连按保护
- // （AutoRecoveryPolicy：3 快跳 + 2 巡航、手动换台 1.5 s 内不跳、明确点台才跳），
- // 回滚开关没必要继续压着它。
+ // （AutoRecoveryPolicy：硬失败最多 8 跳、软失败 1 跳、手动换台 2 秒内不跳、
+ // 明确点台才跳），回滚开关没必要继续压着它。
  const val AUTO_RECOVERY = true
 }
