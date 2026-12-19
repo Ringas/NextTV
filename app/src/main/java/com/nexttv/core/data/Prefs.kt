@@ -151,6 +151,14 @@ class Prefs(context: Context) {
         set(value) = sp.edit { putInt("preload_mode",value) }
     var startLive by booleanSetting("start_live", false)
 
+    /**
+     * 当前频道所有线路都不可用时，按最近一次换台方向自动跳到最近能播的频道。
+     *
+     * 只影响「原地已经救不回来」的终态：换线、relay→cast 兜底都照旧先试。关闭
+     * 之后失败就停在原频道并如实报错，什么都不自动做。默认开启。
+     */
+    var autoHop by booleanSetting("auto_hop", true)
+
     /** 频道列表是否网格模式 */
     var showChannelLogos by booleanSetting("show_channel_logos", true)
 

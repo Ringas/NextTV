@@ -172,13 +172,9 @@ suspend fun resolveStream(url: String, headers: Map<String, String> = emptyMap()
                         if (count > 0) String(buffer, 0, count, Charsets.UTF_8) else ""
                     }
                     val mime = streamMime(current, contentType, prefix)
-                    // 网关的「不同频道数」限流也是 200，正文是一句中文告警。
-                    // 认出来就踩刹车：预热的批量请求一停，网关几秒内就恢复，
-                    // 否则越扫越坏（每次扫台都会再多撞几路）。
-                    if (mime == null && com.nexttv.core.tv.GatewayCooldown.isThrottleBody(prefix)) {
-                        com.nexttv.core.tv.GatewayCooldown.mute(com.nexttv.core.tv.GatewayCooldown.THROTTLE_MUTE_MS)
-                        runCatching { android.util.Log.i("ZapThrottle", "gateway throttle: ${prefix.take(40).replace('\n', ' ')}") }
-                    }
+                    // 网关的限流、以及「上游拒绝了我们」，都是 200 + 中文正文。认出
+                    // 来就踩刹车，否则每一次重试都在往同一个额度上撞。
+                    if (mime == null) noteGatewayRejection(current, prefix)
                     return@withContext ResolvedStream(current, mime)
                 }
                 if (status in setOf(301, 302, 303, 307, 308)) {
@@ -198,4 +194,23 @@ suspend fun resolveStream(url: String, headers: Map<String, String> = emptyMap()
         }
         throw StreamHttpStatusException(310)
     }
+}
+
+/**
+ * 网关把「自己忙」和「上游拒了我们」都包装成 200 + 中文正文，两者要分别处理：
+ *
+ *  - 「不同频道数」限流 → 是**我们**打太急，全局踩刹车（[GatewayCooldown]）；
+ *  - 「官方 CDN 刚回 403，冷却中 N 秒」/「主备 CDN 均不可用」→ 是**那一家上游**
+ *    拒了，只冷却这一条线族（[FamilyCooldown]），别家的线照常能用。
+ */
+private fun noteGatewayRejection(url: String, body: String) {
+    if (com.nexttv.core.tv.GatewayCooldown.isThrottleBody(body)) {
+        com.nexttv.core.tv.GatewayCooldown.mute(com.nexttv.core.tv.GatewayCooldown.THROTTLE_MUTE_MS)
+        runCatching { android.util.Log.i("ZapThrottle", "gateway throttle: ${body.take(40).replace('\n', ' ')}") }
+        return
+    }
+    val declared = com.nexttv.core.tv.GatewayCooldown.upstreamCooldownMs(body) ?: return
+    val family = com.nexttv.core.tv.LineFamily.of(url)
+    com.nexttv.core.tv.FamilyCooldown.mute(family, declared)
+    runCatching { android.util.Log.i("ZapNotice", "family=$family cooling=${declared}ms body=${body.take(60).replace('\n', ' ')}") }
 }

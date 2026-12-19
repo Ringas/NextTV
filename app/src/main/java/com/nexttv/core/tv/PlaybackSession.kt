@@ -1053,6 +1053,9 @@ class PlaybackSession(private val context:Context,initial:Channel,private val sc
  /** 事前竞速候选：多线路就参与，不看画质档。排序规则与单测见 [raceCandidates]。 */
  private fun preRaceCandidates(channel:Channel):List<Int> =
   raceCandidates(channel.playbackRoutes,preferredRoute(channel))
+   // 线族正在冷却的不要进竞速：网关已经说过这一家还要等，再并发打一次只是
+   // 白占一格接触预算，还会把「赢家」判给一条注定失败的线。
+   .filterNot{FamilyCooldown.cooling(LineFamily.of(channel.playbackRoutes[it].url))}
  /** 避开已被判死/被标坏的线路，按画质优先挑第一条还能试的。 */
  private fun firstNonDeadRoute(channel:Channel):Int? {
   val routes=channel.playbackRoutes
@@ -1063,8 +1066,12 @@ class PlaybackSession(private val context:Context,initial:Channel,private val sc
   }
  }
  private fun preferredRoute(channel:Channel):Int {
-  val available=channel.playbackRoutes.indices.toList()
-  if(available.isEmpty())return 0
+  val all=channel.playbackRoutes.indices.toList()
+  if(all.isEmpty())return 0
+  // 线族正在冷却的线路不选：选它只会撞一次再换，白烧一格接触预算。全都冷却时
+  // 退回原样，交给 failed() 的「等冷却」分支处理，而不是在这里假装没有线路。
+  val fresh=all.filterNot{FamilyCooldown.cooling(LineFamily.of(channel.playbackRoutes[it].url))}
+  val available=if(fresh.isEmpty())all else fresh
   // 多线路里常混着 2160p/1080p/720p：先把范围收在最高清晰度那一档，
   // 再在档内用预热/历史/竞速结果挑最快的，不能用画质换速度。
   val tier=preferredTier(channel)
@@ -1516,10 +1523,28 @@ class PlaybackSession(private val context:Context,initial:Channel,private val sc
     sameRouteJob=scope.launch{delay(1_500L);if(!closed&&serial==tuneSerial&&foreground)attempt(current,routeIndex,forceReuse=true)}
     return
    }
+   // 预算只封顶「同一个台的上游接触」。跳台换的是另一个台，接触计数随换台清零，
+   // 所以不能因为本台钱花完就拒绝跳台——否则多线路台（竞速一次记两格）反而比
+   // 单线路台更难自救。软/硬跳台额度、观众正在按键、手动选线这些保护照算。
+   val browsingBudget=!intentionalPick&&!AutoRecoveryPolicy.settledAfterManualZap(android.os.SystemClock.elapsedRealtime(),lastManualZapAt)
+   if(RollbackFlags.AUTO_RECOVERY&&app.prefs.autoHop&&!browsingBudget&&!manualPick&&!quietRecovery){
+    val orderedBudget=app.channels.displayChannels
+    if(AutoRecoveryPolicy.canHop(autoChannelHops,softChannelHops,definitive,orderedBudget.size)){
+     exhausted+=current.id
+     val jump=fallbackCandidates(current,orderedBudget).firstOrNull{it.id!=current.id&&it.id !in exhausted}
+     if(jump!=null){
+      if(definitive)autoChannelHops++ else softChannelHops++
+      runCatching{android.util.Log.w("ZapHop","budget-exhausted ch=${current.number} ${current.name} -> ${jump.number} ${jump.name} definitive=$definitive")}
+      player.pause();autoHopNote=AUTO_HOP_NOTE
+      retryJob=scope.launch{delay(300);if(!closed&&serial==tuneSerial&&foreground){error="";val index=preferredRoute(jump);tuneContacts=0;fallbackUsed=false;roundIndex=0;recovery.reset(index);attempt(jump,index)}}
+      return
+     }
+    }
+   }
    noHopThisTune=true
    player.pause()
    error=MSG_SOURCE_BUSY
-   runCatching{android.util.Log.w("ZapBudget","exhausted ch=${current.number} ${current.name} contacts=$tuneContacts cap=${StartupBudget.totalCap()}")}
+   runCatching{android.util.Log.w("ZapBudget","exhausted ch=${current.number} ${current.name} contacts=$tuneContacts cap=${StartupBudget.totalCap()} hopable=false")}
    return
   }
   stableJob?.cancel();recoveryBudget.enter(current.id)
@@ -1551,7 +1576,10 @@ class PlaybackSession(private val context:Context,initial:Channel,private val sc
   // 能让「两条线都坏」在第一次失败就直接落到跳台/报错，而不是黑屏里绕圈。
   val failRoutes=current.playbackRoutes
   fun unusableRoute(i:Int)=!RouteHealth.isAvailable(failRoutes[i])||com.nexttv.StreamFormatGuard.isSuspect(failRoutes[i].url)
-  while(nextRoute!=null&&unusableRoute(nextRoute))nextRoute=recovery.nextPreferSameTier(failRoutes,nextRoute)
+  // 「这一家上游刚说过让我们等」不等于「这条线坏了」：不选它，但也不据此判死，
+  // 否则 relay 冷却期间整个台会被当成全死、直接跳台。
+  fun coolingRoute(i:Int)=FamilyCooldown.cooling(LineFamily.of(failRoutes[i].url))
+  while(nextRoute!=null&&(unusableRoute(nextRoute)||coolingRoute(nextRoute)))nextRoute=recovery.nextPreferSameTier(failRoutes,nextRoute)
   // 换线换无可换，但这个台的 relay 可能只是官方 CDN 拒了网关：同名 cast 通道
   // 往往还活着。只试一次、不进竞速、不进预热，失败了照旧走跳台。
   if(nextRoute==null){
@@ -1568,6 +1596,23 @@ class PlaybackSession(private val context:Context,initial:Channel,private val sc
     return
    }
   }
+  // 到这里还没有候选，但可能只是「上游让我们等」而不是这个台坏了：如果还有
+  // 线路处在某一家上游的冷却期里，就等到它冷却结束再试同一条线，别急着跳台。
+  // 判据只看线族冷却，不看 GatewayCooldown（那是网关自己忙，全局的）。
+  if(nextRoute==null&&!rendered){
+   val cooling=current.playbackRoutes.indices
+    .filter{coolingRoute(it)}
+    .minByOrNull{FamilyCooldown.remainingMs(LineFamily.of(failRoutes[it].url))}
+   if(cooling!=null){
+    val wait=FamilyCooldown.remainingMs(LineFamily.of(failRoutes[cooling].url)).coerceIn(150L,20_000L)
+    quietRecovery=false;recovering=false;ready=false;loading=false
+    loadingJob?.cancel();timeoutJob?.cancel();sameRouteJob?.cancel()
+    error=MSG_SOURCE_BUSY
+    runCatching{android.util.Log.i("ZapNotice","hold ch=${current.number} ${current.name} family=${LineFamily.of(failRoutes[cooling].url)} wait=${wait}ms route=${cooling+1}/${current.playbackRoutes.size}")}
+    sameRouteJob=scope.launch{delay(wait+150L);if(!closed&&serial==tuneSerial&&foreground)attempt(current,cooling,forceReuse=true)}
+    return
+   }
+  }
   val channel=current
   var searchPaused=false
   // Auto-hop is for an idle viewer stuck on a dead channel. While the viewer is
@@ -1576,7 +1621,7 @@ class PlaybackSession(private val context:Context,initial:Channel,private val sc
   // 明确点进一个台（列表/侧栏）时，「刚换台」保护不该生效：观众要看的是内容，
   // 这个台全坏就该自动跳到下一个能播的台，而不是停在这里讲道理。
   val browsing=noHopThisTune||(!intentionalPick&&!AutoRecoveryPolicy.settledAfterManualZap(android.os.SystemClock.elapsedRealtime(),lastManualZapAt))
-  val nextChannel=if(!RollbackFlags.AUTO_RECOVERY)null else if(nextRoute==null&&!browsing){
+  val nextChannel=if(!RollbackFlags.AUTO_RECOVERY||!app.prefs.autoHop)null else if(nextRoute==null&&!browsing){
    exhausted+=channel.id
    // Keep the failing channel at its original position. Appending it to the
    // visible list put it last, so a forward search had no candidate after it.

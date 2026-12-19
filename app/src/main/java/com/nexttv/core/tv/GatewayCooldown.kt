@@ -52,6 +52,36 @@ internal object GatewayCooldown {
      */
     fun isThrottleBody(body: String): Boolean = THROTTLE_MARKERS.any { body.contains(it) }
 
+    /**
+     * 网关把「上游拒绝了我们」也包装成 200 + 中文正文，正文里往往带着它自己算好的
+     * 冷却时长。2026-12-19 在 192.168.9.115:1905 实测到两种：
+     *
+     *  - `CCTV1综合链接请求失败：官方 CDN 刚回 403（疑似限流），冷却中，17 秒后再向官方请求`
+     *  - `CCTV2财经链接请求失败：主、备用 CDN 均不可用（live-dtocnc-cdn.ysp.cc…）`
+     *
+     * 前一种尊重它给的秒数；后一种没有秒数，按 [UPSTREAM_DEAD_MUTE_MS] 估。返回
+     * null 表示这不是我们认得的对外告警。注意这里只算「该族冷却多久」，具体冷
+     * 却哪一族由调用方按 URL 判定（见 LineFamily）。
+     */
+    fun upstreamCooldownMs(body: String): Long? {
+        COOLING_SECONDS.find(body)?.groupValues?.getOrNull(1)?.toLongOrNull()?.let { sec ->
+            return (sec * 1_000L).coerceIn(MIN_UPSTREAM_MUTE_MS, MAX_UPSTREAM_MUTE_MS)
+        }
+        return if (body.contains(UPSTREAM_DEAD_MARKER)) UPSTREAM_DEAD_MUTE_MS else null
+    }
+
     // 实测这段告警正文是 UTF-8（不是 GBK），所以按字符串判就够，不必再解字节。
     private val THROTTLE_MARKERS = listOf("疑似播放器批量探测", "已暂停解析")
+
+    /** 「冷却中，17 秒后再向官方请求」——只认秒数，前面的措辞可能随上游变化。 */
+    private val COOLING_SECONDS = Regex("""冷却中[，,]\s*(\d+)\s*秒""")
+
+    private const val UPSTREAM_DEAD_MARKER = "主、备用 CDN 均不可用"
+
+    /** 上游自报的冷却可能很短，短到没有意义；也可能很长，长到该换线而不是干等。 */
+    private const val MIN_UPSTREAM_MUTE_MS = 3_000L
+    private const val MAX_UPSTREAM_MUTE_MS = 60_000L
+
+    /** 主备 CDN 都不可用，网关不给秒数，按这条线的历史恢复时间取个保守值。 */
+    private const val UPSTREAM_DEAD_MUTE_MS = 15_000L
 }
