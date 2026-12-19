@@ -121,19 +121,39 @@ object RouteTopology {
         return null
     }
 
-    /** 去重用的地址身份：默认端口、大小写、首尾空白都不该让同一条线路算成两条。 */
+    /**
+     * 拿去重的地址身份：**只看机器和路径**，问号后面的参数不算。
+     *
+     * 同一个频道常常在源里写两遍、只在 `?zhebd` 这类参数上不同（实测 `jwcdnqx` 就是
+     * 这样）。参数不影响「这一段被几条线路共用」的判断，算进去反而会把一个频道抬成
+     * 上游段，把同一台机器切成两族。
+     */
     private fun identity(raw: String): String {
-        val uri = runCatching { java.net.URI(raw.trim()) }.getOrNull()
-            ?: return raw.trim().lowercase()
+        val uri = parse(raw) ?: return clean(raw).lowercase()
         val host = uri.host?.lowercase().orEmpty()
-        if (host.isBlank()) return raw.trim().lowercase()
+        if (host.isBlank()) return clean(raw).lowercase()
         val port = uri.port
         val authority = if (port > 0 && port != 80 && port != 443) "$host:$port" else host
-        return authority + uri.path.orEmpty().lowercase() + "?" + uri.rawQuery.orEmpty()
+        return authority + uri.path.orEmpty().lowercase()
     }
 
+    /**
+     * 源里的脏行：末尾多一个引号、粘着 `|User-Agent=…` 这类播放器参数、`#` 后面跟
+     * 一长串东西（实测有行把三个地址用 `#` 串在一起）。分族只关心机器和路径，这些
+     * 都不该让一条线路掉进 `other`；片断本来也不发给服务器，剪掉不影响播放键。
+     */
+    private fun clean(raw: String): String {
+        var text = raw.trim()
+        text = text.substringBefore('|')
+        text = text.substringBefore('#')
+        text = text.trim().trimEnd('"', '\'', ',', ';', '】', '」')
+        return text
+    }
+
+    private fun parse(raw: String) = runCatching { java.net.URI(clean(raw)) }.getOrNull()
+
     private fun split(url: String): Pair<String, List<String>>? {
-        val uri = runCatching { java.net.URI(url.trim()) }.getOrNull() ?: return null
+        val uri = parse(url) ?: return null
         val name = uri.host?.lowercase()?.takeIf { it.isNotBlank() } ?: return null
         // 端口也是同一家的一部分：同一个网关在 :1905 和 :8787 上是两套上游，
         // 拿掉端口会把它们并成一家。

@@ -45,8 +45,9 @@ class LineFamilyAnySourceTest {
         families.entries.sortedByDescending { it.value.size }.take(12).forEach {
             println("SRC   ${it.value.size} 条 → ${it.key}")
         }
-        perHost.filter { it.value > 1 }.entries.sortedByDescending { it.value }.take(6).forEach {
-            println("SRC 拆开 ${it.key}: ${it.value} 族")
+        perHost.filter { it.value > 1 }.entries.sortedByDescending { it.value }.take(6).forEach { entry ->
+            val keys = routes.filter { hostKey(it) == entry.key }.map { RouteTopology.prefix(it) }.distinct()
+            println("SRC 拆开 ${entry.key}: ${entry.value} 族 → ${keys.joinToString(" | ")}")
         }
 
         // 硬伤只有一个：不同 host 的线路绝不能落进同一族（族键以 host 开头，天然成立，

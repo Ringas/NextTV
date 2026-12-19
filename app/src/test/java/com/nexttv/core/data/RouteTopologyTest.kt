@@ -154,6 +154,38 @@ class RouteTopologyTest {
     }
 
     @Test
+    fun queryVariantsCountAsOneRoute() {
+        // 同一频道写两遍、只在 ?zhebd 这种参数上不同（zhi35 源里 jwcdnqx 如此）：
+        // 参数不该让它变成「被两条共用的目录段」。
+        RouteTopology.reindex(
+            listOf(
+                "https://h.example/live/clzhpd/1500k/x.m3u8",
+                "https://h.example/live/clzhpd/1500k/x.m3u8?zhebd",
+                "https://h.example/live/rqtv1/1500k/x.m3u8",
+            ),
+        )
+        assertEquals("h.example/live", RouteTopology.prefix("https://h.example/live/clzhpd/1500k/x.m3u8"))
+        assertEquals("h.example/live", RouteTopology.prefix("https://h.example/live/rqtv1/1500k/x.m3u8"))
+    }
+
+    @Test
+    fun dirtyLineStillParses() {
+        // zhi35 源里真实存在的一行：末尾多一个引号。它和正常那行必须落进同一族，
+        // 不能因为引号解析失败掉进 other，也不能把共用的 live 段打断。
+        val dirty = "http://x.example/live/ch1/sd/live.m3u8?param\""
+        val normal = "http://x.example/live/ch2/sd/live.m3u8?param"
+        RouteTopology.reindex(listOf(dirty, normal))
+        assertEquals("x.example/live", RouteTopology.prefix(dirty))
+        assertEquals("x.example/live", RouteTopology.prefix(normal))
+        assertEquals("x.example/live", RouteTopology.prefix("http://x.example/live/ch3/sd/live.m3u8?a=1|User-Agent=okhttp"))
+        // 实测还有一行把三个地址用 # 串在一起，两个 # 让 URI 直接解析失败。
+        assertEquals(
+            "x.example/live",
+            RouteTopology.prefix("http://x.example/live/ch4/sd/live.m3u8#http://x.example/live/ch4/sd/live.m3u8#http://x.example/live/ch5/sd/live.m3u8"),
+        )
+    }
+
+    @Test
     fun fileNameNeverBecomesAFamily() {
         // /<频道>/index.m3u8：后面只剩文件名，不能因为都叫 index.m3u8 就把整台并成一族。
         RouteTopology.reindex(
