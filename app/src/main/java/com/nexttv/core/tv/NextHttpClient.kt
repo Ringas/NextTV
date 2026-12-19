@@ -99,14 +99,28 @@ internal object NextHttpClient {
      */
     fun client(
         followSslRedirects: Boolean = true,
-        connectTimeoutMs: Int = 8_000,
+        connectTimeoutMs: Int = MAX_CONNECT_TIMEOUT_MS,
         readTimeoutMs: Int = 15_000,
     ): OkHttpClient = base(followSslRedirects).newBuilder()
         // newBuilder 共享同一个 ConnectionPool 和 dispatcher，只有超时不同：
         // 预热用 6/8 秒，播放用 8/15 秒，池子还是那一个，连接才复用得上。
-        .connectTimeout(connectTimeoutMs.toLong(), TimeUnit.MILLISECONDS)
+        // 建连封顶见 MAX_CONNECT_TIMEOUT_MS 的注释。
+        .connectTimeout(connectTimeoutMs.coerceAtMost(MAX_CONNECT_TIMEOUT_MS).toLong(), TimeUnit.MILLISECONDS)
         .readTimeout(readTimeoutMs.toLong(), TimeUnit.MILLISECONDS)
         .build()
+
+    /**
+     * 建连超时封顶 3 秒。
+     *
+     * `connectTimeout` 只覆盖 TCP 三次握手，不含 TLS 握手（那归 readTimeout）。
+     * 实测源里 18 个 https 域名、所有可达地址的建连最长 47 ms，3 秒是 60 倍余量，
+     * 误杀正常源的概率极低。
+     *
+     * 收短的目的是让**死地址快速失败**：`cdn.qd.je` 有 1/5 概率解析出
+     * `199.96.63.75` 这个不通的地址，OkHttp 的 RouteSelector 又只按序串行试，
+     * 原来的 8 秒会把一次换台拖成 8 秒黑洞，降到 3 秒后同样的坏运气只花 3 秒。
+     */
+    private const val MAX_CONNECT_TIMEOUT_MS = 3_000
 
     private fun base(followSslRedirects: Boolean): OkHttpClient =
         if (followSslRedirects) lax ?: synchronized(this) {
