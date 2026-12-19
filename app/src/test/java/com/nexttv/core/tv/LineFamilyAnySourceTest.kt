@@ -30,7 +30,16 @@ class LineFamilyAnySourceTest {
         val text = fetch(source)
         assumeTrue("订阅拉不下来：$source", text != null)
 
-        val routes = text!!.lineSequence().map { it.trim() }.filter { it.startsWith("http") }.toList()
+        // 生产口径是 M3uParser：先剥 `|User-Agent=…` 这类请求头，再按流地址去重。
+        // 这里照同一口径数，否则真机（294 条）和这个测试（308 条）对不上，
+        // 「同一个源两个数字」会让人误以为规则不稳定。
+        val routes = text!!.lineSequence().map { it.trim() }
+            .map { it.substringBefore('|').trim() }
+            .filter { it.startsWith("http") }
+            // 去重按生产用的「地址指纹」：会抹掉 token/ts 这类易变参数，所以比原样去重
+            // 多命中几条——真机上 dup=14 / 294 条就是这么来的。
+            .distinctBy { com.nexttv.core.data.ChannelIdentity.urlFingerprint(it).ifEmpty { it } }
+            .toList()
         assertTrue("这份源没有线路：$source", routes.size > 0)
 
         RouteTopology.reindex(routes)
