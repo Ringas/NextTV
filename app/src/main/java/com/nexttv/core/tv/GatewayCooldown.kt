@@ -50,7 +50,10 @@ internal object GatewayCooldown {
      * 也就是说：预热本身安全，**用户快速连按扫台**才是触发源，而扫台时每个台
      * 都表现为「起播失败 → 播放异常 → 跳台」，越扫越坏。
      */
-    fun isThrottleBody(body: String): Boolean = THROTTLE_MARKERS.any { body.contains(it) }
+    fun isThrottleBody(body: String): Boolean {
+        val lower = body.lowercase()
+        return THROTTLE_MARKERS.any { lower.contains(it) }
+    }
 
     /**
      * 网关把「上游拒绝了我们」也包装成 200 + 中文正文，正文里往往带着它自己算好的
@@ -62,16 +65,30 @@ internal object GatewayCooldown {
      * 前一种尊重它给的秒数；后一种没有秒数，按 [UPSTREAM_DEAD_MUTE_MS] 估。返回
      * null 表示这不是我们认得的对外告警。注意这里只算「该族冷却多久」，具体冷
      * 却哪一族由调用方按 URL 判定（见 LineFamily）。
+     *
+     * 措辞是随上游变的，所以最后留了一条**不认措辞**的兜底：调用方只在「正文确实
+     * 不是播放列表」时才进来问，那么无论它写中文、英文还是吐一张 HTML 错误页，
+     * 结论都一样——这一家现在不给我们。换个订阅源也照样成立。
      */
     fun upstreamCooldownMs(body: String): Long? {
+        // 我们自己的批量探测被拦，是全局闸门的事，不是某一家上游坏了。
+        if (isThrottleBody(body)) return null
         COOLING_SECONDS.find(body)?.groupValues?.getOrNull(1)?.toLongOrNull()?.let { sec ->
             return (sec * 1_000L).coerceIn(MIN_UPSTREAM_MUTE_MS, MAX_UPSTREAM_MUTE_MS)
         }
-        return if (body.contains(UPSTREAM_DEAD_MARKER)) UPSTREAM_DEAD_MUTE_MS else null
+        return when {
+            body.contains(UPSTREAM_DEAD_MARKER) -> UPSTREAM_DEAD_MUTE_MS
+            body.isBlank() -> null
+            else -> UNRECOGNIZED_MUTE_MS
+        }
     }
 
     // 实测这段告警正文是 UTF-8（不是 GBK），所以按字符串判就够，不必再解字节。
-    private val THROTTLE_MARKERS = listOf("疑似播放器批量探测", "已暂停解析")
+    // 英文/HTML 网关的自报限流也算进来：认出来就走全局闸门，别当某一家坏了。
+    private val THROTTLE_MARKERS = listOf(
+        "疑似播放器批量探测", "已暂停解析",
+        "rate limit", "too many requests", "throttl", "slow down",
+    )
 
     /** 「冷却中，17 秒后再向官方请求」——只认秒数，前面的措辞可能随上游变化。 */
     private val COOLING_SECONDS = Regex("""冷却中[，,]\s*(\d+)\s*秒""")
@@ -84,4 +101,10 @@ internal object GatewayCooldown {
 
     /** 主备 CDN 都不可用，网关不给秒数，按这条线的历史恢复时间取个保守值。 */
     private const val UPSTREAM_DEAD_MUTE_MS = 15_000L
+
+    /**
+     * 认不出措辞时的保守冷却：比正常恢复（≤4 s）留一点余量，又不至于把一次抖动
+     * 放大成一分钟。自辩机会在 [FamilyCooldowns] 过期后自动给回来。
+     */
+    private const val UNRECOGNIZED_MUTE_MS = 8_000L
 }

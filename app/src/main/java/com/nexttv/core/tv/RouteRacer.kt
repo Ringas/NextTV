@@ -351,6 +351,9 @@ internal object RouteRacer {
                 ?: return Probe(null, SystemClock.elapsedRealtime() - started, false)
             connection = opened.first
             val finalUrl = opened.second
+            // 探活本来就在跟跳，顺手把终点交给分族：数字 id 这类线路真正走哪一家，
+            // 只有跟到终点才知道，路径上看不出来。
+            LineFamily.noteResolved(route.url, finalUrl)
             val status = connection.responseCode
             val latency = SystemClock.elapsedRealtime() - started
             // 非 2xx：只有地址失效/被拒（401/403/404/410）是硬错误，才判死。
@@ -387,6 +390,9 @@ internal object RouteRacer {
             if (usable) {
                 com.nexttv.core.data.RouteHealth.markProbeSuccess(route)
                 com.nexttv.StreamFormatGuard.clear(route.url)
+                // 探针验到能播也是一次「出画证据」：如果这一族正被冷却，说明冷
+                // 却扣错了对象，交给分族去把这个前缀拆出来。
+                LineFamily.notePlayed(route.url)
             } else if (definitive) {
                 // 只有真·格式无效（JSON/HTML 错误页、二级清单不是播放列表）才判死；
                 // RouteHealth 只记 10 分钟且不落盘，StreamFormatGuard 同样 10 分钟。

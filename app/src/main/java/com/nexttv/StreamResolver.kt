@@ -175,6 +175,9 @@ suspend fun resolveStream(url: String, headers: Map<String, String> = emptyMap()
                     // 网关的限流、以及「上游拒绝了我们」，都是 200 + 中文正文。认出
                     // 来就踩刹车，否则每一次重试都在往同一个额度上撞。
                     if (mime == null) noteGatewayRejection(current, prefix)
+                    // 跳转终点才是这条线路真正走的那一家：记下来，下次不必再按路径
+                    // 猜（数字 id 全部落到同一 CDN 时，分族会自动并回去）。
+                    com.nexttv.core.tv.LineFamily.noteResolved(url, current)
                     return@withContext ResolvedStream(current, mime)
                 }
                 if (status in setOf(301, 302, 303, 307, 308)) {

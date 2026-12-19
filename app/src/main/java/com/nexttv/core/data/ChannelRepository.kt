@@ -283,6 +283,12 @@ class ChannelRepository(private val context: Context, private val prefs: Prefs) 
         val filtered = plan.channels.mapIndexed { i, c -> c.copy(number = i + 1) }
 
         channels = filtered
+        // 上游分族只看 URL 形态（哪一段被多条线路共用），所以线路集合一变就得重算：
+        // 新增/停用源、合并、删除都会走到这里。放在这里而不是播放时算，是因为只有
+        // 拿到全部线路才分得清「这一段是上游分组」还是「这条频道的标识」。
+        RouteTopology.reindex(
+            filtered.asSequence().flatMap { it.playbackRoutes.asSequence() }.map { it.url }.toList(),
+        )
         val ordered = LinkedHashSet<String>()
         filtered.forEach { ordered.add(it.groupName) }
         val head = ordered.filter { it != M3uParser.GROUP_4K }

@@ -1,0 +1,91 @@
+// SPDX-License-Identifier: GPL-3.0-only
+package com.nexttv.core.data
+
+import java.util.concurrent.ConcurrentHashMap
+
+/**
+ * 线路的「同一条上游」归属，**只由订阅自身的 URL 形态推出来**，不认 relay / proxy /
+ * 纯数字这类具体写法，也不认任何上游名字，换一份订阅源不用改代码。
+ *
+ * 判据只有一条：**某个路径段被两条以上线路共用，它就是上游分组；只被这一条线路
+ * 用，它就是这条频道自己的标识。**
+ *
+ *  - `gw/relay/ysp-cctv1.m3u8`：`relay` 被 81 条共用 → 分组；再下一段每条都不同
+ *    → 停在 `gw/relay`。
+ *  - `gw/608807420`：这一段只有它自己用 → 先单独成族；如果它和另外 53 个 id 其实
+ *    是同一家（实测都 302 到 `gslbmgsplive.miguvideo.com`），运行时会由 302 终点
+ *    自动并回一族，见 [com.nexttv.core.tv.LineFamily]。
+ *
+ * 取舍是「宁可分细、不要分粗」：分粗了会把还能播的线路一起跳过，观众看到的是
+ * 「这个台全死了」；分细了最坏是多撞一次上游，代价只是一次快速失败。
+ */
+object RouteTopology {
+    const val OTHER = "other"
+
+    /** 一个族最多带两段路径；再往下就是频道自己的节目名，不该进族名。 */
+    private const val MAX_DEPTH = 2
+
+    /** `host/seg1[/seg2]` → 该前缀下的线路数。每次 [reindex] 整表重建。 */
+    private val shared = ConcurrentHashMap<String, Int>()
+
+    /**
+     * 用当前订阅里的全部线路地址重建索引。
+     *
+     * 频道刷新、合并、启停之后都要重来一遍：线路集合变了，「这一段是不是被共用」
+     * 的答案也会变。
+     */
+    fun reindex(urls: Collection<String>) {
+        val counts = HashMap<String, Int>(urls.size * MAX_DEPTH + 16)
+        urls.forEach { raw ->
+            val parsed = split(raw) ?: return@forEach
+            val host = parsed.first
+            val segments = parsed.second
+            var key = host
+            for (i in 0 until minOf(segments.size, MAX_DEPTH)) {
+                key += "/" + segments[i]
+                counts[key] = (counts[key] ?: 0) + 1
+            }
+        }
+        shared.clear()
+        shared.putAll(counts)
+    }
+
+    /** 这条线路属于哪个上游族。索引没建过时也能用，只是会更细。 */
+    fun prefix(url: String): String {
+        val parsed = split(url) ?: return OTHER
+        val host = parsed.first
+        val segments = parsed.second
+        var key = host
+        for (i in 0 until minOf(segments.size, MAX_DEPTH)) {
+            val next = key + "/" + segments[i]
+            if ((shared[next] ?: 0) >= 2) {
+                key = next
+                continue
+            }
+            // 这一段只有自己用。首段独占仍然单独成族（不同上游可能各占一个名字），
+            // 第二段独占则退回上一级——同一家的频道本来就该归在一起。
+            if (i == 0) key = next
+            break
+        }
+        return key
+    }
+
+    /** 索引里的前缀条数，只用于诊断日志。 */
+    fun size(): Int = shared.size
+
+    fun reset() = shared.clear()
+
+    private fun split(url: String): Pair<String, List<String>>? {
+        val uri = runCatching { java.net.URI(url.trim()) }.getOrNull() ?: return null
+        val name = uri.host?.lowercase()?.takeIf { it.isNotBlank() } ?: return null
+        // 端口也是同一家的一部分：同一个网关在 :1905 和 :8787 上是两套上游，
+        // 拿掉端口会把它们并成一家。
+        val port = uri.port
+        val host = if (port > 0 && port != 80 && port != 443) "$name:$port" else name
+        val segments = uri.path.orEmpty()
+            .split('/')
+            .filter { it.isNotEmpty() }
+            .map { it.lowercase() }
+        return host to segments
+    }
+}

@@ -2,44 +2,109 @@
 package com.nexttv.core.tv
 
 import android.os.SystemClock
+import com.nexttv.core.data.RouteTopology
 import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.atomic.AtomicLong
 
 /**
- * 上游「线」的归属。
+ * 上游「线」的归属：同一个额度下面挂着的那些线路算一族。
  *
- * 1905 网关把几家上游包装成同一个 host 下的不同路径，光看域名分不开，看路径才分得
- * 干净（2026-12-19 实测 interface.m3u 227 条线路、156 个频道）：
- *  - `/relay/…`   央视频官方 ysp CDN，转封装成 HLS
- *  - `/<纯数字>`  咪咕等原始短链，302 跳到 miguvideo 边缘节点
- *  - `/proxy/…`   各地卫视代理
+ * 这里不认任何具体写法（relay / proxy / 纯数字），族是**三级证据**叠出来的：
  *
- * 三家的限流互不相干：relay 撞 ysp 的 403 时，咪咕那条照样能播。直连第三方域名的
- * 线路按 host 本身分族，同域共用一套额度。
+ *  1. **结构**（[RouteTopology]）：某个路径段被多条线路共用 → 它是上游分组；
+ *     只被这一条用 → 它是频道自己的标识。换订阅源自动重算。
+ *  2. **302 终点**（[noteResolved]）：手动跟跳时我们看到线路真正落到哪个主机，
+ *     那才是「哪一家」。实测 1905 的 54 个纯数字 id 全部落到
+ *     `gslbmgsplive.miguvideo.com`，于是 54 个结构族会自己并回一家；relay /
+ *     proxy 是 200 直出、没有跳转，就保持结构分族。
+ *  3. **出画反证**（[notePlayed]）：某族正在冷却，同族却有线路出了画，说明这一族
+ *     被合得太粗——把这个结构前缀单独拆出来，之后不再陪跑。
+ *
+ * 三级的顺序就是「越往后越硬」：终点比猜测硬，出画比终点硬。全部只在本进程内
+ * 生效，重启后重新学，不留过期结论。
  */
 internal object LineFamily {
-    const val RELAY = "gw-relay"
-    const val NUMERIC = "gw-id"
-    const val PROXY = "gw-proxy"
-    const val OTHER = "other"
+    const val OTHER = RouteTopology.OTHER
 
+    /** 学到的条目上限。订阅几千条时也只是内存里几个 KB，超了整表清空重学。 */
+    private const val LEARN_CAP = 2048
+
+    /** 线路地址 → 302 终点主机。key 用原地址，连带 query 一起，避免同路径不同源串台。 */
+    private val upstream = ConcurrentHashMap<String, String>()
+
+    /** 结构前缀 → true。被「出画反证」拆出来的族，永久优先于结构推断。 */
+    private val split = ConcurrentHashMap<String, Boolean>()
+
+    private val learns = AtomicLong()
+    private val splits = AtomicLong()
+
+    /** 这条线路算哪一族。 */
     fun of(url: String): String {
-        val uri = runCatching { java.net.URI(url) }.getOrNull() ?: return OTHER
-        val path = uri.path.orEmpty()
-        val host = uri.host.orEmpty()
-        val trimmed = path.trim('/')
-        val head = trimmed.substringBefore('/').lowercase()
-        return when {
-            path.startsWith("/relay/", true) -> RELAY
-            path.startsWith("/proxy/", true) -> PROXY
-            trimmed.isNotEmpty() && trimmed.all { it.isDigit() } -> NUMERIC
-            host.isBlank() -> OTHER
-            head.isBlank() -> host.lowercase()
-            // 同一个 host 下的不同首段往往是不同上游：1905 网关的 /hnntv-13、
-            // /fengshows-info.flv、/iqilu-sdtv 各走各的 CDN，只按 host 分族会把
-            // 它们串成一家，一家被拒就连坐另外几家——那正是这套机制要避免的事。
-            else -> host.lowercase() + "/" + head
+        upstream[url.trim()]?.let { return "up:$it" }
+        val prefix = RouteTopology.prefix(url)
+        if (prefix == OTHER) return OTHER
+        if (split.containsKey(prefix)) return "sp:$prefix"
+        return structured(prefix)
+    }
+
+    /**
+     * 记录一条线路跳转后的真实主机。
+     *
+     * 同主机内的路径改写不算上游信息，没有学习价值；跨主机才说明「这一条实际走的
+     * 是哪一家」，那正是分族要的答案。
+     */
+    fun noteResolved(startUrl: String, finalUrl: String) {
+        val start = hostOf(startUrl) ?: return
+        val end = hostOf(finalUrl) ?: return
+        if (start == end) return
+        if (upstream.size > LEARN_CAP) upstream.clear()
+        val key = startUrl.trim()
+        if (upstream.put(key, end) == null) {
+            learns.incrementAndGet()
+            // 必须用 w：release 里 d/i 会被剥掉，电视上的 logcat 只剩 w 以上。
+            runCatching { android.util.Log.w("ZapFamily", "upstream $start -> $end") }
         }
     }
+
+    /**
+     * 一条线路出画了（首帧或探针验到清单）。
+     *
+     * 如果它所在的族此刻正在冷却，说明冷却扣在了不该扣的头上：这条前缀不属于那
+     * 一家。把它拆成独立族并记账，下一条同前缀的线路不必再陪跑。
+     *
+     * @return 本次是否学出了一次拆分
+     */
+    fun notePlayed(url: String): Boolean {
+        val key = url.trim()
+        if (upstream.containsKey(key)) return false
+        val prefix = RouteTopology.prefix(url)
+        if (prefix == OTHER) return false
+        if (!FamilyCooldown.cooling(structured(prefix))) return false
+        if (split.putIfAbsent(prefix, true) != null) return false
+        splits.incrementAndGet()
+        runCatching {
+            android.util.Log.w(
+                "ZapFamily",
+                "split $prefix（同族在冷却但它出了画，判定合得太粗）total=${splits.get()}",
+            )
+        }
+        return true
+    }
+
+    /** 拆分/学习统计，写进播放详情的诊断行。 */
+    fun stats(): String = "learn=${learns.get()} split=${splits.get()} up=${upstream.size}"
+
+    fun reset() {
+        upstream.clear()
+        split.clear()
+        learns.set(0)
+        splits.set(0)
+    }
+
+    private fun structured(prefix: String): String = "st:$prefix"
+
+    private fun hostOf(url: String): String? =
+        runCatching { java.net.URI(url.trim()).host?.lowercase() }.getOrNull()?.takeIf { it.isNotBlank() }
 }
 
 /**
@@ -49,7 +114,15 @@ internal object LineFamily {
  * 「某一家上游拒了我们」（分族，只停那一家）。用全局冷却会连累另一家还能播的线，
  * 所以必须分开记。
  */
-internal class FamilyCooldowns(private val clock: () -> Long = { SystemClock.elapsedRealtime() }) {
+/**
+ * 单调时钟。JVM 单测里 `SystemClock` 是桩（会抛「not mocked」），退到墙上时钟即可：
+ * 冷却只需要「一直往前走」，两种来源都满足。
+ */
+internal val DefaultClock: () -> Long = {
+    runCatching { SystemClock.elapsedRealtime() }.getOrNull() ?: System.currentTimeMillis()
+}
+
+internal class FamilyCooldowns(private val clock: () -> Long = DefaultClock) {
     private val until = ConcurrentHashMap<String, Long>()
 
     fun mute(family: String, ms: Long) {
@@ -75,10 +148,10 @@ internal val FamilyCooldown = FamilyCooldowns()
 /**
  * 「上游拒绝了我们」的统一入口。
  *
- * 两条路径都要走这里，否则会各认各的：真正起播时的 [StreamResolver]，和竞速
- * 探活时的 [RouteRacer]。2026-12-19 电视实测就是这么漏的——竞速探活只把网关那句
- * 「链接请求失败」判成 gatewayBusy（不判死），却没记族冷却，于是 relay 每切一个
- * 台都被重新探一次，永远学不到它自己说的「17 秒后再来」。
+ * 两条路径都要走这里，否则会各认各的：真正起播时的 [com.nexttv.StreamResolver]，
+ * 和竞速探活时的 [RouteRacer]。2026-12-19 电视实测就是这么漏的——竞速探活只把
+ * 网关那句「链接请求失败」判成 gatewayBusy（不判死），却没记族冷却，于是 relay
+ * 每切一个台都被重新探一次，永远学不到它自己说的「17 秒后再来」。
  */
 internal object UpstreamGate {
     /**
