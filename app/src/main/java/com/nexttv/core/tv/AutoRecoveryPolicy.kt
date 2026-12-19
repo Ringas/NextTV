@@ -29,6 +29,25 @@ internal object AutoRecoveryPolicy {
         lastManualZapAt <= 0L || now - lastManualZapAt >= MANUAL_ZAP_SETTLE_MILLIS
 
     /**
+     * How long to postpone a hop that arrived inside the zap window, or null when
+     * the window is already over.
+     *
+     * The zap window is meant to stop a *second* hop from riding along with a key
+     * press, not to cancel hopping altogether. A channel that answers 404 fails
+     * ~50 ms after the key press, i.e. always inside the window: treating that
+     * one verdict as final leaves the viewer parked on “该频道所有线路均暂不可用”
+     * with auto-hop enabled and healthy channels one press away. The decision is
+     * therefore taken again once the window has passed — and a further key press
+     * bumps the tune serial, which voids it.
+     */
+    fun deferMillis(now: Long, lastManualZapAt: Long): Long? {
+        if (lastManualZapAt <= 0L) return null
+        val elapsed = now - lastManualZapAt
+        if (elapsed >= MANUAL_ZAP_SETTLE_MILLIS) return null
+        return MANUAL_ZAP_SETTLE_MILLIS - elapsed + 150L
+    }
+
+    /**
      * True when this failure belongs to a viewer who is still pressing next/prev,
      * so the lineup must not walk on its own.
      *

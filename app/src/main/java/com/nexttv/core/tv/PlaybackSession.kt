@@ -136,6 +136,15 @@ class PlaybackSession(private val context:Context,initial:Channel,private val sc
  internal val uhdSettling get()=uhd&&!uhdSettled
  /** 4K/8K 在本机放不出来时不再自动跳台：观众是主动按到这一台的，画面被换掉更糟。 */
  private var noHopThisTune=false
+  /**
+   * 兄弟出口一次换台只借一次。
+   *
+   * `/relay/x.m3u8` 与 `/ysp-cast/cast/x.m3u8` 互为兄弟：从前者借到后者，失败后
+   * 又会把前者当兄弟借回来，于是两条死线在几十毫秒一轮里无限对打（新疆卫视实测
+   * 30 秒内互跳 120 次，既不报错也不跳台）。兄弟出口是「主出口可能只是被拒了」
+   * 的一次补救，不是重连通道，因此只许一次。
+   */
+  private var siblingUsed=false
  /** 本台已经起播过几条不同线路（一次上游接触记一次，规则 3 的预算单位）。 */
  private var tuneContacts=0
  /** 兜底重试（回到最好那条慢慢等）是否已经用掉。 */
@@ -1197,7 +1206,7 @@ class PlaybackSession(private val context:Context,initial:Channel,private val sc
   val routeChanged=current.id!=channel.id||routeIndex!=index
   // 接触预算按「这次换台碰了几条不同线路」计数：同一条线路原地重试不算新接触。
   // 换台时 tuneContacts 已在 tuneChannel 归零并计入事前竞速探测，这里不再清零。
-  if(current.id!=channel.id){fallbackUsed=false;roundIndex=0}
+  if(current.id!=channel.id){fallbackUsed=false;roundIndex=0;siblingUsed=false}
   if(routeChanged||tuneContacts==0){tuneContacts++;roundIndex=0}
   routeAttemptAt=android.os.SystemClock.elapsedRealtime()
   // Must be read before anything below clears `rendered`: only a tune that has
@@ -1600,15 +1609,17 @@ class PlaybackSession(private val context:Context,initial:Channel,private val sc
   // 换线换无可换，但主出口可能只是被上游拒了：同一份内容在别的目录下往往还活着。
   // 兄弟出口由 SiblingMounts 按地址形状给（源里写明的优先），只试一次、
   // 不进竞速、不进预热，失败了照旧走跳台。
-  if(nextRoute==null){
+  if(nextRoute==null&&!siblingUsed){
    val dead=current.playbackRoutes.getOrNull(routeIndex)
    val sibling=dead?.let{com.nexttv.SiblingFallback.take(current.id,it.url)}
    if(sibling!=null){
     val patched=current.playbackRoutes.toMutableList().also{it[routeIndex]=it[routeIndex].copy(url=sibling)}
     val next=current.copy(routes=patched)
-    current=next
+    current=next;siblingUsed=true
     runCatching{android.util.Log.i("ZapFallback","ch=${current.number} ${current.name} primary dead -> sibling $sibling")}
-    recovery.reset(routeIndex)
+    // 这里不能 recovery.reset()：兄弟出口换的是「同一格地址」，不是新的一条线路。
+    // 一 reset 就把「第 1 条已经试过」忘了，于是第二格永远轮不到、整台永远判不死，
+    // 界面还会说「请切换其他线路」（其实其他线路一次都没试）。
     retryJob?.cancel()
     retryJob=scope.launch{delay(300);if(!closed&&foreground&&serial==tuneSerial)attempt(next,routeIndex)}
     return
@@ -1671,6 +1682,38 @@ class PlaybackSession(private val context:Context,initial:Channel,private val sc
   if(nextRoute==null&&nextChannel==null){
    quietRecovery=false;player.pause()
    if(uhdUnsupported){uhdNote=message;error=message;return}
+   // 「刚换台 2 秒内不跳」只是推迟跳台，不是取消跳台：观众点一个 404 的台，失败在
+   // 几十毫秒内回来，正落在这个窗口里，旧写法把这一次判定当成了最终判定——自动换台
+   // 开着也一直停在「该频道所有线路均暂不可用」。这里等窗口过去再判一次；期间观众
+   // 只要再按一次键，tuneSerial 就变了，这次判定自然作废。预算耗尽（noHopThisTune）
+   // 不参与推迟，那是真的没额度了。
+   if(!noHopThisTune&&browsing&&app.prefs.autoHop&&RollbackFlags.AUTO_RECOVERY){
+    val orderedDefer=app.channels.displayChannels
+    val waitDefer=AutoRecoveryPolicy.deferMillis(android.os.SystemClock.elapsedRealtime(),lastManualZapAt)
+    val jumpDefer=fallbackCandidates(channel,orderedDefer).firstOrNull{it.id!=channel.id&&it.id !in exhausted}
+    if(waitDefer!=null&&jumpDefer!=null&&AutoRecoveryPolicy.canHop(autoChannelHops,softChannelHops,hopHard,orderedDefer.size)){
+     runCatching{android.util.Log.w("ZapHop","defer ch=${channel.number} ${channel.name} wait=${waitDefer}ms -> ${jumpDefer.number} ${jumpDefer.name}")}
+     retryJob?.cancel()
+     retryJob=scope.launch{
+      delay(waitDefer)
+      // 「保留画面」会把上一台的 ready 带过来，所以这里不能拿 ready 当「已经能播了」
+      // 的判据：迟到的那一次判定只需要确认「还是这个台、还在前台、观众没再按键、
+      // 依然没有画面」。
+      val stillDead=error.isNotEmpty()
+      if(closed||serial!=tuneSerial||!foreground||!app.prefs.autoHop||!stillDead){
+       runCatching{android.util.Log.w("ZapHop","defer-skip ch=${channel.number} ${channel.name} closed=$closed serial=$serial/$tuneSerial fg=$foreground autoHop=${app.prefs.autoHop} dead=$stillDead")}
+       return@launch
+      }
+      // 观众这段时间里自己换了台，这次推迟就作废；否则按当下的额度再判一次。
+      if(!AutoRecoveryPolicy.canHop(autoChannelHops,softChannelHops,hopHard,app.channels.displayChannels.size))return@launch
+      exhausted+=channel.id
+      if(hopHard)autoChannelHops++ else softChannelHops++
+      runCatching{android.util.Log.w("ZapHop","deferred-now ch=${channel.number} ${channel.name} -> ${jumpDefer.number} ${jumpDefer.name} hops=$autoChannelHops/$softChannelHops")}
+      val index=preferredRoute(jumpDefer);tuneContacts=0;fallbackUsed=false;roundIndex=0;recovery.reset(index);autoHopNote=AUTO_HOP_NOTE;hopChain=true;error=""
+      attempt(jumpDefer,index)
+     }
+    }
+   }
    // 用户看到的是「播放源服务器异常（HTTP 503）」这种技术码，但它其实只说明上游
    // 网关这会儿忙。码留在 ZapFail 日志里给排查用，界面上说人话。
    val busy=message.contains("HTTP 5")||message.contains("HTTP 429")
@@ -1685,7 +1728,10 @@ class PlaybackSession(private val context:Context,initial:Channel,private val sc
    // 只要还有一条不该被判死的兄弟线路在，「所有线路都暂时不可用」就是假话——
    // 观众手动切到某条坏线路时看到的正是这句，而其它线路其实好好的。
    val allProvenDead=failRoutes.indices.all{unusableRoute(it)}
-   val healthySibling=failRoutes.indices.any{it!=routeIndex&&!unusableRoute(it)}
+   // 「还有一条线站着」只算真的没试过的：试过一遍的线路（含兄弟出口借来的那条）
+   // 再拿它当「别的线路其实好好的」就是假话——观众看到的是「请切换其他线路」，
+   // 可其他线路刚刚全都试完了（新疆卫视实测：两条线全死，界面还在让他切）。
+   val healthySibling=failRoutes.indices.any{it!=routeIndex&&it !in triedRoutes&&!unusableRoute(it)}
    error=if(noHopThisTune)reason else routeFailureMessage(routeCount,healthySibling,allProvenDead,allRoutesTried,browsing,searchPaused,reason)
    runCatching{android.util.Log.w("ZapStop","final ch=${current.number} ${current.name} reason=$reason text=${error.replace('\n',' ').take(60)} hops=${autoChannelHops}/${softChannelHops} canHop=${AutoRecoveryPolicy.canHop(autoChannelHops,softChannelHops,hopHard,failRoutes.size)} line=${AutoRecoveryPolicy.canHop(autoChannelHops,softChannelHops,hopHard,app.channels.displayChannels.size)}")}
    return
