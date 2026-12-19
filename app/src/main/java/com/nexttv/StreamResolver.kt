@@ -201,6 +201,9 @@ suspend fun resolveStream(url: String, headers: Map<String, String> = emptyMap()
                     current = next.toString()
                     continue
                 }
+                // 429/5xx 带 Retry-After：上游自己说了要歇多久。抛之前先记一族冷却，
+                // 否则这次拒绝只在全局闸门上留 3 秒，下一跳又会撞同一家。
+                com.nexttv.core.tv.UpstreamGate.noteStatus(current, status, connection.getHeaderField("Retry-After"))
                 throw StreamHttpStatusException(status)
             } finally {
                 connection.disconnect()

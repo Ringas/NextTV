@@ -270,7 +270,12 @@ internal object RouteRacer {
             // 404/403 这类是线路自己的问题（二级清单真的不存在）；429/5xx 是网关
             // 额满，只说明这一刻问不到，不能拿来判线路坏。
             val code = connection.responseCode
-            if (code == 429 || code in 500..599) return true
+            if (code == 429 || code in 500..599) {
+                // 带头时把「这一族要歇多久」记下来：探活的用途就是给换台判据，
+                // 少这一笔，relay 每切一个台都会被重新探一次。
+                UpstreamGate.noteStatus(url, code, connection.getHeaderField("Retry-After"))
+                return true
+            }
             if (code !in 200..299) return false
             val bytes = ByteArray(16)
             val count = connection.inputStream.read(bytes)

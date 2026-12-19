@@ -1801,7 +1801,7 @@ class PlaybackSession(private val context:Context,initial:Channel,private val sc
      if(planFinal.reason==HopPlanner.Reason.ALL_COOLING)HOP_COOLING_TEXT else MSG_SOURCE_DEAD
     else->routeFailureMessage(routeCount,healthySibling,allProvenDead,allRoutesTried,browsing,searchPaused,reason)
    }
-   runCatching{android.util.Log.w("ZapStop","final ch=${current.number} ${current.name} reason=$reason text=${error.replace('\n',' ').take(60)} hops=${autoChannelHops}/${softChannelHops} canHop=${AutoRecoveryPolicy.canHop(autoChannelHops,softChannelHops,hopHard,failRoutes.size)} line=${AutoRecoveryPolicy.canHop(autoChannelHops,softChannelHops,hopHard,app.channels.displayChannels.size)}")}
+   runCatching{android.util.Log.w("ZapStop","final ch=${current.number} ${current.name} reason=$reason text=${error.replace('\n',' ').take(60)} hops=${autoChannelHops}/${softChannelHops} canHop=${AutoRecoveryPolicy.canHop(autoChannelHops,softChannelHops,hopHard,failRoutes.size)} line=${AutoRecoveryPolicy.canHop(autoChannelHops,softChannelHops,hopHard,app.channels.displayChannels.size)} tier=${planFinal?.tier} cause=${planFinal?.reason} skipped=${planFinal?.skipped?.size?:0} avoid=${planFinal?.shortestWaitMs} waits=$hopWaits")}
    return
   }
   retryJob=scope.launch{
@@ -1874,6 +1874,9 @@ class PlaybackSession(private val context:Context,initial:Channel,private val sc
    broad={f->isBroadFamily(f)},
    familyHops={f->hopByFamily[f]?:0},
    perFamilyLimit=HOP_PER_FAMILY,
+   // 同一方向上「最近但只剩一条活线」的台让位给稍远一点还稳的台：跳台额度比多走
+   // 两个台名贵。这里只看本地已有的线路健康，不发探针。
+   quality={ch->HopQuality.score(ch.playbackRoutes.count{com.nexttv.core.data.RouteHealth.isAvailable(it)})},
   )
  }
 
@@ -1899,17 +1902,30 @@ class PlaybackSession(private val context:Context,initial:Channel,private val sc
  }
 
  /**
-  * 这一族是不是「大得没有信息量」：占了全源一半以上。
+  * 这一族是不是「大得没有信息量」：占了全源一半以上，**而且这些台基本只有它一条出口**。
   *
   * 结构层在有些源上分不出信息（整份订阅都挂在同一个共用段下），那一族等于全源。
   * 这种族按族过滤只会一扣冷却就全源陪跑，所以整档退化成顺序跳台。
+  *
+  * 只看占比会误判：央视频、咪咕这类大族可能覆盖过半频道，但每台还挂着卫视/其他
+  * 出口，按族过滤恰恰是有用的（换成另一族真能救）。所以再加一维——只有当这些台
+  * 平均线路数接近 1 时，才认为「这一族就是全部家当」。
   */
  private fun isBroadFamily(family:String):Boolean{
   val prefix=family.substringAfter(':',family)
   val size=com.nexttv.core.data.RouteTopology.sizeOf(prefix)
   val total=com.nexttv.core.data.RouteTopology.total()
   if(size<=0||total<=0)return false
-  return size*100L/total>=BROAD_FAMILY_SHARE_PERCENT
+  if(size*100L/total<BROAD_FAMILY_SHARE_PERCENT)return false
+  val channels=app.channels.displayChannels
+  var hits=0;var routes=0
+  for(c in channels){
+   if(c.playbackRoutes.none{com.nexttv.core.data.RouteTopology.prefix(it.url)==prefix})continue
+   hits++;routes+=c.playbackRoutes.size
+  }
+  if(hits==0)return true
+  // 平均每条还不到 1.5 条出口 → 这些台就是靠这一族活着，族过滤没信息量。
+  return routes*2<=hits*3
  }
 
  /**
@@ -1939,7 +1955,9 @@ class PlaybackSession(private val context:Context,initial:Channel,private val sc
    // 加载态而不是错误态：8 秒内的等待不该先给观众一个「坏了」的结论。
    error="";loading=true
   }else{
-   error=HopWaitPolicy.countdownText(plan.reason,(decision.waitMs/1000L).toInt())
+   // 首屏文案和逐秒递减必须用同一个取整口径，否则会出现「日志等 30 秒、界面
+   // 显示 20 秒」这种自相矛盾（真机踩过）。统一向上取整。
+   error=HopWaitPolicy.countdownText(plan.reason,((decision.waitMs+999L)/1000L).toInt())
    countdownJob=scope.launch{
     var left=decision.waitMs
     while(left>0L&&!closed&&serial==tuneSerial&&foreground&&waitReason==plan.reason){
@@ -1959,6 +1977,17 @@ class PlaybackSession(private val context:Context,initial:Channel,private val sc
     return@launch
    }
    waitReason=null;countdownJob?.cancel()
+   // 整源只有一家上游、而这一族正在冷却：等完了不能「换一个同样在冷却的台」。
+   // 那样既烧掉一次跳台额度，又只是把同一个倒计时原样重来一遍——真机上是
+   // 忙甲→忙乙→忙丙→忙甲 每隔 12 秒跳一次，永远不给结论。等的是这一族歇过来，
+   // 那就重试当前这一条线：不占跳台额度，也不算「跳过一个台」。
+   if(plan.tier==HopPlanner.Tier.SEQUENTIAL&&plan.reason==HopPlanner.Reason.ALL_COOLING){
+    runCatching{android.util.Log.w("ZapHop","wait-same ch=${channel.number} ${channel.name} route=${routeIndex+1}/${channel.playbackRoutes.size} hops=$autoChannelHops/$softChannelHops")}
+    error="";loading=true;ready=false;recovering=false
+    tuneContacts=0;fallbackUsed=false;roundIndex=0;recovery.reset(routeIndex)
+    attempt(channel,routeIndex,forceReuse=true)
+    return@launch
+   }
    if(autoChannelHops.coerceAtLeast(0)>=AutoRecoveryPolicy.channelHopLimit(app.channels.displayChannels.size)){
     error=if(plan.tier==HopPlanner.Tier.SEQUENTIAL)MSG_SOURCE_DEAD else MSG_ALL_ROUTES_DEAD
     return@launch
@@ -1981,6 +2010,21 @@ class PlaybackSession(private val context:Context,initial:Channel,private val sc
   }
   return true
  }
+ /**
+  * 观众自己动了：还在倒计时的自动跳台作废，停在当前台。
+  *
+  * 倒计时期间不锁界面是刻意的（不该拿一个 20 秒的等待扣住遥控器），所以这里要
+  * 主动作废：倒计时和重试两个协程都以 [waitReason] 为凭据，清掉它两边都会退出。
+  * 界面上的「X 秒后自动切换」也一并收掉，免得留一句不会再兑现的承诺。
+  */
+ private fun cancelAutoWait(){
+  if(waitReason==null)return
+  runCatching{android.util.Log.w("ZapHop","wait-cancel viewer serial=$tuneSerial reason=$waitReason")}
+  waitReason=null
+  countdownJob?.cancel()
+  retryJob?.cancel()
+  if(error.contains("秒后"))error=""
+ }
  /** 触摸手势、外部回调等入口：同样只更新预览，停止后统一落台。 */
  fun zap(delta:Int) {
   zapScroll(delta)
@@ -1998,8 +2042,10 @@ class PlaybackSession(private val context:Context,initial:Channel,private val sc
   if(channels.isEmpty())return
   direction=if(delta<0)-1 else 1
   intentionalPick=false
-  // 观众一按方向键，自动跳台链就让位给观众：不再替他继续往前跳。
+  /** 观众一按方向键，自动跳台链就让位给观众：不再替他继续往前跳。 */
   hopChain=false
+  // 倒计时也不该锁住观众：键一响，那一笔自动跳台就作废。
+  cancelAutoWait()
   val now=android.os.SystemClock.elapsedRealtime()
   lastManualZapAt=now
   // 锚点只在“真的停了 600ms”之后才落定：按住期间不断累加，不会因为中途某一跳
@@ -2032,6 +2078,7 @@ class PlaybackSession(private val context:Context,initial:Channel,private val sc
   if(closed)return
   direction=1
   intentionalPick=true
+  cancelAutoWait()
   lastManualZapAt=android.os.SystemClock.elapsedRealtime()
   cancelZapBurst()
   // A drawer row change that lands while the previous row is still preparing is

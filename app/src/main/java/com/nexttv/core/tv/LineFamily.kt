@@ -231,6 +231,28 @@ internal object UpstreamGate {
             runCatching { android.util.Log.w("ZapThrottle", "rejection burst: ${body.take(40).replace('\n', ' ')}") }
         }
         val ms = GatewayCooldown.upstreamCooldownMs(body) ?: return null
+        return muteFamily(url, ms, source = "body", detail = body.take(60).replace('\n', ' '))
+    }
+
+    /**
+     * 429/5xx 且带 `Retry-After`：按这一族记账。
+     *
+     * 为什么只在这个头存在时才记：不带头的 429 多半是**我们**打太急（网关级限流），
+     * 记到某一家头上会把本来好好的上游一起拉黑；带了头就是上游自己说「我这条要歇
+     * N 秒」，这是最可信的信号，比从中文正文里猜秒数强，也不针对任何一家。
+     *
+     * 返回记下的毫秒数；null 表示不属于这种情形（调用方照旧走全局闸门）。
+     */
+    fun noteStatus(url: String, code: Int?, retryAfter: String?): Long? {
+        if (code == null) return null
+        val busy = code == 429 || code in 500..599
+        if (!busy) return null
+        val ms = GatewayCooldown.retryAfterMs(retryAfter) ?: return null
+        return muteFamily(url, ms, source = "status", detail = "code=$code retry-after=${retryAfter?.trim()}")
+    }
+
+    /** 记一族冷却；结构上分不出信息的大族不记（见 [note] 的说明）。 */
+    private fun muteFamily(url: String, ms: Long, source: String, detail: String): Long? {
         // 结构层在有些源上分不出信息：整份订阅都挂在同一个共用段下，那一族就等于全源。
         // 这种族一扣冷却就是「一家上游忙，全源陪跑」，比不扣更糟。宁可让那几条线自己
         // 快速失败、按接触预算收手，也不做这种全局牵连。
@@ -244,7 +266,7 @@ internal object UpstreamGate {
         val family = LineFamily.of(url)
         FamilyCooldown.mute(family, ms)
         // 必须用 w：release 里 v/d/i 会被 proguard 剥掉，i 打的日志在电视上看不见。
-        runCatching { android.util.Log.w("ZapNotice", "family=$family cooling=${ms}ms url=$url body=${body.take(60).replace('\n', ' ')}") }
+        runCatching { android.util.Log.w("ZapNotice", "family=$family cooling=${ms}ms src=$source url=$url detail=$detail") }
         return ms
     }
 }

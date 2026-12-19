@@ -96,6 +96,31 @@ internal object GatewayCooldown {
     private fun looksLikeTextNotice(body: String): Boolean =
         body.length <= 300 && '<' !in body
 
+    /**
+     * HTTP `Retry-After` 头：上游自己说的「多久之后再来」，比从正文里猜秒数可靠。
+     *
+     * 两种合法写法都认：秒数（`12`）和 HTTP-date（`Sun, 21 Dec 2026 08:00:00 GMT`）。
+     * 这里是全协议通行的字段，不针对任何一家网关，换源、换语言都不用改代码。
+     *
+     * 返回 null 表示没有这个头（或写法看不懂）——那就退回正文判别，不凭空猜。
+     */
+    fun retryAfterMs(header: String?, now: Long = System.currentTimeMillis()): Long? {
+        val raw = header?.trim().orEmpty()
+        if (raw.isEmpty()) return null
+        // 秒数写法。
+        raw.toLongOrNull()?.let { sec ->
+            if (sec < 0L) return null
+            return (sec * 1_000L).coerceIn(MIN_UPSTREAM_MUTE_MS, MAX_UPSTREAM_MUTE_MS)
+        }
+        // HTTP-date 写法。解析失败就当没这个头。
+        val at = runCatching {
+            java.text.SimpleDateFormat("EEE, dd MMM yyyy HH:mm:ss zzz", java.util.Locale.US)
+                .apply { isLenient = false }
+                .parse(raw)?.time
+        }.getOrNull() ?: return null
+        return (at - now).coerceIn(MIN_UPSTREAM_MUTE_MS, MAX_UPSTREAM_MUTE_MS)
+    }
+
     // 只认「协议里通行的说法」，不认某一家网关的整句措辞：换源、换语言都不用改。
     // 认不出也没关系——下面的 [noteRejection] 用行为兜底：短时间被连着拒好几次，
     // 说明是我们把额度打满了，而不是某一家上游坏了。

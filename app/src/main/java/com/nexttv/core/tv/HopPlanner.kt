@@ -80,6 +80,7 @@ internal object HopPlanner {
      * @param broad 这一族是否占了全源太大比例（那种族一扣冷却就是全源陪跑）
      * @param familyHops 这一族在本次自救链里已经被用过几次
      * @param perFamilyLimit 同一族在一次自救链里最多用几次（单簇档不生效）
+     * @param quality 同一个候选池里谁先跳：档内保持方向顺序，见 [HopQuality]
      */
     fun plan(
         candidates: List<Channel>,
@@ -91,6 +92,7 @@ internal object HopPlanner {
         broad: (String) -> Boolean = { false },
         familyHops: (String) -> Int = { 0 },
         perFamilyLimit: Int = Int.MAX_VALUE,
+        quality: (Channel) -> Int = { 0 },
     ): Plan {
         // 族形状要看「整条方向上的候选」，不能只看还没试过的那些：全试完的那一刻
         // 剩下的候选是空的，如果这时才去数族，永远数出「一个族都没有」，于是单簇源
@@ -108,7 +110,7 @@ internal object HopPlanner {
             )
         }
         return if (tier == Tier.SEQUENTIAL) sequential(scanned, cooling, remaining, tier) else
-            familyAware(scanned, cooling, remaining, avoid, familyOf, familyHops, perFamilyLimit, tier)
+            familyAware(scanned, cooling, remaining, avoid, familyOf, familyHops, perFamilyLimit, tier, quality)
     }
 
     /**
@@ -151,6 +153,9 @@ internal object HopPlanner {
      *  1. 首选「有一族既不属于 avoid、也不在冷却」的台——那才真的换了一份额度；
      *  2. 退一步，只要有一族没在冷却就行（同族另有出口也能救）；
      *  3. 认不出族的台排最后，且永不参与冷却判断（不能凭空把它判死）。
+     *
+     * 两轮都在 [HopQuality] 排好的次序上走：方向决定先后，质量决定分档。
+     * 顺序档（[sequential]）不走这一步——整源一家时所有台质量一样，重排没有意义。
      */
     private fun familyAware(
         scanned: List<Pair<Channel, List<String>>>,
@@ -161,6 +166,7 @@ internal object HopPlanner {
         familyHops: (String) -> Int,
         perFamilyLimit: Int,
         tier: Tier,
+        quality: (Channel) -> Int,
     ): Plan {
         val skipped = mutableListOf<String>()
         var wait: Long? = null
@@ -187,12 +193,15 @@ internal object HopPlanner {
             pool += c
         }
         val unknown = unknownPool.size
+        // 方向决定先后，质量决定分档：同一方向上「最近但只剩一条线」的台，会让位给
+        // 稍远一点但还稳的台。跳台额度比多走两个台名贵得多。
+        val ranked = HopQuality.rank(pool, quality)
         // 用传进来的 familyOf，而不是再算一遍：调用方的族口径（含 302 终点、出画
         // 反证）才是权威，这里自己重算会让两处慢慢分叉。
-        pool.firstOrNull { c ->
+        ranked.firstOrNull { c ->
             familyOf(c).any { it != LineFamily.OTHER && it !in avoid && !cooling(it) }
         }?.let { return Plan(it, skipped, wait, true, tier, Reason.OK, unknown) }
-        pool.firstOrNull()?.let { return Plan(it, skipped, wait, false, tier, Reason.OK, unknown) }
+        ranked.firstOrNull()?.let { return Plan(it, skipped, wait, false, tier, Reason.OK, unknown) }
         unknownPool.firstOrNull()?.let { return Plan(it, skipped, wait, false, tier, Reason.OK, unknown) }
         return Plan(
             channel = null,
