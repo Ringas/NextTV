@@ -4,4 +4,6 @@
     <instrumentation android:name="com.nexttv.CompatibilityInstrumentation" android:targetPackage="com.nexttv" android:functionalTest="true" />
     <instrumentation android:name="com.nexttv.CompatibilityPlaybackInstrumentation" android:targetPackage="com.nexttv" android:functionalTest="true" />
     <instrumentation android:name="com.nexttv.ColdReleaseBenchmarkInstrumentation" android:targetPackage="com.nexttv" android:functionalTest="true" />
+    <!-- 线族自识别：进程内模拟源，见 LineFamilyMockSourceInstrumentation。 -->
+    <instrumentation android:name="com.nexttv.LineFamilyMockSourceInstrumentation" android:targetPackage="com.nexttv.rb" android:functionalTest="true" />
 </manifest>

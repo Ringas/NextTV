@@ -48,6 +48,10 @@ object RouteTopology {
         }
         shared.clear()
         shared.putAll(counts)
+        // 一行诊断：真正在设备上跑起来时，「这份源被切成几族」不该只靠单测推断。
+        runCatching {
+            android.util.Log.w("ZapFamily", "index routes=${urls.size} prefixes=${shared.size}")
+        }
     }
 
     /** 这条线路属于哪个上游族。索引没建过时也能用，只是会更细。 */

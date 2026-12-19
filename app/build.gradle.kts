@@ -80,7 +80,7 @@ android {
  compileOptions { isCoreLibraryDesugaringEnabled = true; sourceCompatibility = JavaVersion.VERSION_17; targetCompatibility = JavaVersion.VERSION_17 }
  kotlinOptions { jvmTarget = "17" }
  buildFeatures { compose = true; buildConfig = true }
- testOptions { unitTests { isIncludeAndroidResources = true } }
+ testOptions { unitTests { isIncludeAndroidResources = true; isReturnDefaultValues = true } }
  buildTypes {
   // Emulator images are x86 and have no ARM translator, so a debug build may add
   // x86 via -PtestAbis=x86. Release never reads testAbis: shipped packages stay
