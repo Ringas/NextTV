@@ -24,6 +24,14 @@ class PlaybackSession(private val context:Context,initial:Channel,private val sc
   internal const val MSG_ALL_ROUTES_DEAD="该频道所有线路均暂不可用"
   /** 上游额满（429/5xx）或接触预算用尽时的终态：只让人等，不让人换个台继续撞。 */
   internal const val MSG_SOURCE_BUSY="源站繁忙，请稍后重试"
+  /**
+   * 一台全在冷却时，最多原地等多久再重试同一条线。
+   *
+   * 上游自报的冷却常常是十几秒（relay 网关就说「17 秒后再来」），等完再出画对
+   * 观众就是十几二十秒黑屏；那段时间直接跳台、回头再试，体感好得多。8 s 以内
+   * 才值得等——短冷却等一等比跳走再回来快。
+   */
+  private const val FAMILY_HOLD_MAX_MS=8_000L
   private var activeRef:java.lang.ref.WeakReference<PlaybackSession>?=null
   /** 只保留弱引用：Activity 非正常销毁时不会把 Context 长期钉在静态字段上。 */
   internal var active:PlaybackSession?
@@ -1621,13 +1629,19 @@ class PlaybackSession(private val context:Context,initial:Channel,private val sc
     .filter{coolingRoute(it)}
     .minByOrNull{FamilyCooldown.remainingMs(LineFamily.of(failRoutes[it].url))}
    if(cooling!=null){
-    val wait=FamilyCooldown.remainingMs(LineFamily.of(failRoutes[cooling].url)).coerceIn(150L,20_000L)
-    quietRecovery=false;recovering=false;ready=false;loading=false
-    loadingJob?.cancel();timeoutJob?.cancel();sameRouteJob?.cancel()
-    error=MSG_SOURCE_BUSY
-    runCatching{android.util.Log.w("ZapNotice","hold ch=${current.number} ${current.name} family=${LineFamily.of(failRoutes[cooling].url)} wait=${wait}ms route=${cooling+1}/${current.playbackRoutes.size}")}
-    sameRouteJob=scope.launch{delay(wait+150L);if(!closed&&serial==tuneSerial&&foreground)attempt(current,cooling,forceReuse=true)}
-    return
+    val family=LineFamily.of(failRoutes[cooling].url)
+    val remain=FamilyCooldown.remainingMs(family)
+    if(remain<=FAMILY_HOLD_MAX_MS){
+     val wait=remain.coerceAtLeast(150L)
+     quietRecovery=false;recovering=false;ready=false;loading=false
+     loadingJob?.cancel();timeoutJob?.cancel();sameRouteJob?.cancel()
+     error=MSG_SOURCE_BUSY
+     runCatching{android.util.Log.w("ZapNotice","hold ch=${current.number} ${current.name} family=$family wait=${wait}ms route=${cooling+1}/${current.playbackRoutes.size}")}
+     sameRouteJob=scope.launch{delay(wait+150L);if(!closed&&serial==tuneSerial&&foreground)attempt(current,cooling,forceReuse=true)}
+     return
+    }
+    // 等不起：这一家还要很久。别让观众对着黑屏等，往下走跳台路径。
+    runCatching{android.util.Log.w("ZapNotice","skip-hold ch=${current.number} ${current.name} family=$family remain=${remain}ms route=${cooling+1}/${current.playbackRoutes.size}")}
    }
   }
   val channel=current
