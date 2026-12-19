@@ -131,9 +131,16 @@ internal class NextHttpDataSourceFactory : HttpDataSource.Factory {
 /**
  * OkHttp 的 URL 解析比 Android 的 Uri 严格：带 `[]` 的查询串能过 Uri，过不了
  * HttpUrl。解析不了的一律留在原实现上，宁可放弃复用，也不能让一个台播不出来。
+ *
+ * 只放 `https` 进 OkHttp。国内台走 `192.168.9.115:1905` 的明文网关，TCP 三次握手
+ * 不足 1 ms，没有可复用的握手成本；真换栈只会多付拦截器链与请求构建的开销
+ * （2026-12-19 手机 A/B：ff 中位 949 → 1509 ms，方向为负）。闸在这里，明文台走
+ * 原始 [DefaultHttpDataSource]，行为与改造前逐字节一致。
  */
-private fun canUseOkHttp(uri: Uri): Boolean {
-    val scheme = uri.scheme?.lowercase()
-    if (scheme != "http" && scheme != "https") return false
-    return uri.toString().toHttpUrlOrNull() != null
+internal fun canUseOkHttp(uri: Uri): Boolean = poolEligible(uri.toString())
+
+/** 与 [canUseOkHttp] 同一判据，抽出来是为了能在 JVM 单测里跑（Uri 会 not mocked）。 */
+internal fun poolEligible(url: String): Boolean {
+    if (!url.startsWith("https://", ignoreCase = true)) return false
+    return url.toHttpUrlOrNull() != null
 }

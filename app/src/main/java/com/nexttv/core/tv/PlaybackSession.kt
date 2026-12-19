@@ -1163,6 +1163,9 @@ class PlaybackSession(private val context:Context,initial:Channel,private val sc
  private fun attempt(channel:Channel,index:Int,autoplay:Boolean=true,forceReuse:Boolean=false,userPicked:Boolean=false){
   if(closed)return
   runCatching{android.util.Log.w("ZapTry","ch=${channel.number} ${channel.name} route=${index+1}/${channel.playbackRoutes.size} forceReuse=$forceReuse rendered=$rendered")}
+  // 先把这条线路的域名丢给后台解析：冷解析 ~95 ms 不该压在起播关键路径上。
+  // 只对 https 生效（明文网关没有 DNS 成本可省），已在跑的不重复排。
+  runCatching{channel.playbackRoutes.getOrNull(index)?.url?.let{NextHttpClient.warmDns(it)}}
   // 「明确点台」只管一次：自动跳到下一台之后就不再是观众点的那个台了，否则
   // 一次点击之后的整条自动跳台链都会被当成用户意图。
   if(current.id!=channel.id)intentionalPick=false

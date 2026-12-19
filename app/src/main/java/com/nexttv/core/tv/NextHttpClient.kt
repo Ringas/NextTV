@@ -7,7 +7,9 @@ import okhttp3.Call
 import okhttp3.ConnectionPool
 import okhttp3.EventListener
 import okhttp3.OkHttpClient
+import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import java.io.IOException
+import java.net.InetAddress
 import java.net.InetSocketAddress
 import java.net.Proxy
 import java.util.concurrent.TimeUnit
@@ -49,7 +51,43 @@ internal object NextHttpClient {
     /** 每个 host 的日志节流：直播分片每 2–4 秒一次请求，不节流会把 logcat 刷满。 */
     private val lastLogAt = HashMap<String, Long>()
 
-    fun enabled(): Boolean = PerfTuning.bool("http_pool", false)
+    /** 正在后台解析的 host，避免扫台时同一个域名排进多次解析。 */
+    private val warming = java.util.concurrent.ConcurrentHashMap.newKeySet<String>()
+
+    private val dnsExecutor = java.util.concurrent.Executors.newSingleThreadExecutor { runnable ->
+        Thread(runnable, "ZapDns").apply { isDaemon = true; priority = Thread.MIN_PRIORITY }
+    }
+
+    /**
+     * 默认开启。A/B 结论（2026-12-19，OnePlus 3T 与 TCL Q10K）：
+     * - 网关明文台（`192.168.9.115:1905`）没有可省的握手，实测 ff 反而慢 0~250 ms，
+     *   所以这批 URL 根本不该进 OkHttp，见 [NextHttpDataSourceFactory] 的 scheme 闸门；
+     * - 直连 HTTPS 的海外台才是收益点：CGTN 同 host 二次请求省掉 connect+TLS 共 160 ms，
+     *   `cdn6.cc.cd`（TVB 系）一次 TLS 就要 1335 ms，复用后直接从关键路径上消失。
+     */
+    fun enabled(): Boolean = PerfTuning.bool("http_pool", true)
+
+    /**
+     * 换台前把目标 host 的解析挪到后台线程。
+     *
+     * 冷解析一次约 95 ms（实测 98.4 → 3.2 → 2.1 ms，后两次是 netd 缓存命中），
+     * 这 95 ms 现在压在起播关键路径上。预热过的台已经建过连、不吃这一刀，
+     * 真正受益的是"观众直接点进一个没预热的台"。
+     */
+    fun warmDns(url: String) {
+        if (!enabled()) return
+        if (!url.startsWith("https://", ignoreCase = true)) return
+        val host = runCatching { url.toHttpUrlOrNull()?.host }.getOrNull() ?: return
+        if (!warming.add(host)) return
+        runCatching {
+            dnsExecutor.execute {
+                val started = SystemClock.elapsedRealtime()
+                runCatching { InetAddress.getAllByName(host) }
+                runCatching { Log.w(TAG, "dns warm host=$host ms=${SystemClock.elapsedRealtime() - started}") }
+                warming.remove(host)
+            }
+        }
+    }
 
     /**
      * [followSslRedirects] 对应 DefaultHttpDataSource 的 allowCrossProtocolRedirects：
