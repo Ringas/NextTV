@@ -28,6 +28,19 @@ internal object AutoRecoveryPolicy {
     fun settledAfterManualZap(now: Long, lastManualZapAt: Long): Boolean =
         lastManualZapAt <= 0L || now - lastManualZapAt >= MANUAL_ZAP_SETTLE_MILLIS
 
+    /**
+     * True when this failure belongs to a viewer who is still pressing next/prev,
+     * so the lineup must not walk on its own.
+     *
+     * [intentional] covers both an explicit pick and an automatic hop already in
+     * progress: the channel an auto-hop lands on was never chosen by the viewer,
+     * but it must not be protected by the two-second zap window either — otherwise
+     * the whole hop chain is capped at one hop and a second dead channel in a row
+     * stops on "源站繁忙" while healthy channels sit right behind it.
+     */
+    fun browsingNow(intentional: Boolean, now: Long, lastManualZapAt: Long): Boolean =
+        !intentional && !settledAfterManualZap(now, lastManualZapAt)
+
     /** Never hop past the visible list; at least one candidate remains possible. */
     fun channelHopLimit(visibleCount: Int): Int =
         minOf(MAX_CHANNEL_HOPS, (visibleCount - 1).coerceAtLeast(1))

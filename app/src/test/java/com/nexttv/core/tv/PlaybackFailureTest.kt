@@ -48,4 +48,22 @@ class PlaybackFailureTest {
         assertTrue(isDefinitiveRouteFailure(UnsupportedPlaybackProtocol()))
         assertFalse(isDefinitiveRouteFailure(IllegalStateException("temporary")))
     }
+
+    /**
+     * 连接层不通要单列：重试同一个地址没有意义（实测白等 8 秒才报「无法连接到播放源」），
+     * 所以它该放行跳台；但它不该把线路拉进隐藏组——网关可能只是拒了一下。
+     */
+    @Test
+    fun unreachableRouteIsItsOwnClass() {
+        assertTrue(isUnreachableRoute(java.net.ConnectException("refused")))
+        assertTrue(isUnreachableRoute(UnknownHostException("no such host")))
+        assertTrue(isUnreachableRoute(java.net.NoRouteToHostException("unreachable")))
+        // 藏在几层包装里也要认出来，Media3 会套两层以上。
+        assertTrue(isUnreachableRoute(IllegalStateException("wrap", java.io.IOException(java.net.ConnectException("refused")))))
+        // 读超时可能是上游只是慢，不能当不可达，否则一条能播的线会被判成死的。
+        assertFalse(isUnreachableRoute(java.net.SocketTimeoutException("read timed out")))
+        assertFalse(isUnreachableRoute(IllegalStateException("temporary")))
+        // 和「判死」分开：连接被拒不是判死依据。
+        assertFalse(isDefinitiveRouteFailure(java.net.ConnectException("refused")))
+    }
 }

@@ -32,6 +32,18 @@ private val UNSUPPORTED_DEVICE_ERRORS = setOf(
 
 internal fun isUnsupportedDeviceErrorCode(code: Int): Boolean = code in UNSUPPORTED_DEVICE_ERRORS
 
+/**
+ * 连接层直接不通：地址没人应答、域名解不出、网络不可达。
+ *
+ * 重试同一个地址是白等（实测一次白等 8 秒才报「无法连接到播放源」），所以它该像
+ * 硬失败一样放行跳台；但它又不足以证明「这条线路坏了」——网关可能只是刚才拒了一下，
+ * 拉进隐藏组反而会把好线路藏掉。所以它单独成一类，两处分开用。
+ */
+internal fun isUnreachableRoute(error: Throwable): Boolean =
+    generateSequence(error) { it.cause }.take(12).any {
+        it is ConnectException || it is UnknownHostException || it is NoRouteToHostException
+    }
+
 /** Route-level evidence that retrying the same URL will not help right now. */
 internal fun isDefinitiveRouteFailure(error: Throwable): Boolean {
     val causes = generateSequence(error) { it.cause }.take(12).toList()

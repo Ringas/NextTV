@@ -313,6 +313,11 @@ class PlaybackSession(private val context:Context,initial:Channel,private val sc
  // 明确点台时允许「所有线路都失败就跳下一台」，连按翻台时不允许，否则一秒
  // 内按过的三台会被自动跳成一串。
  private var intentionalPick=false
+  // 自动跳台链进行中：跳过去的台不是观众点的，但也不该被「刚换台 2 秒保护」
+  // 拦住——那条保护是给「观众正在按上下键连翻」用的。跳台链要能一直跳到能播的
+  // 台为止（上限由 AutoRecoveryPolicy 的硬/软跳台额度管），所以这个标记让
+  // 后续失败按「明确点台」同等待遇处理。观众一按遥控器就清掉。
+  private var hopChain=false
  // 单线路退避期间的温和提示：不会被 attemptPrepared 的「起播即清空」冲掉。
  private var softNotice:String?=null
  private var rebufferCount=0
@@ -393,10 +398,10 @@ class PlaybackSession(private val context:Context,initial:Channel,private val sc
    RouteFailureJournal.record(routeKey(current,routeIndex),com.nexttv.core.ui.Ui.displayName(current.name),routeLabel,code,message)
   }
  }
- private fun failWithReason(code:String,message:String,serial:Int,definitive:Boolean=false){
+ private fun failWithReason(code:String,message:String,serial:Int,definitive:Boolean=false,unreachable:Boolean=false){
   if(closed||serial!=tuneSerial||recovering||!foreground)return
   recordFailure(code,message)
-  failed(message,serial,definitive)
+  failed(message,serial,definitive,unreachable)
  }
  /** 当前频道/线路/已解析格式是否属于超高清；返回 4000/2160/0。 */
  private fun currentUhdHeight(format:Format?=null):Int{
@@ -798,9 +803,10 @@ class PlaybackSession(private val context:Context,initial:Channel,private val sc
    val uhdHeight=if(videoDecode&&!rendered)currentUhdHeight(format) else 0
    failureInfo=FailureInfo(e.errorCodeName,message,format)
    val definitive=isDefinitiveRouteFailure(e)
+   val unreachable=!rendered&&isUnreachableRoute(e)
    if(!tryDecoderRecovery(e)){
     if(uhdHeight>0)failUhdUnsupported(serial,"UHD_DECODE_FAIL ${e.errorCodeName}",uhdHeight,format)
-    else failed(message,serial,definitive)
+    else failed(message,serial,definitive,unreachable)
    }
   }}
  }
@@ -964,6 +970,8 @@ class PlaybackSession(private val context:Context,initial:Channel,private val sc
   lastManualZapAt=android.os.SystemClock.elapsedRealtime();tuneChannel(channel)
  }
  private fun tuneChannel(channel:Channel){if(closed)return;PreviewGate.onTune()
+  // 观众真的落台了：跳台链从这一台重新起算。
+  hopChain=false
   // 明确选择（首页卡片/侧栏/节目单/数字键）打断扫台；上下键连按累加同向次数。
   if(intentionalPick){sweepDir=0;sweepStreak=0}
   else if(direction==sweepDir)sweepStreak++ else{sweepDir=direction;sweepStreak=1}
@@ -1341,7 +1349,7 @@ class PlaybackSession(private val context:Context,initial:Channel,private val sc
   if(cached!=null){preloadPool.adopt(cached);target.setMediaSource(cached.source);target.prepare();target.playWhenReady=foreground&&autoplay;return}
   prepareJob=scope.launch{
    try{val media=sourceFactory.create(channel,index,replay);ensureActive();if(serial==tuneSerial&&!closed){val position=pendingPosition;pendingPosition=null;if(position!=null)target.setMediaSource(media,position)else target.setMediaSource(media);target.prepare();target.playWhenReady=foreground&&autoplay}}
-   catch(e:CancellationException){throw e}catch(e:Exception){failWithReason(e.javaClass.simpleName,playbackFailureMessage(e),serial,isDefinitiveRouteFailure(e))}
+   catch(e:CancellationException){throw e}catch(e:Exception){failWithReason(e.javaClass.simpleName,playbackFailureMessage(e),serial,isDefinitiveRouteFailure(e),isUnreachableRoute(e))}
   }
  }
  /**
@@ -1445,12 +1453,17 @@ class PlaybackSession(private val context:Context,initial:Channel,private val sc
   sameRouteJob=scope.launch{delay(delayMs);if(!closed&&serial==tuneSerial&&foreground)attempt(current,routeIndex,forceReuse=true)}
   return true
  }
- private fun failed(message:String,serial:Int,definitive:Boolean=false){RouteTiming.record(routeKey(current,routeIndex),(firstByteAt-tuneStarted).coerceAtLeast(0),-1,false);
+ private fun failed(message:String,serial:Int,definitive:Boolean=false,unreachable:Boolean=false){RouteTiming.record(routeKey(current,routeIndex),(firstByteAt-tuneStarted).coerceAtLeast(0),-1,false);
+  // 跳台额度按「地址还能不能救」算：连接层不通（拒绝/域名解不出/不可达）重试同一个地址
+  // 没有任何意义，按硬失败给足跳台额度。但它不参与 RouteHealth 判死——网关可能只是
+  // 拒了一下，把线路拉进隐藏组会把好线路藏起来。
+  val hopHard=definitive||unreachable
   // cast 通道也倒了才算两条路都走不通：这时才该冷却，避免在 relay/cast 之间反复弹。
   // playbackRoutes 里是 m3u 原地址，看不出实际播的是 cast，所以用本轮解析结果判。
   if(tuneResolvedChannel==current.id&&tuneResolvedUrl?.let{com.nexttv.CastFallback.isCast(it)}==true)
    com.nexttv.CastFallback.markFailed(current.id)
-  if(closed||serial!=tuneSerial||recovering||!foreground)return
+  runCatching{android.util.Log.w("ZapStop","enter ch=${current.number} ${current.name} contacts=$tuneContacts rounds=$roundIndex definitive=$definitive unreachable=$unreachable closed=$closed serial=${serial==tuneSerial} recovering=$recovering fg=$foreground msg=${message.replace('\n',' ').take(50)}")}
+  if(closed||serial!=tuneSerial||recovering||!foreground){runCatching{android.util.Log.w("ZapStop","guard-drop ch=${current.number} ${current.name} closed=$closed serial=${serial==tuneSerial} recovering=$recovering fg=$foreground")};return}
   // 设备解不出超高清是终态结论：不再按源站繁忙重试，也不自动跳台，直接把
   // 「该设备不支持超高清，请换台或换线路」留在屏幕上。多线路台先让 failed()
   // 把其它线路走完，全部都不行才落到这句。
@@ -1487,7 +1500,7 @@ class PlaybackSession(private val context:Context,initial:Channel,private val sc
   // 多线路频道不做原地重试：在原地址上重试和换一条地址都是一次网关请求，但换
   // 地址还能绕开单条线路的限额。原地退避只留给没有备线的台（那里换无可换）。
   val multi = current.playbackRoutes.size > 1
-  if(!fatal&&!multi&&retrySameRoute(message,serial))return
+  if(!fatal&&!unreachable&&!multi&&retrySameRoute(message,serial)){runCatching{android.util.Log.w("ZapStop","same-route-retry ch=${current.number} ${current.name} try=$sameRouteRetries")};return}
   // Both the player callback and the prepare/resolve exception path converge
   // here. Mark the route that actually failed before the retry job advances
   // current/routeIndex; otherwise the 404 card stays visible until the next
@@ -1495,7 +1508,7 @@ class PlaybackSession(private val context:Context,initial:Channel,private val sc
   if(definitive)currentRoute?.let(RouteHealth::markPlaybackDefinitiveFailure)
   // 换台本身会让上一路流中断，这不是"线路故障"。手动换台 1.5 s 内的失败不记
   // 日志，否则 ZapFail 里全是自己按出来的噪声。
-  if(android.os.SystemClock.elapsedRealtime()-lastManualZapAt>=1500L)runCatching{android.util.Log.w("ZapFail","ch=${current.number} ${current.name} route=${routeIndex+1}/${current.playbackRoutes.size} warm=${if(tuneWarmHit)1 else 0}/${if(tuneWarmReady)1 else 0} definitive=$definitive msg=${message.replace('\n',' ').take(120)}")}
+  if(android.os.SystemClock.elapsedRealtime()-lastManualZapAt>=1500L)runCatching{android.util.Log.w("ZapFail","ch=${current.number} ${current.name} route=${routeIndex+1}/${current.playbackRoutes.size} warm=${if(tuneWarmHit)1 else 0}/${if(tuneWarmReady)1 else 0} definitive=$definitive unreachable=$unreachable msg=${message.replace('\n',' ').take(120)}")}
   if(offline()||networkLost){
    if(replay!=null)pendingPosition=pendingPosition?:player.currentPosition.coerceAtLeast(resumePosition)
    waitForNetwork()
@@ -1526,21 +1539,25 @@ class PlaybackSession(private val context:Context,initial:Channel,private val sc
    // 预算只封顶「同一个台的上游接触」。跳台换的是另一个台，接触计数随换台清零，
    // 所以不能因为本台钱花完就拒绝跳台——否则多线路台（竞速一次记两格）反而比
    // 单线路台更难自救。软/硬跳台额度、观众正在按键、手动选线这些保护照算。
-   val browsingBudget=!intentionalPick&&!AutoRecoveryPolicy.settledAfterManualZap(android.os.SystemClock.elapsedRealtime(),lastManualZapAt)
-   if(RollbackFlags.AUTO_RECOVERY&&app.prefs.autoHop&&!browsingBudget&&!manualPick&&!quietRecovery){
-    val orderedBudget=app.channels.displayChannels
-    if(AutoRecoveryPolicy.canHop(autoChannelHops,softChannelHops,definitive,orderedBudget.size)){
-     exhausted+=current.id
-     val jump=fallbackCandidates(current,orderedBudget).firstOrNull{it.id!=current.id&&it.id !in exhausted}
-     if(jump!=null){
-      if(definitive)autoChannelHops++ else softChannelHops++
-      runCatching{android.util.Log.w("ZapHop","budget-exhausted ch=${current.number} ${current.name} -> ${jump.number} ${jump.name} definitive=$definitive")}
-      player.pause();autoHopNote=AUTO_HOP_NOTE
-      retryJob=scope.launch{delay(300);if(!closed&&serial==tuneSerial&&foreground){error="";val index=preferredRoute(jump);tuneContacts=0;fallbackUsed=false;roundIndex=0;recovery.reset(index);attempt(jump,index)}}
-      return
-     }
-    }
+   val orderedBudget=app.channels.displayChannels
+   val jump=fallbackCandidates(current,orderedBudget).firstOrNull{it.id!=current.id&&it.id !in exhausted}
+   val hop=HopPolicy.afterBudgetExhausted(
+    autoRecovery=RollbackFlags.AUTO_RECOVERY,autoHop=app.prefs.autoHop,
+    intentionalPick=intentionalPick||hopChain,manualPick=manualPick,quietRecovery=quietRecovery,
+    now=android.os.SystemClock.elapsedRealtime(),lastManualZapAt=lastManualZapAt,
+    hopsUsed=autoChannelHops,softHopsUsed=softChannelHops,definitive=hopHard,
+    lineupSize=orderedBudget.size,candidateAvailable=jump!=null)
+   if(hop.allowed&&jump!=null){
+    exhausted+=current.id
+    if(hopHard)autoChannelHops++ else softChannelHops++
+    runCatching{android.util.Log.w("ZapHop","budget-exhausted ch=${current.number} ${current.name} -> ${jump.number} ${jump.name} definitive=$hopHard contacts=$tuneContacts")}
+    player.pause();autoHopNote=AUTO_HOP_NOTE
+    retryJob=scope.launch{delay(300);if(!closed&&serial==tuneSerial&&foreground){error="";val index=preferredRoute(jump);tuneContacts=0;fallbackUsed=false;roundIndex=0;recovery.reset(index);hopChain=true;attempt(jump,index)}}
+    return
    }
+   // 以前这里静默落到「源站繁忙」，看不出是哪一条闸门拦的。原因落日志，
+   // 下次「为什么没跳台」一条 ZapHop skip 就能回答。
+   runCatching{android.util.Log.w("ZapHop","skip ch=${current.number} ${current.name} reason=${hop.reason} definitive=$hopHard hops=$autoChannelHops/$softChannelHops candidates=${orderedBudget.size}")}
    noHopThisTune=true
    player.pause()
    error=MSG_SOURCE_BUSY
@@ -1620,13 +1637,16 @@ class PlaybackSession(private val context:Context,initial:Channel,private val sc
   // several channels on its own.
   // 明确点进一个台（列表/侧栏）时，「刚换台」保护不该生效：观众要看的是内容，
   // 这个台全坏就该自动跳到下一个能播的台，而不是停在这里讲道理。
-  val browsing=noHopThisTune||(!intentionalPick&&!AutoRecoveryPolicy.settledAfterManualZap(android.os.SystemClock.elapsedRealtime(),lastManualZapAt))
+  val intentional=intentionalPick||hopChain
+  val browsing=noHopThisTune||AutoRecoveryPolicy.browsingNow(intentional,android.os.SystemClock.elapsedRealtime(),lastManualZapAt)
+  val hopGate=if(!RollbackFlags.AUTO_RECOVERY)"auto-recovery-off" else if(!app.prefs.autoHop)"auto-hop-off" else if(nextRoute!=null)"has-route" else if(browsing)"browsing" else "ok"
+  runCatching{android.util.Log.w("ZapStop","hop-gate ch=${current.number} ${current.name} gate=$hopGate hops=$autoChannelHops/$softChannelHops hopHard=$hopHard nextRoute=$nextRoute browsing=$browsing intentional=$intentionalPick chain=$hopChain")}
   val nextChannel=if(!RollbackFlags.AUTO_RECOVERY||!app.prefs.autoHop)null else if(nextRoute==null&&!browsing){
    exhausted+=channel.id
    // Keep the failing channel at its original position. Appending it to the
    // visible list put it last, so a forward search had no candidate after it.
    val ordered=app.channels.displayChannels
-   if(!AutoRecoveryPolicy.canHop(autoChannelHops,softChannelHops,definitive,ordered.size)){
+   if(!AutoRecoveryPolicy.canHop(autoChannelHops,softChannelHops,hopHard,ordered.size)){
     // A large lineup is capped for safety. Only claim "no channels" when the
     // whole visible list was actually exhausted; otherwise say we paused.
     searchPaused=AutoRecoveryPolicy.searchPaused(autoChannelHops,ordered.size)
@@ -1636,11 +1656,11 @@ class PlaybackSession(private val context:Context,initial:Channel,private val sc
     val healthy=nearby.filter{it.id!=channel.id && it.id !in exhausted}
     // 预热结果不参与判死：自动跳台只按频道表/已试过的台筛选，不因预热失败跳过候选。
     val next=healthy.firstOrNull()
-    android.util.Log.w("NextTVSwitch","dir=$direction size=${ordered.size} cur=${channel.name}#${channel.number} all=${app.channels.channels.size} exhausted=${exhausted.size} soft=$softChannelHops auto=$autoChannelHops definitive=$definitive candidates=${nearby.size} healthy=${healthy.size} chosen=${next?.name}")
+    android.util.Log.w("NextTVSwitch","dir=$direction size=${ordered.size} cur=${channel.name}#${channel.number} all=${app.channels.channels.size} exhausted=${exhausted.size} soft=$softChannelHops auto=$autoChannelHops definitive=$hopHard candidates=${nearby.size} healthy=${healthy.size} chosen=${next?.name}")
     next
    }
   }else null
-  if(nextChannel!=null){if(definitive)autoChannelHops++ else softChannelHops++}
+  if(nextChannel!=null){if(hopHard)autoChannelHops++ else softChannelHops++}
   if(nextRoute==null&&nextChannel==null){
    quietRecovery=false;player.pause()
    if(uhdUnsupported){uhdNote=message;error=message;return}
@@ -1660,6 +1680,7 @@ class PlaybackSession(private val context:Context,initial:Channel,private val sc
    val allProvenDead=failRoutes.indices.all{unusableRoute(it)}
    val healthySibling=failRoutes.indices.any{it!=routeIndex&&!unusableRoute(it)}
    error=if(noHopThisTune)reason else routeFailureMessage(routeCount,healthySibling,allProvenDead,allRoutesTried,browsing,searchPaused,reason)
+   runCatching{android.util.Log.w("ZapStop","final ch=${current.number} ${current.name} reason=$reason text=${error.replace('\n',' ').take(60)} hops=${autoChannelHops}/${softChannelHops} canHop=${AutoRecoveryPolicy.canHop(autoChannelHops,softChannelHops,hopHard,failRoutes.size)} line=${AutoRecoveryPolicy.canHop(autoChannelHops,softChannelHops,hopHard,app.channels.displayChannels.size)}")}
    return
   }
   retryJob=scope.launch{
@@ -1672,7 +1693,7 @@ class PlaybackSession(private val context:Context,initial:Channel,private val sc
    if(offline()||networkLost){waitForNetwork();return@launch}
    // 换线复用播放器实例，只换 MediaSource：重建播放器会把「一次失败」放大成两次网关请求。
    if(nextRoute!=null){runCatching{android.util.Log.i("ZapRetry","ch=${channel.number} ${channel.name} failover $routeIndex->$nextRoute of $routeCount msg=${message.replace('\n',' ').take(60)}")};attempt(channel,nextRoute,forceReuse=true)}
-   else {recoveryBudget.reset();videoFailedRoutes.clear();manualDecoderMode="auto";manualDecoderMime=null;lastVideoFormat=null;val target=nextChannel!!;val index=preferredRoute(target);tuneContacts=0;fallbackUsed=false;roundIndex=0;recovery.reset(index);autoHopNote=AUTO_HOP_NOTE;attempt(target,index)}
+   else {recoveryBudget.reset();videoFailedRoutes.clear();manualDecoderMode="auto";manualDecoderMime=null;lastVideoFormat=null;val target=nextChannel!!;val index=preferredRoute(target);tuneContacts=0;fallbackUsed=false;roundIndex=0;recovery.reset(index);autoHopNote=AUTO_HOP_NOTE;hopChain=true;attempt(target,index)}
   }
  }
  fun seekReplay(position:Long){if(replay==null)return;val duration=player.duration.takeIf{it>0}?:((replay!!.stop-replay!!.start).coerceAtLeast(1));player.seekTo(position.coerceIn(0,(duration-1000).coerceAtLeast(0)));resumePosition=player.currentPosition}
@@ -1708,6 +1729,8 @@ class PlaybackSession(private val context:Context,initial:Channel,private val sc
   if(channels.isEmpty())return
   direction=if(delta<0)-1 else 1
   intentionalPick=false
+  // 观众一按方向键，自动跳台链就让位给观众：不再替他继续往前跳。
+  hopChain=false
   val now=android.os.SystemClock.elapsedRealtime()
   lastManualZapAt=now
   // 锚点只在“真的停了 600ms”之后才落定：按住期间不断累加，不会因为中途某一跳
