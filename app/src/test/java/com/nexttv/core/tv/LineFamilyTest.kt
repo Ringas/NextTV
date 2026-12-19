@@ -26,7 +26,17 @@ class LineFamilyTest {
         val a = LineFamily.of("https://live-dtocnc-cdn.ysp.cc/live/a.m3u8")
         val b = LineFamily.of("https://LIVE-DTOCNC-CDN.ysp.cc/live/b.m3u8")
         assertEquals(a, b)
-        assertEquals("live-dtocnc-cdn.ysp.cc", a)
+        assertTrue(a.startsWith("live-dtocnc-cdn.ysp.cc"))
+    }
+
+    @Test
+    fun sameGatewayHostWithDifferentNamedPathsAreDifferentFamilies() {
+        // 1905 网关里这些名字路径各走各的上游，不能因为 host 相同就连坐。
+        val hn = LineFamily.of("http://192.168.9.115:1905/hnntv-13")
+        val feng = LineFamily.of("http://192.168.9.115:1905/fengshows-info.flv")
+        val iqilu = LineFamily.of("http://192.168.9.115:1905/iqilu-sdtv")
+        assertEquals(3, setOf(hn, feng, iqilu).size)
+        assertTrue(hn.endsWith("/hnntv-13"))
     }
 
     @Test

@@ -27,12 +27,17 @@ internal object LineFamily {
         val path = uri.path.orEmpty()
         val host = uri.host.orEmpty()
         val trimmed = path.trim('/')
+        val head = trimmed.substringBefore('/').lowercase()
         return when {
             path.startsWith("/relay/", true) -> RELAY
             path.startsWith("/proxy/", true) -> PROXY
             trimmed.isNotEmpty() && trimmed.all { it.isDigit() } -> NUMERIC
-            host.isNotBlank() -> host.lowercase()
-            else -> OTHER
+            host.isBlank() -> OTHER
+            head.isBlank() -> host.lowercase()
+            // 同一个 host 下的不同首段往往是不同上游：1905 网关的 /hnntv-13、
+            // /fengshows-info.flv、/iqilu-sdtv 各走各的 CDN，只按 host 分族会把
+            // 它们串成一家，一家被拒就连坐另外几家——那正是这套机制要避免的事。
+            else -> host.lowercase() + "/" + head
         }
     }
 }
@@ -66,3 +71,33 @@ internal class FamilyCooldowns(private val clock: () -> Long = { SystemClock.ela
 }
 
 internal val FamilyCooldown = FamilyCooldowns()
+
+/**
+ * 「上游拒绝了我们」的统一入口。
+ *
+ * 两条路径都要走这里，否则会各认各的：真正起播时的 [StreamResolver]，和竞速
+ * 探活时的 [RouteRacer]。2026-12-19 电视实测就是这么漏的——竞速探活只把网关那句
+ * 「链接请求失败」判成 gatewayBusy（不判死），却没记族冷却，于是 relay 每切一个
+ * 台都被重新探一次，永远学不到它自己说的「17 秒后再来」。
+ */
+internal object UpstreamGate {
+    /**
+     * 认得出来就记一笔，返回本次记录的冷却毫秒数。
+     *
+     * 网关自己忙（批量探测限流）走 [GatewayCooldown] 的全局闸门；上游拒绝某一
+     * 家才按线族记账。两者互斥，不能互相顶替。
+     */
+    fun note(url: String, body: String): Long? {
+        if (GatewayCooldown.isThrottleBody(body)) {
+            GatewayCooldown.mute(GatewayCooldown.THROTTLE_MUTE_MS)
+            runCatching { android.util.Log.w("ZapThrottle", "gateway throttle: ${body.take(40).replace('\n', ' ')}") }
+            return null
+        }
+        val ms = GatewayCooldown.upstreamCooldownMs(body) ?: return null
+        val family = LineFamily.of(url)
+        FamilyCooldown.mute(family, ms)
+        // 必须用 w：release 里 v/d/i 会被 proguard 剥掉，i 打的日志在电视上看不见。
+        runCatching { android.util.Log.w("ZapNotice", "family=$family cooling=${ms}ms url=$url body=${body.take(60).replace('\n', ' ')}") }
+        return ms
+    }
+}

@@ -1608,7 +1608,7 @@ class PlaybackSession(private val context:Context,initial:Channel,private val sc
     quietRecovery=false;recovering=false;ready=false;loading=false
     loadingJob?.cancel();timeoutJob?.cancel();sameRouteJob?.cancel()
     error=MSG_SOURCE_BUSY
-    runCatching{android.util.Log.i("ZapNotice","hold ch=${current.number} ${current.name} family=${LineFamily.of(failRoutes[cooling].url)} wait=${wait}ms route=${cooling+1}/${current.playbackRoutes.size}")}
+    runCatching{android.util.Log.w("ZapNotice","hold ch=${current.number} ${current.name} family=${LineFamily.of(failRoutes[cooling].url)} wait=${wait}ms route=${cooling+1}/${current.playbackRoutes.size}")}
     sameRouteJob=scope.launch{delay(wait+150L);if(!closed&&serial==tuneSerial&&foreground)attempt(current,cooling,forceReuse=true)}
     return
    }

@@ -393,6 +393,9 @@ internal object RouteRacer {
                 com.nexttv.core.data.RouteHealth.markProbeFailure(route, definitive = true)
                 com.nexttv.StreamFormatGuard.mark(route.url)
             }
+            // 不管判死还是判「网关忙」，只要正文是网关自报的拒绝，就记一笔线族冷却：
+            // 竞速探活是每个台都会走的路径，这里不记，relay 每切一个台都要重新撞一次。
+            if (!usable) UpstreamGate.note(route.url, raw)
             Probe(status, latency, usable, definitive)
         } catch (e: Exception) {
             // 原来这里写死 (null, 0, false)：异常被吞掉，日志里只剩「status=null

@@ -202,15 +202,9 @@ suspend fun resolveStream(url: String, headers: Map<String, String> = emptyMap()
  *  - 「不同频道数」限流 → 是**我们**打太急，全局踩刹车（[GatewayCooldown]）；
  *  - 「官方 CDN 刚回 403，冷却中 N 秒」/「主备 CDN 均不可用」→ 是**那一家上游**
  *    拒了，只冷却这一条线族（[FamilyCooldown]），别家的线照常能用。
+ *
+ * 判据收在 [UpstreamGate] 里，竞速探活走同一个入口，免得两处各认各的。
  */
 private fun noteGatewayRejection(url: String, body: String) {
-    if (com.nexttv.core.tv.GatewayCooldown.isThrottleBody(body)) {
-        com.nexttv.core.tv.GatewayCooldown.mute(com.nexttv.core.tv.GatewayCooldown.THROTTLE_MUTE_MS)
-        runCatching { android.util.Log.i("ZapThrottle", "gateway throttle: ${body.take(40).replace('\n', ' ')}") }
-        return
-    }
-    val declared = com.nexttv.core.tv.GatewayCooldown.upstreamCooldownMs(body) ?: return
-    val family = com.nexttv.core.tv.LineFamily.of(url)
-    com.nexttv.core.tv.FamilyCooldown.mute(family, declared)
-    runCatching { android.util.Log.i("ZapNotice", "family=$family cooling=${declared}ms body=${body.take(60).replace('\n', ' ')}") }
+    com.nexttv.core.tv.UpstreamGate.note(url, body)
 }
