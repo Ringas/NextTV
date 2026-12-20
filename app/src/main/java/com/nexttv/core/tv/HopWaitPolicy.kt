@@ -52,6 +52,9 @@ internal object HopWaitPolicy {
     /** 冷却来源标记，与 [FamilyCooldowns.sourceOf] 一致。 */
     const val SOURCE_STATUS = "status"
 
+    /** 正文里写明了「N 秒」：和状态码那一路同样可信，只是载体不同。 */
+    const val SOURCE_BODY_SECONDS = "body-n"
+
     enum class Mode { NONE, QUICK, COUNTDOWN }
 
     data class Decision(val mode: Mode, val waitMs: Long) {
@@ -79,9 +82,11 @@ internal object HopWaitPolicy {
             HopPlanner.Reason.ALL_COOLING -> {
                 val raw = shortestWaitMs ?: return Decision.NONE
                 if (raw <= 0L) return Decision.NONE
-                // 上游明说的秒数照它等，但超过 15 s 就说明这条上游不是「稍等」；
-                // 正文猜出来的秒数一律压进加载区，先试一次再说。
-                val wait = if (source == SOURCE_STATUS) {
+                // 上游明说的秒数照它等（`Retry-After` 头和正文里的「N 秒」同权），
+                // 但超过 15 s 就说明这条上游不是「稍等」；正文只说了一句「现在不给」
+                // 又没写多久的，才压进加载区先试一次。
+                val explicit = source == SOURCE_STATUS || source == SOURCE_BODY_SECONDS
+                val wait = if (explicit) {
                     if (raw > STATUS_WAIT_MAX_MS) return Decision.NONE else raw
                 } else {
                     // 正文说「要歇 40 秒以上」和 Retry-After 说一样：不是稍等。

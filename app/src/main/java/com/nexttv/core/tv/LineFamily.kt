@@ -245,7 +245,10 @@ internal object UpstreamGate {
             runCatching { android.util.Log.w("ZapThrottle", "rejection burst: ${body.take(40).replace('\n', ' ')}") }
         }
         val ms = GatewayCooldown.upstreamCooldownMs(body) ?: return null
-        return muteFamily(url, ms, source = "body", detail = body.take(60).replace('\n', ' '))
+        // 正文里有没有明确写「N 秒」是两种证据：写了就照它的点等，只写了「现在不给」
+        // 就只能先压进加载区试一次。日志里用 body-n / body 区分，排查时一眼看得出。
+        val source = if (GatewayCooldown.explicitSecondsMs(body) != null) "body-n" else "body"
+        return muteFamily(url, ms, source = source, detail = body.take(60).replace('\n', ' '))
     }
 
     /**

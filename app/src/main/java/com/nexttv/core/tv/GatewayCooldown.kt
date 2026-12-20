@@ -76,6 +76,17 @@ internal object GatewayCooldown {
      * 一整页 HTML 错误页），按更保守的值。调用方只在「正文确实不是播放列表」时
      * 才进来问，所以结论在这三种情况下都成立，换个订阅源也照样成立。
      */
+    /**
+     * 正文里出现的那串「N 秒」本身，不做任何保守化处理。
+     *
+     * 和 [upstreamCooldownMs] 的区别只在「能不能分辨出来」：正文里明确写了秒数，
+     * 就是上游自己报的期限，值得照它等；只写了一句「现在不给你」但没写多久，才
+     * 需要我们自己估一个保守值。调用方据此决定是「按点等」还是「先试一次」。
+     */
+    fun explicitSecondsMs(body: String): Long? =
+        RETRY_SECONDS.find(body)?.groupValues?.getOrNull(1)?.toLongOrNull()
+            ?.let { sec -> (sec * 1_000L).coerceIn(MIN_UPSTREAM_MUTE_MS, MAX_UPSTREAM_MUTE_MS) }
+
     fun upstreamCooldownMs(body: String): Long? {
         // 我们自己的批量探测被拦，是全局闸门的事，不是某一家上游坏了。
         if (isThrottleBody(body)) return null

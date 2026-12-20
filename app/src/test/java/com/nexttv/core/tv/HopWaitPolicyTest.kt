@@ -68,10 +68,19 @@ class HopWaitPolicyTest {
 
     @Test
     fun `body hinted cooldown is retried inside the loading window`() {
-        // 正文猜出来的 12 秒通常偏保守：压到加载区（8 s）先试一次，而不是干等 12 秒。
+        // 正文只说了「现在不给」、没写多久：压到加载区（8 s）先试一次，而不是干等。
         val d = decide(HopPlanner.Reason.ALL_COOLING, 12_000L, source = "body")
         assertEquals(HopWaitPolicy.Mode.QUICK, d.mode)
         assertEquals(HopWaitPolicy.QUICK_MAX_MS + 150L, d.waitMs)
+    }
+
+    @Test
+    fun `body that names a number is honoured like the header`() {
+        // 正文写了「冷却中 12 秒」= 上游自己报的期限，和 Retry-After 一样值得按点等：
+        // 8 秒就回去撞一次只会白烧一格接触，还得再等一轮。
+        val d = decide(HopPlanner.Reason.ALL_COOLING, 12_000L, source = HopWaitPolicy.SOURCE_BODY_SECONDS)
+        assertEquals(HopWaitPolicy.Mode.COUNTDOWN, d.mode)
+        assertEquals(12_300L, d.waitMs)
     }
 
     @Test
