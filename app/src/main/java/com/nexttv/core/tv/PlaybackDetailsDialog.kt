@@ -36,8 +36,10 @@ import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.input.key.onPreviewKeyEvent
 import androidx.compose.ui.input.pointer.pointerInput
@@ -208,6 +210,45 @@ internal fun PlaybackDetailsDialog(engine: PlaybackSession, onDismiss: () -> Uni
                             if (index > 0) Spacer(Modifier.height(8.dp * layoutScale))
                             DetailBlock(block, scale)
                         }
+                    }
+                }
+                // 1080p 上默认层正好差一行的位置：最后一块被截掉半截，读起来像排版坏了。
+                // 截断本身没问题（能滚动），缺的是一个"下面还有"的暗示，所以底部留一条
+                // 融进面板底色的渐隐，再压一个向下的角标；滚到底就撤掉。
+                // 滚到中间时顶部同样会把一行切一半，给一条反方向的渐隐，让"上下都有内容"
+                // 这件事一眼可辨；顶到底各自撤掉。
+                if (detailScroll.value > 2) {
+                    Box(
+                        Modifier.align(Alignment.TopCenter).fillMaxWidth()
+                            .height(24.dp * layoutScale)
+                            .background(
+                                Brush.verticalGradient(
+                                    listOf(NextTvStyle.Surface, NextTvStyle.Surface.copy(alpha = 0f)),
+                                ),
+                            ),
+                    )
+                }
+                val below = detailScroll.maxValue - detailScroll.value
+                if (below > 2) {
+                    Box(
+                        Modifier.align(Alignment.BottomCenter).fillMaxWidth()
+                            .height(24.dp * layoutScale)
+                            .background(
+                                Brush.verticalGradient(
+                                    listOf(NextTvStyle.Surface.copy(alpha = 0f), NextTvStyle.Surface),
+                                ),
+                            ),
+                    )
+                    Canvas(
+                        Modifier.align(Alignment.BottomCenter)
+                            .padding(bottom = 3.dp * layoutScale)
+                            .size(12.dp * layoutScale),
+                    ) {
+                        val w = size.width
+                        val h = size.height
+                        val stroke = w * .16f
+                        drawLine(NextTvStyle.Muted, Offset(w * .16f, h * .34f), Offset(w * .5f, h * .68f), strokeWidth = stroke, cap = StrokeCap.Round)
+                        drawLine(NextTvStyle.Muted, Offset(w * .5f, h * .68f), Offset(w * .84f, h * .34f), strokeWidth = stroke, cap = StrokeCap.Round)
                     }
                 }
             }

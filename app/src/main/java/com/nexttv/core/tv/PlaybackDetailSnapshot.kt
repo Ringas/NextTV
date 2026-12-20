@@ -65,6 +65,28 @@ internal data class DetailSnapshot(
     val copyText: String,
 )
 
+/** 码率卡的「值 + 单位说明」。
+ *
+ *  四档顺序是有意的：UHD 被拦下来时画面本来就没出来，说什么都算误导；有清单码率就报码率
+ *  （有峰值再补一句）；清单里没有 BANDWIDTH 的源（部分 relay 变体）Media3 给 -1，但接收
+ *  速率实测得到，就报实测并写明「实测」；实在什么都没有才写「源未标注」；连画面都没出来
+ *  才允许写「未出画」。
+ */
+internal fun bitrateCardText(
+    bitrate: Int,
+    peak: Int?,
+    measuredBps: Long?,
+    rendered: Boolean,
+    uhdBlocked: Boolean,
+): Pair<String, String> = when {
+    uhdBlocked -> "—" to "未出画"
+    bitrate > 0 && peak != null -> mbpsValue(bitrate) to "Mbps · 峰值 ${mbpsValue(peak)}"
+    bitrate > 0 -> mbpsValue(bitrate) to "Mbps · 当前轨道"
+    rendered && measuredBps != null -> mbpsValue(measuredBps) to "Mbps · 实测"
+    rendered -> "—" to "源未标注"
+    else -> "—" to "未出画"
+}
+
 internal fun PlaybackSession.detailSnapshot(displayLabel: String): DetailSnapshot {
     val liveFailure = lastFailure
     // 解码失败会把 player.videoFormat 清掉，退回到渲染器最后报上来的格式，
@@ -122,15 +144,14 @@ internal fun PlaybackSession.detailSnapshot(displayLabel: String): DetailSnapsho
         NextTvStyle.SpecWarmText,
         GlyphKind.Screen,
     )
+    // 清单里没有 BANDWIDTH 的源（部分 relay 变体）Media3 给的 bitrate 就是 -1，
+    // 但接收速率是实测到的，所以退到实测值，别把「源自报缺失」写成「未出画」。
+    val measuredBps = (bytesPerSecond * 8L).takeIf { it > 0L }
+    val bitrateText = bitrateCardText(bitrate, peak, measuredBps, rendered, uhdBlocked)
     val bitrateCard = MetricCard(
         "码率",
-        if (uhdBlocked) "—" else if (bitrate > 0) mbpsValue(bitrate) else "—",
-        when {
-            uhdBlocked -> "未出画"
-            bitrate <= 0 -> "未出画"
-            peak != null -> "Mbps · 峰值 ${mbpsValue(peak)}"
-            else -> "Mbps · 当前轨道"
-        },
+        bitrateText.first,
+        bitrateText.second,
         NextTvStyle.AccentText,
         GlyphKind.Wave,
     )
