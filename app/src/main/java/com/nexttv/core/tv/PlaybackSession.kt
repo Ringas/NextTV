@@ -256,7 +256,8 @@ class PlaybackSession(private val context:Context,initial:Channel,private val sc
   // 所以「这次失败到底是 relay 还是 cast 的」只能从这里回传。
   onResolved={channelId,url->tuneResolvedChannel=channelId;tuneResolvedUrl=url},
  )
- private val preloader=PlaybackPreloader(app,resources,preloadPool,sourceFactory,::preferredRoute,::sweepDirection)
+ private val preloader=PlaybackPreloader(app,resources,preloadPool,sourceFactory,::preferredRoute,::sweepDirection,
+  isPlaying={rendered&&!loading&&!recovering})
  // 单槽：规范明确不做双槽；相邻台预热由 PlaybackPreloader 串行、错开 2 秒执行。
  // 4K 稳定前不预热：刚起播的超高清正在抢带宽与硬解，邻居预热会把它拖成卡顿；
  // 稳定 3 秒后由 startUhdSettle 重新拉起（预热模式为「关闭」时始终是 0）。
@@ -2322,7 +2323,7 @@ class PlaybackSession(private val context:Context,initial:Channel,private val sc
   // 抓分片要和这一路直播抢带宽和 CPU（实测 1080p 在播时 NextTV-media 线程吃到 36%，
   // ExoPlayer 的 Loader 只有 52%，直接表现为掉帧）。清单层已经省掉 DNS/TLS/解析，
   // 起播加速的大部分还在，抢带宽的那部分去掉。
-  preloader.warm(current.id,direction,shallowOnly=uhd||rendered){
+  preloader.warm(current.id,direction,shallowOnly=uhd){
    // warmSlotCount 也进条件：4K 一旦确认（uhdSettling=true）循环必须当场退出，
    // 否则它会带着普通分辨率的节奏继续给邻台发预热。
    warmSlotCount>0&&serial==tuneSerial&&!closed&&foreground&&replay==null&&!offline()&&!loading&&!recovering

@@ -37,6 +37,12 @@ internal class PlaybackPreloader(
   * 里面还留着上一段反过来按的旧票，扫台时会把预热打到反方向（实测 UP 扫台命中 1/7）。
   */
  private val sweepDirection: () -> Int? = { null },
+ /**
+  * 此刻是不是「已经出画、就在观众眼前播着」。播放中邻台只取清单：
+  * 抓开头分片会和这一路直播抢带宽与 CPU（实测 1080p 在播时 NextTV-media 线程 18–36%）。
+  * 用回调而不是入参快照，冷启那一刻还没出画，出画后要能立刻降级。
+  */
+ private val isPlaying: () -> Boolean = { false },
 ) {
  private val budget=PreheatBudget(window=GatewayContactBudget.window)
  /** 真播层用的小缓冲：只验证能出首帧，不抢当前频道的带宽。 */
@@ -117,6 +123,8 @@ internal class PlaybackPreloader(
    )
    val refreshMs=PreloadPolicy.refreshIntervalMillis(resources.memoryClass,resources.isLowRamDevice)
    val currentUhd=isUhd(settledChannels[settledIndex])
+   // 在播时降级为清单层（含出画后才开始的这一轮，所以每 tick 现算）。
+   val liveManifestOnly=shallowOnly||isPlaying()
    // 第 2 层（主方向）：清单 + 开头分片，不建会话、不占解码器。
    if(manifestPrimaryAt==0L||SystemClock.elapsedRealtime()-manifestPrimaryAt>=refreshMs){
     if(!awaitNeighborGap(lastNeighborActionAt,stillCurrent))return
@@ -125,7 +133,7 @@ internal class PlaybackPreloader(
     lastNeighborActionAt=actionAt
     val channel=primary?.let{settledChannels[it.index]}
     if(channel!=null){
-     val manifestOnly=shallowOnly||(currentUhd&&isUhd(channel))
+     val manifestOnly=liveManifestOnly||(currentUhd&&isUhd(channel))
      runCatching{android.util.Log.i(LogTags.PREHEAT,"layer=manifest-light dwell=${actionAt-tunedAt}ms ch=${channel.name} manifestOnly=$manifestOnly used=${budget.contactsLastMinute(actionAt)}")}
      if(warmOne(channel,deep=false,stillCurrent,manifestOnly))warmFailStreak=0 else warmFailStreak++
      if(warmFailStreak>0)warmQuietUntil=SystemClock.elapsedRealtime()+PreheatPolicy.failureBackoffMs(warmFailStreak)
@@ -146,7 +154,7 @@ internal class PlaybackPreloader(
     manifestOppositeAt=actionAt
     lastNeighborActionAt=actionAt
     val channel=settledChannels[manifestOpposite]
-    val manifestOnly=(shallowOnly||currentUhd)&&isUhd(channel)
+    val manifestOnly=liveManifestOnly||(currentUhd&&isUhd(channel))
     runCatching{android.util.Log.i(LogTags.PREHEAT,"layer=manifest-light-opposite dwell=${actionAt-tunedAt}ms ch=${channel.name} manifestOnly=$manifestOnly used=${budget.contactsLastMinute(actionAt)}")}
     if(warmOne(channel,deep=false,stillCurrent,manifestOnly))warmFailStreak=0 else warmFailStreak++
     if(warmFailStreak>0)warmQuietUntil=SystemClock.elapsedRealtime()+PreheatPolicy.failureBackoffMs(warmFailStreak)
@@ -154,7 +162,7 @@ internal class PlaybackPreloader(
    // 第 3 层：真播到首帧。4K 当前台/4K 邻居都只留清单层，永不进这里。
    // deepQuiet：连按浏览期间不启动——探针只写耗时账本，对下一次换台没有加速，
    // 却要占掉一次接触配额；第 2 层此刻正需要配额，否则后续频道全变冷启。
-   if(!shallowOnly&&!currentUhd&&PreheatPolicy.deepQuiet(dwell)&&budget.canStartDeep()){
+   if(!liveManifestOnly&&!currentUhd&&PreheatPolicy.deepQuiet(dwell)&&budget.canStartDeep()){
     val primaryChannel=primary?.let{settledChannels[it.index]}
     if(primaryChannel!=null&&deepPrimaryAt==0L&&PreheatPolicy.deepPrimaryDue(SystemClock.elapsedRealtime()-tunedAt)&&
      PreheatPolicy.deepAllowed(isUhd(primaryChannel))){
