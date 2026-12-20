@@ -12,9 +12,9 @@ import com.nexttv.core.data.Program
 import com.nexttv.core.data.playbackHeaders
 import com.nexttv.core.data.playbackUserAgent
 import com.nexttv.core.data.replayAddress
-import com.nexttv.ResolvedStream
-import com.nexttv.StreamFormatGuard
-import com.nexttv.resolveStream
+import com.nexttv.net.ResolvedStream
+import com.nexttv.net.StreamFormatGuard
+import com.nexttv.net.resolveStream
 
 /**
  * 局域网明文地址（私有 IP / 回环）。对这类地址做一次探测只花一个局域网 RTT，
@@ -49,7 +49,7 @@ internal class PlaybackSourceFactory(
   val src=app.channels.sources.firstOrNull{it.id==route.sourceId}
   val headers=playbackHeaders(src,app.prefs.defaultUserAgent,app.prefs.defaultReferer,route.headers)
   val ua=playbackUserAgent(headers,app.prefs.defaultUserAgent)
-  if(!com.nexttv.supportsHttpPlayback(route.url))throw UnsupportedPlaybackProtocol()
+  if(!com.nexttv.net.supportsHttpPlayback(route.url))throw UnsupportedPlaybackProtocol()
   if(app.prefs.httpsOnly&&!route.url.startsWith("https://",true))throw HttpsRequired()
   val hasCredentialHeaders=headers.keys.any{!it.equals("User-Agent",true)}
   val rawUrl=replay?.let{replayAddress(route,it,System.currentTimeMillis())}?:route.url
@@ -66,14 +66,14 @@ internal class PlaybackSourceFactory(
   // 这类线路直接按 HLS 交给播放器，让真正要播的那条链路去决定成败。
   val plainPath=runCatching{java.net.URL(rawUrl).path.lowercase()}.getOrDefault("")
   val knownExt=listOf(".m3u8",".mp4",".ts",".mkv",".mp3",".aac").any{plainPath.endsWith(it)}
-  val resolved=if(!knownExt) ResolvedStream(rawUrl,com.nexttv.HLS_MIME)
+  val resolved=if(!knownExt) ResolvedStream(rawUrl,com.nexttv.net.HLS_MIME)
    else resolveStream(rawUrl,headers,app.prefs.httpsOnly,probe=mustProbe)
   runCatching{android.util.Log.i("ZapResolve","ch=${channel.number} ${channel.name} route=${index+1} probe=$mustProbe mime=${resolved.mime} from=$rawUrl to=${resolved.url}")}
   if(mustProbe&&resolved.mime==null)throw SourceTextError()
   // playbackRoutes 里存的永远是 m3u 给的原地址（relay），cast 替换只发生在这一次
   // 解析里，不会回写。所以在这里记：解析出真清单就说明这条 cast 通道是通的，
   // 下次进同一个台可以直接用，不必再撞一次 relay 的假 200。
-  if(com.nexttv.SiblingFallback.isSibling(resolved.url))com.nexttv.SiblingFallback.remember(channel.id,resolved.url)
+  if(com.nexttv.net.SiblingFallback.isSibling(resolved.url))com.nexttv.net.SiblingFallback.remember(channel.id,resolved.url)
   onResolved(channel.id,resolved.url)
   if(app.prefs.httpsOnly&&!resolved.url.startsWith("https://",true))throw HttpsRequired()
   val expectedReplay=replay?.start
@@ -109,7 +109,7 @@ private fun httpStatus(error:Throwable):Int?=
  generateSequence(error){it.cause}.take(12).mapNotNull{it->
   when(it){
    is androidx.media3.datasource.HttpDataSource.InvalidResponseCodeException->it.responseCode
-   is com.nexttv.StreamHttpStatusException->it.status
+   is com.nexttv.net.StreamHttpStatusException->it.status
    else->null
   }
  }.firstOrNull()

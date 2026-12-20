@@ -2,6 +2,7 @@ package com.nexttv
 import com.nexttv.core.tv.TransferRateWindow
 import org.junit.Assert.assertEquals
 import org.junit.Test
+import com.nexttv.format.transferRateLabel
 class TransferRateWindowTest {
  @Test fun largerRatesKeepAReadableUnit(){assertEquals("1.0 GB/s",transferRateLabel(1073741824));assertEquals("1.0 MB/s",transferRateLabel(1048576))}
  @Test fun burstDownloadsDoNotImmediatelyBecomeAZeroRate(){

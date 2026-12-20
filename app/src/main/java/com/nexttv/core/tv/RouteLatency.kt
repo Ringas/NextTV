@@ -5,7 +5,7 @@ import android.os.SystemClock
 import com.nexttv.core.App
 import com.nexttv.core.data.ChannelRoute
 import com.nexttv.core.data.playbackHeaders
-import com.nexttv.supportsHttpPlayback
+import com.nexttv.net.supportsHttpPlayback
 import java.net.HttpURLConnection
 import java.net.URL
 import java.nio.charset.StandardCharsets

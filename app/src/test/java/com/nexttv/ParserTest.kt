@@ -4,6 +4,9 @@ import com.nexttv.core.data.XmltvTimeParser
 import org.junit.Assert.*
 import org.junit.Test
 import java.time.Instant
+import com.nexttv.net.HLS_MIME
+import com.nexttv.net.streamMime
+import com.nexttv.net.supportsHttpPlayback
 /** Production parser and time parsing cases for Next TV. */
 class ParserTest {
  @Test fun emptyPlaylist(){assertTrue(M3uParser.parse("","provider").channels.isEmpty())}

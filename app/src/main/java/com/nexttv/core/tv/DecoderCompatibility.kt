@@ -6,7 +6,7 @@ import android.content.Context
 import androidx.media3.common.Format
 import androidx.media3.exoplayer.DefaultRenderersFactory
 import androidx.media3.exoplayer.mediacodec.MediaCodecUtil
-import com.nexttv.NextTvRenderersFactory
+import com.nexttv.player.NextTvRenderersFactory
 
 internal data class DecoderPreferences(val videoSoftwareMime:String?=null,val audioSoftwareMime:String?=null,val preferMp2Software:Boolean=false,val forcePcm:Boolean=false,val discouragedVideoNames:Set<String> = emptySet(),val videoHardwareOnly:Boolean=false){
  val defaultSelection get()=videoSoftwareMime==null&&audioSoftwareMime==null&&!preferMp2Software&&!forcePcm&&!videoHardwareOnly

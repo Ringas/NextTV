@@ -6,7 +6,7 @@ import com.nexttv.core.App
 import com.nexttv.core.data.Channel
 import com.nexttv.core.data.ChannelRoute
 import com.nexttv.core.data.playbackHeaders
-import com.nexttv.supportsHttpPlayback
+import com.nexttv.net.supportsHttpPlayback
 import java.net.HttpURLConnection
 import java.net.URL
 import java.nio.charset.StandardCharsets
@@ -409,7 +409,7 @@ internal object RouteRacer {
             val definitive = !usable && !gatewayBusy
             if (usable) {
                 com.nexttv.core.data.RouteHealth.markProbeSuccess(route)
-                com.nexttv.StreamFormatGuard.clear(route.url)
+                com.nexttv.net.StreamFormatGuard.clear(route.url)
                 // 探针验到能播也是一次「出画证据」：如果这一族正被冷却，说明冷
                 // 却扣错了对象，交给分族去把这个前缀拆出来。
                 LineFamily.notePlayed(route.url)
@@ -417,7 +417,7 @@ internal object RouteRacer {
                 // 只有真·格式无效（JSON/HTML 错误页、二级清单不是播放列表）才判死；
                 // RouteHealth 只记 10 分钟且不落盘，StreamFormatGuard 同样 10 分钟。
                 com.nexttv.core.data.RouteHealth.markProbeFailure(route, definitive = true)
-                com.nexttv.StreamFormatGuard.mark(route.url)
+                com.nexttv.net.StreamFormatGuard.mark(route.url)
             }
             // 不管判死还是判「网关忙」，只要正文是网关自报的拒绝，就记一笔线族冷却：
             // 竞速探活是每个台都会走的路径，这里不记，relay 每切一个台都要重新撞一次。

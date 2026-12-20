@@ -1,9 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-only
 package com.nexttv.core.data
 
-import com.nexttv.NamedSubscriptionAddress
-import com.nexttv.parseNamedSubscriptionAddress
-
 /** Shared add/edit resolution. Metadata and source identity survive edits and duplicate-URL adds. */
 internal fun subscriptionFromAddress(input:String,sources:List<Source>,editing:Source?=null,newId:()->String={java.util.UUID.randomUUID().toString()}):Source {
  val parsed=parseNamedSubscriptionAddress(input)

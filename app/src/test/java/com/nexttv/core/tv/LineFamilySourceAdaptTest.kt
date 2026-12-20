@@ -2,7 +2,7 @@
 package com.nexttv.core.tv
 
 import com.nexttv.core.data.RouteTopology
-import com.nexttv.resolveStream
+import com.nexttv.net.resolveStream
 import kotlinx.coroutines.runBlocking
 import org.junit.After
 import org.junit.Assert.assertEquals

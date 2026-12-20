@@ -11,7 +11,7 @@ import com.nexttv.BuildConfig
 import com.nexttv.core.data.M3uParser
 import com.nexttv.core.data.Prefs
 import com.nexttv.core.data.RouteTopology
-import com.nexttv.resolveStream
+import com.nexttv.net.resolveStream
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
@@ -235,7 +235,7 @@ class ClusterAuditActivity : Activity() {
         if (routes.isEmpty()) {
             out.appendLine("  没有匹配的台"); out.appendLine(); return out.toString()
         }
-        com.nexttv.SiblingFallback.reset()
+        com.nexttv.net.SiblingFallback.reset()
         SiblingMounts.reset()
         // `-e noseed 1`：关掉人工登记的兜底种子，验证「纯靠清单学习」也能找到出口。
         SiblingMounts.seedsEnabled = intent?.getStringExtra("noseed")?.trim() != "1"
@@ -254,7 +254,7 @@ class ClusterAuditActivity : Activity() {
                 val t0 = android.os.SystemClock.uptimeMillis()
                 val resolved = runCatching {
                     kotlinx.coroutines.runBlocking {
-                        com.nexttv.resolveStream(candidate, emptyMap(), false, probe = true)
+                        com.nexttv.net.resolveStream(candidate, emptyMap(), false, probe = true)
                     }
                 }
                 val ms = android.os.SystemClock.uptimeMillis() - t0

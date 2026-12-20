@@ -22,7 +22,7 @@ import com.nexttv.core.App
 import com.nexttv.core.data.Channel
 import com.nexttv.core.data.playbackHeaders
 import com.nexttv.core.data.playbackUserAgent
-import com.nexttv.resolveStream
+import com.nexttv.net.resolveStream
 import kotlinx.coroutines.*
 import kotlinx.coroutines.flow.first
 

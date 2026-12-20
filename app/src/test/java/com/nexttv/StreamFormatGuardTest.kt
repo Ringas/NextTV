@@ -4,6 +4,7 @@ package com.nexttv
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import com.nexttv.net.StreamFormatGuard
 
 /** 坏清单标记必须是可撤销的：探针后来验到好清单，不该让它继续陪跑 10 分钟。 */
 class StreamFormatGuardTest {

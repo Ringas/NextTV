@@ -2,6 +2,7 @@ package com.nexttv
 
 import org.junit.Assert.assertEquals
 import org.junit.Test
+import com.nexttv.format.resolutionLabel
 
 class PlaybackLabelsTest {
     @Test fun resolutionKeepsRequiredSuffix() {

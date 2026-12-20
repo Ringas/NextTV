@@ -1,4 +1,4 @@
-package com.nexttv
+package com.nexttv.core.ui
 
 /** Opt-in Activity.dump diagnostics. Disabled during normal operation. */
 internal object ScrollBenchmark {

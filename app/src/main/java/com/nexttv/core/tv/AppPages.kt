@@ -28,7 +28,7 @@ import androidx.compose.ui.unit.*
 import androidx.tv.material3.Text
 import com.nexttv.BuildConfig
 import com.nexttv.R
-import com.nexttv.parseNamedSubscriptionAddress
+import com.nexttv.core.data.parseNamedSubscriptionAddress
 import com.nexttv.core.App
 import com.nexttv.core.data.*
 import com.nexttv.core.ui.*

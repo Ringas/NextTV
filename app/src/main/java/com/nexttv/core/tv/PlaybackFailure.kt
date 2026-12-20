@@ -3,7 +3,7 @@ package com.nexttv.core.tv
 
 import androidx.media3.common.PlaybackException
 import androidx.media3.datasource.HttpDataSource
-import com.nexttv.StreamHttpStatusException
+import com.nexttv.net.StreamHttpStatusException
 import java.net.ConnectException
 import java.net.MalformedURLException
 import java.net.NoRouteToHostException

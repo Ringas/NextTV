@@ -8,9 +8,7 @@
    <intent-filter><action android:name="android.intent.action.MAIN"/><category android:name="android.intent.category.LEANBACK_LAUNCHER"/></intent-filter>
    <meta-data android:name="beidouui_icon" android:value="beidouui_icon.png"/>
   </activity>
-  <!-- 只在 debug 包里生效的线族自检页（代码内部有 BuildConfig.DEBUG 兜底）。 -->
-  <activity android:name=".core.tv.ClusterAuditActivity" android:exported="true" android:screenOrientation="portrait" android:theme="@style/NextTvTheme"/>
-  <activity-alias android:name=".core.tv.PhoneLauncher" android:targetActivity=".core.tv.TvActivity" android:exported="true" android:icon="@mipmap/ic_launcher" android:label="@string/app_name">
+    <activity-alias android:name=".core.tv.PhoneLauncher" android:targetActivity=".core.tv.TvActivity" android:exported="true" android:icon="@mipmap/ic_launcher" android:label="@string/app_name">
    <intent-filter><action android:name="android.intent.action.MAIN"/><category android:name="android.intent.category.LAUNCHER"/></intent-filter>
   </activity-alias>
  </application>

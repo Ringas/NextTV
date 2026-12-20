@@ -1,4 +1,4 @@
-package com.nexttv
+package com.nexttv.core.ui
 
 import androidx.compose.foundation.lazy.grid.LazyGridState
 import androidx.compose.ui.Modifier

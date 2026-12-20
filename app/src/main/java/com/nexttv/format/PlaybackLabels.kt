@@ -1,4 +1,4 @@
-package com.nexttv
+package com.nexttv.format
 
 fun resolutionLabel(height: Int): String = when {
     height >= 4320 -> "8K"

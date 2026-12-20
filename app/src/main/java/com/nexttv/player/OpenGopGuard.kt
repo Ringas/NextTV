@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-only
-package com.nexttv
+package com.nexttv.player
 
 import java.nio.ByteBuffer
 

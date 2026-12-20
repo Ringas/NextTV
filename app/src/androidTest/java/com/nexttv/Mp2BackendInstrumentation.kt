@@ -36,6 +36,9 @@ import java.util.concurrent.atomic.AtomicLong
 import kotlinx.coroutines.runBlocking
 import org.json.JSONArray
 import org.json.JSONObject
+import com.nexttv.net.resolveStream
+import com.nexttv.player.Mp2AudioRenderer
+import com.nexttv.player.Mp2Decoder
 
 /** Forced backend comparison. No alternate audio decoder can mask a failed backend. */
 class Mp2BackendInstrumentation : Instrumentation() {

@@ -1,8 +1,8 @@
 package com.nexttv.core.tv
 
-import com.nexttv.resolutionLabel
-import com.nexttv.audioChannelLabel
-import com.nexttv.transferRateLabel
+import com.nexttv.format.resolutionLabel
+import com.nexttv.format.audioChannelLabel
+import com.nexttv.format.transferRateLabel
 
 /** Compact identity row: route, resolution, audio channels, actual receive speed.
  *  The route badge is always concrete once the channel has any route at all — the

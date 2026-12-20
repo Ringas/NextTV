@@ -1,5 +1,7 @@
-package com.nexttv
+package com.nexttv.net
 
+import com.nexttv.core.data.AddressInputKind
+import com.nexttv.core.data.normalizeAddressInput
 import java.io.Closeable
 import java.net.Inet4Address
 import java.net.InetAddress
@@ -115,15 +117,6 @@ class SubscriptionInputServer(
         runCatching { server.close() }
         runCatching { client?.close() }
     }
-}
-
-fun validateSubscriptionAddress(value: String): String {
-    val text = value.trim()
-    require(text.length in 1..2048 && text.none { it.isWhitespace() || it.code < 32 })
-    val uri = URI(text)
-    require(uri.scheme in listOf("http", "https") && !uri.host.isNullOrBlank() && uri.rawFragment == null)
-    require(uri.port == -1 || uri.port in 1..65535)
-    return text
 }
 
 fun subscriptionLanAddress(): InetAddress = NetworkInterface.getNetworkInterfaces().toList()

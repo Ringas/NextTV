@@ -1,7 +1,7 @@
 package com.nexttv.core.tv
 
 import androidx.media3.common.PlaybackException
-import com.nexttv.StreamHttpStatusException
+import com.nexttv.net.StreamHttpStatusException
 import java.net.UnknownHostException
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse

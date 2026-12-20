@@ -11,6 +11,9 @@ import org.junit.Test
 import java.lang.reflect.Proxy
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
+import com.nexttv.player.AudioGapFillerSink
+import com.nexttv.player.AudioGapLog
+import com.nexttv.player.alignedGapBytes
 
 class AudioGapFillerTest {
     @Before fun silenceLog() {

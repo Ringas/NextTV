@@ -5,7 +5,7 @@ package com.nexttv.core.tv
 import androidx.media3.datasource.DataSpec
 import androidx.media3.datasource.HttpDataSource
 import androidx.media3.datasource.TransferListener
-import com.nexttv.sameHttpOrigin
+import com.nexttv.net.sameHttpOrigin
 
 /**
  * Credentials are scoped to the origin they were configured for. Every open

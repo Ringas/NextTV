@@ -9,6 +9,7 @@ import android.os.SystemClock
 import androidx.media3.extractor.MpegAudioUtil
 import java.io.File
 import java.nio.ByteBuffer
+import com.nexttv.player.Mp2Decoder
 
 class JLayerFrameBoundaryInstrumentation : Instrumentation() {
     override fun onCreate(arguments: Bundle?) {

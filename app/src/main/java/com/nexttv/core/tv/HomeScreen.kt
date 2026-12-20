@@ -29,7 +29,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.*
 import androidx.tv.material3.Text
-import com.nexttv.parseNamedSubscriptionAddress
+import com.nexttv.core.data.parseNamedSubscriptionAddress
 import com.nexttv.R
 import com.nexttv.core.App
 import com.nexttv.core.data.*
@@ -38,7 +38,7 @@ import kotlinx.coroutines.*
 import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.first
-import com.nexttv.observeGridDraws
+import com.nexttv.core.ui.observeGridDraws
 
 @Composable fun HomeScreen(onExit:()->Unit,onLaunchReady:(()->Unit)?=null){
  val homeCompositionCount=remember{intArrayOf(0)}

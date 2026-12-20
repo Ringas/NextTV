@@ -9,6 +9,8 @@ import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
 import org.junit.Assert.*
 import org.junit.Test
+import com.nexttv.core.data.validateSubscriptionAddress
+import com.nexttv.net.SubscriptionInputServer
 
 class SubscriptionInputTest {
     companion object { init { System.setProperty("sun.net.http.allowRestrictedHeaders", "true") } }

@@ -15,6 +15,7 @@ import com.nexttv.core.ui.Ui
 import kotlinx.coroutines.runBlocking
 import java.io.File
 import java.util.concurrent.CopyOnWriteArrayList
+import com.nexttv.core.ui.MotionProbe
 
 /** Legacy pre-1.3.3 hierarchy probe. Superseded by StyleNavigationInstrumentation.
  * Its group-title focus and first-card Back assertions intentionally do not define current acceptance. */

@@ -19,35 +19,6 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.nexttv.core.data.Channel
 import com.nexttv.core.ui.LogoLoader
-import com.nexttv.core.ui.Ui
-
-/** Shared channel mark for home grid, lists, and player chrome. */
-@Composable
-fun ChannelLogo(channel: Channel, modifier: Modifier = Modifier, showFallback: Boolean = true) {
-    val context = LocalContext.current
-    var logo by remember(channel.logo) { mutableStateOf<Bitmap?>(LogoLoader.cached(channel.logo)) }
-    DisposableEffect(channel.logo) {
-        val cancel = if (logo == null) LogoLoader.fetch(context, channel.logo) { logo = it } else ({})
-        onDispose { cancel() }
-    }
-    Box(modifier, contentAlignment = Alignment.Center) {
-        if (logo != null) {
-            Image(
-                logo!!.asImageBitmap(),
-                "${channel.name} 台标",
-                Modifier.fillMaxSize().padding(10.dp),
-                contentScale = ContentScale.Fit
-            )
-        } else if (showFallback) {
-            AppText(
-                Ui.shortName(channel.name),
-                fontSize = 34.sp,
-                fontWeight = FontWeight.Bold,
-                color = Color(0x4DFFFFFF)
-            )
-        }
-    }
-}
 
 /**
  * 首页卡片的画面区：台标本身就是卡片内容，铺满整块 16:9，只留 4dp 呼吸边。

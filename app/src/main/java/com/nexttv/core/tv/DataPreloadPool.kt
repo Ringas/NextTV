@@ -131,7 +131,7 @@ internal class DataPreloadPool(private val context:Context) {
  fun add(channelId:String,source:MediaSource,routeIndex:Int,deep:Boolean,manifestOnly:Boolean=false):Entry?{
   if(channelId in entries)return null
   val m=manager
-  val hls=source.mediaItem.localConfiguration?.mimeType==com.nexttv.HLS_MIME
+  val hls=source.mediaItem.localConfiguration?.mimeType==com.nexttv.net.HLS_MIME
   // manifestOnly：浅预热只停在“清单已准备”，不继续拉开头分片。
   m.add(source,when{
    !deep&&manifestOnly->KIND_SOURCE

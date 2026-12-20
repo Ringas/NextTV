@@ -12,6 +12,7 @@ import java.net.HttpURLConnection
 import java.net.ServerSocket
 import java.net.URL
 import java.util.concurrent.CopyOnWriteArrayList
+import com.nexttv.net.resolveStream
 
 /**
  * 同一套规则，先在**真实订阅源**上对一遍，再换几种**写法完全不同的源**看它自己适配。
@@ -197,7 +198,7 @@ class LineFamilyMockSourceInstrumentation : Instrumentation() {
     }
 
     private suspend fun resolve(url: String) =
-        com.nexttv.resolveStream(url, emptyMap(), httpsOnly = false, probe = true)
+        com.nexttv.net.resolveStream(url, emptyMap(), httpsOnly = false, probe = true)
 
     private fun fetch(url: String): String? = runCatching {
         val connection = URL(url).openConnection() as HttpURLConnection

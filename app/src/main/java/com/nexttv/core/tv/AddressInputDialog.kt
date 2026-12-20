@@ -17,11 +17,11 @@ import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.tv.material3.Text
-import com.nexttv.SubscriptionInputServer
-import com.nexttv.subscriptionLanAddress
-import com.nexttv.AddressInputKind
-import com.nexttv.normalizeAddressInput
-import com.nexttv.addressInputLabels
+import com.nexttv.net.SubscriptionInputServer
+import com.nexttv.net.subscriptionLanAddress
+import com.nexttv.core.data.AddressInputKind
+import com.nexttv.core.data.normalizeAddressInput
+import com.nexttv.core.data.addressInputLabels
 import com.nexttv.core.ui.QrCode
 import kotlinx.coroutines.*
 

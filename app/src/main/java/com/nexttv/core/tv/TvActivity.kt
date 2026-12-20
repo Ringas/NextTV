@@ -31,9 +31,9 @@ class TvActivity:ComponentActivity(){
  override fun dump(prefix:String,fd:java.io.FileDescriptor?,writer:java.io.PrintWriter,args:Array<out String>?){
   super.dump(prefix,fd,writer,args);videoFrameDiagnostics?.let{writer.println(prefix+"NextTVVideoFrame "+it())};writer.println(prefix+"NextTVRuntime cacheReadyMs="+App.get().cacheReadyMillis+" playback="+(PlaybackSession.active?.diagnostics()?:"idle"));writer.println(prefix+"NextTVLogoCache "+com.nexttv.core.ui.LogoLoader.cacheStats())
   when(args?.firstOrNull()){
-   "nexttv-scroll-start"->com.nexttv.ScrollBenchmark.start()
-   "nexttv-scroll-phase"->com.nexttv.ScrollBenchmark.phase(args.getOrNull(1)?:"warmup")
-   "nexttv-scroll-stop"->writer.println(prefix+"NextTVScrollSamples "+com.nexttv.ScrollBenchmark.stop())
+   "nexttv-scroll-start"->com.nexttv.core.ui.ScrollBenchmark.start()
+   "nexttv-scroll-phase"->com.nexttv.core.ui.ScrollBenchmark.phase(args.getOrNull(1)?:"warmup")
+   "nexttv-scroll-stop"->writer.println(prefix+"NextTVScrollSamples "+com.nexttv.core.ui.ScrollBenchmark.stop())
   }
   navigationDiagnostics?.let{writer.println(prefix+"NextTVNavigation "+it())}
   writer.println(prefix+"NextTVMotion "+org.json.JSONObject().put("reduced",App.get().prefs.reduceMotion).put("scale",AppMotionScale.scaleFactor).put("actualScale",actualMotionScale))

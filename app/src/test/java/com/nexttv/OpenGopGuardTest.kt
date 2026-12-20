@@ -4,6 +4,7 @@ import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import java.nio.ByteBuffer
+import com.nexttv.player.isRandomAccessPoint
 
 class OpenGopGuardTest {
     private fun sample(vararg values: Int): ByteBuffer =

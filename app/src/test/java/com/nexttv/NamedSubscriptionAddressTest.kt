@@ -2,6 +2,9 @@ package com.nexttv
 import org.junit.Assert.*
 import org.junit.Test
 import java.net.*
+import com.nexttv.core.data.NamedSubscriptionAddress
+import com.nexttv.core.data.parseNamedSubscriptionAddress
+import com.nexttv.net.SubscriptionInputServer
 class NamedSubscriptionAddressTest {
  companion object { init { System.setProperty("sun.net.http.allowRestrictedHeaders", "true") } }
  @Test fun acceptsBothCommaStylesAndOptionalNames(){assertEquals(NamedSubscriptionAddress("家庭","http://example.test/live.m3u"),parseNamedSubscriptionAddress(" 家庭， http://example.test/live.m3u "));assertEquals("家庭,http://example.test/live.m3u",parseNamedSubscriptionAddress("家庭,http://example.test/live.m3u").input);assertEquals("",parseNamedSubscriptionAddress("，http://example.test/live.m3u").name);assertEquals("",parseNamedSubscriptionAddress("http://example.test/live.m3u").name)}

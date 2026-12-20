@@ -12,6 +12,7 @@ import java.net.InetAddress
 import java.net.ServerSocket
 import java.util.concurrent.atomic.AtomicReference
 import kotlin.concurrent.thread
+import com.nexttv.net.resolveStream
 
 class StreamResolverRedirectTest {
     private class TinyServer(private val handler: (path: String, port: Int, authorization: String?) -> Pair<Int, String?>) : Closeable {

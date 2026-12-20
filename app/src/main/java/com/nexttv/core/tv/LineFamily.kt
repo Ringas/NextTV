@@ -211,7 +211,7 @@ internal val FamilyCooldown = FamilyCooldowns()
 /**
  * 「上游拒绝了我们」的统一入口。
  *
- * 两条路径都要走这里，否则会各认各的：真正起播时的 [com.nexttv.StreamResolver]，
+ * 两条路径都要走这里，否则会各认各的：真正起播时的 [com.nexttv.net.resolveStream]，
  * 和竞速探活时的 [RouteRacer]。2026-12-19 电视实测就是这么漏的——竞速探活只把
  * 网关那句「链接请求失败」判成 gatewayBusy（不判死），却没记族冷却，于是 relay
  * 每切一个台都被重新探一次，永远学不到它自己说的「17 秒后再来」。

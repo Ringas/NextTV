@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-only
-package com.nexttv
+package com.nexttv.player
 
 import android.os.Handler
 import androidx.media3.common.C

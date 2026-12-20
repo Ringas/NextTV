@@ -7,6 +7,9 @@ import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Test
+import com.nexttv.net.HLS_MIME
+import com.nexttv.net.SiblingFallback
+import com.nexttv.net.streamMime
 
 /**
  * CCTV16 那一类「网关 200 + 非清单正文」的回归用例。
@@ -21,7 +24,7 @@ class RouteFallbackTest {
 
     @Before fun warm() {
         com.nexttv.core.tv.SiblingMounts.reset()
-        com.nexttv.SiblingFallback.reset()
+        com.nexttv.net.SiblingFallback.reset()
         // 订阅源里出现的目录，导入时就是这样逐条喂进 SiblingMounts 的。
         com.nexttv.core.tv.SiblingMounts.learn(relay)
         com.nexttv.core.tv.SiblingMounts.learn("http://192.168.9.115:1905/proxy/jstv-670.m3u8")
@@ -29,7 +32,7 @@ class RouteFallbackTest {
 
     @After fun cool() {
         com.nexttv.core.tv.SiblingMounts.reset()
-        com.nexttv.SiblingFallback.reset()
+        com.nexttv.net.SiblingFallback.reset()
     }
 
     @Test fun relayFindsSiblingMount() {

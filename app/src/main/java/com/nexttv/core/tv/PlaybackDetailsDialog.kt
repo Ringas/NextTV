@@ -56,11 +56,11 @@ import androidx.media3.common.ColorInfo
 import androidx.media3.common.Format
 import androidx.media3.common.MediaLibraryInfo
 import androidx.media3.common.Player
-import com.nexttv.audioChannelLabel
-import com.nexttv.audioCodecLabel
+import com.nexttv.format.audioChannelLabel
+import com.nexttv.format.audioCodecLabel
 import com.nexttv.core.ui.Ui
-import com.nexttv.resolutionLabel
-import com.nexttv.videoCodecLabel
+import com.nexttv.format.resolutionLabel
+import com.nexttv.format.videoCodecLabel
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import java.util.Locale

@@ -1,0 +1,10 @@
+<manifest xmlns:android="http://schemas.android.com/apk/res/android">
+    <!-- 线族自检页只在 debug 包存在：release 包既没有这个类，也就没有可被第三方拉起的导出组件。 -->
+    <application>
+        <activity
+            android:name=".core.tv.ClusterAuditActivity"
+            android:exported="true"
+            android:screenOrientation="portrait"
+            android:theme="@style/NextTvTheme" />
+    </application>
+</manifest>

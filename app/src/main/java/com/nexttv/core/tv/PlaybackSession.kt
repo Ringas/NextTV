@@ -849,8 +849,8 @@ class PlaybackSession(private val context:Context,initial:Channel,private val sc
    // 先落 suspect 标记，再判 knownTextError：顺序反了的话第一次报错永远读不到
    // 刚写的那条，观众看到的是通用文案，第二次重试才变成「线路返回内容异常」。
    val malformed=e.errorCode==PlaybackException.ERROR_CODE_PARSING_MANIFEST_MALFORMED||e.errorCode==PlaybackException.ERROR_CODE_PARSING_CONTAINER_MALFORMED
-   if(malformed){routeUrl?.let{route->com.nexttv.StreamFormatGuard.mark(route);runCatching{android.util.Log.i("ZapResolve","ch=${current.number} ${current.name} route=${routeIndex+1} marked suspect: body was not a playlist")}}}
-   val knownTextError=malformed&&routeUrl!=null&&com.nexttv.StreamFormatGuard.isSuspect(routeUrl)
+   if(malformed){routeUrl?.let{route->com.nexttv.net.StreamFormatGuard.mark(route);runCatching{android.util.Log.i("ZapResolve","ch=${current.number} ${current.name} route=${routeIndex+1} marked suspect: body was not a playlist")}}}
+   val knownTextError=malformed&&routeUrl!=null&&com.nexttv.net.StreamFormatGuard.isSuspect(routeUrl)
    val message=if(knownTextError)"线路返回内容异常，正在切换" else playbackFailureMessage(e,e.errorCode)
    // 网关忙 → 立刻给预热/竞速踩刹车，否则重试和预热会一起把它继续打满。
    if(GatewayCooldown.isGatewayBusyCode(http)){
@@ -1138,7 +1138,7 @@ class PlaybackSession(private val context:Context,initial:Channel,private val sc
   val tier=topTier(channel)
   val rest=routes.indices.filterNot{tier.contains(it)}.sortedByDescending{routes[it].routePixels}
   return (tier+rest).distinct().firstOrNull{i->
-   RouteHealth.isAvailable(routes[i])&&!com.nexttv.StreamFormatGuard.isSuspect(routes[i].url)
+   RouteHealth.isAvailable(routes[i])&&!com.nexttv.net.StreamFormatGuard.isSuspect(routes[i].url)
   }
  }
  private fun preferredRoute(channel:Channel):Int {
@@ -1180,7 +1180,7 @@ class PlaybackSession(private val context:Context,initial:Channel,private val sc
  private fun preferredTier(channel:Channel):List<Int> {
   val routes=channel.playbackRoutes
   val top=topTier(channel)
-  val clean=top.filter{!com.nexttv.StreamFormatGuard.isSuspect(routes[it].url)}
+  val clean=top.filter{!com.nexttv.net.StreamFormatGuard.isSuspect(routes[it].url)}
   if(clean.isNotEmpty())return clean
   if(top.size<routes.size)android.util.Log.w("ZapRace","ch=${channel.number} ${channel.name} top tier all suspect -> attempt top anyway (${top.size})")
   return top
@@ -1291,7 +1291,7 @@ class PlaybackSession(private val context:Context,initial:Channel,private val sc
   // 而观众看到的现实是「明明有线路可播，却换台了」。现在照常发请求，真的播不出来
   // 再交给 failed() 去换线/跳台，判死只认硬错误。
   if(!forceReuse&&channel.playbackRoutes.size>1&&
-   channel.playbackRoutes.all{com.nexttv.StreamFormatGuard.isSuspect(it.url)}){
+   channel.playbackRoutes.all{com.nexttv.net.StreamFormatGuard.isSuspect(it.url)}){
    android.util.Log.w("ZapRace","ch=${channel.number} ${channel.name} all ${channel.playbackRoutes.size} routes suspect -> still attempt")
   }
   if(beforeRetune!=null&&foreground){
@@ -1488,7 +1488,7 @@ class PlaybackSession(private val context:Context,initial:Channel,private val sc
  private fun retrySameRoute(message:String,serial:Int):Boolean{
   // 这条线路已经被证实「回的不是播放列表」（比如网关那句「30 秒内暂停向官方
   // 请求」），原地再打一次只是读它的缓存，白白拖掉 1 秒起播预算。
-  current.playbackRoutes.getOrNull(routeIndex)?.let{ if(com.nexttv.StreamFormatGuard.isSuspect(it.url))return false }
+  current.playbackRoutes.getOrNull(routeIndex)?.let{ if(com.nexttv.net.StreamFormatGuard.isSuspect(it.url))return false }
   // 上游已经明确说了「等 N 秒再来」（429 + Retry-After，或正文里的「冷却中 N 秒」）。
   // 这时候原地退避 1.5/2.5/4 秒连打三次，只是在上游刚点过名的窗口里再撞三次：一次
   // 也成功不了，还多烧两格接触额度。交给 failed() 的「等冷却」分支按它给的秒数等，
@@ -1536,8 +1536,8 @@ class PlaybackSession(private val context:Context,initial:Channel,private val sc
   val hopHard=definitive||unreachable
   // 兄弟出口也倒了才算两条路都走不通：这时才该冷却，避免在主出口/兄弟出口之间反复弹。
   // playbackRoutes 里是 m3u 原地址，看不出实际播的是兄弟出口，所以用本轮解析结果判。
-  if(tuneResolvedChannel==current.id&&tuneResolvedUrl?.let{com.nexttv.SiblingFallback.isSibling(it)}==true)
-   com.nexttv.SiblingFallback.markFailed(current.id)
+  if(tuneResolvedChannel==current.id&&tuneResolvedUrl?.let{com.nexttv.net.SiblingFallback.isSibling(it)}==true)
+   com.nexttv.net.SiblingFallback.markFailed(current.id)
   runCatching{android.util.Log.w("ZapStop","enter ch=${current.number} ${current.name} contacts=$tuneContacts rounds=$roundIndex definitive=$definitive unreachable=$unreachable closed=$closed serial=${serial==tuneSerial} recovering=$recovering fg=$foreground msg=${message.replace('\n',' ').take(50)}")}
   if(closed||serial!=tuneSerial||recovering||!foreground){runCatching{android.util.Log.w("ZapStop","guard-drop ch=${current.number} ${current.name} closed=$closed serial=${serial==tuneSerial} recovering=$recovering fg=$foreground")};return}
   // 设备解不出超高清是终态结论：不再按源站繁忙重试，也不自动跳台，直接把
@@ -1674,7 +1674,7 @@ class PlaybackSession(private val context:Context,initial:Channel,private val sc
   // 已知回的不是可播清单的线路不再当候选：换过去只会再黑一次。这里有它，才
   // 能让「两条线都坏」在第一次失败就直接落到跳台/报错，而不是黑屏里绕圈。
   val failRoutes=current.playbackRoutes
-  fun unusableRoute(i:Int)=!RouteHealth.isAvailable(failRoutes[i])||com.nexttv.StreamFormatGuard.isSuspect(failRoutes[i].url)
+  fun unusableRoute(i:Int)=!RouteHealth.isAvailable(failRoutes[i])||com.nexttv.net.StreamFormatGuard.isSuspect(failRoutes[i].url)
   // 「这一家上游刚说过让我们等」不等于「这条线坏了」：不选它，但也不据此判死，
   // 否则 relay 冷却期间整个台会被当成全死、直接跳台。
   fun coolingRoute(i:Int)=FamilyCooldown.cooling(LineFamily.of(failRoutes[i].url))
@@ -1684,7 +1684,7 @@ class PlaybackSession(private val context:Context,initial:Channel,private val sc
   // 不进竞速、不进预热，失败了照旧走跳台。
   if(nextRoute==null&&!siblingUsed){
    val dead=current.playbackRoutes.getOrNull(routeIndex)
-   val sibling=dead?.let{com.nexttv.SiblingFallback.take(current.id,it.url)}
+   val sibling=dead?.let{com.nexttv.net.SiblingFallback.take(current.id,it.url)}
    if(sibling!=null){
     val patched=current.playbackRoutes.toMutableList().also{it[routeIndex]=it[routeIndex].copy(url=sibling)}
     val next=current.copy(routes=patched)

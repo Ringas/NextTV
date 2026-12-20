@@ -52,9 +52,9 @@ internal fun playerAudioChoices(tracks:Tracks):List<AudioChoice> {
   tracks.groups.forEachIndexed{groupIndex,g->if(g.type==C.TRACK_TYPE_AUDIO)for(i in 0 until g.length){
    val f=g.getTrackFormat(i)
    val language=f.language?.takeIf{it.isNotBlank()&&it!="und"}?.let{java.util.Locale.forLanguageTag(it).getDisplayLanguage(java.util.Locale.SIMPLIFIED_CHINESE)}
-   val label=com.nexttv.audioCodecLabel(f.sampleMimeType)?:"音轨 ${size+1}"
+   val label=com.nexttv.format.audioCodecLabel(f.sampleMimeType)?:"音轨 ${size+1}"
    val role=when{(f.roleFlags and C.ROLE_FLAG_DESCRIBES_VIDEO)!=0->"无障碍解说";(f.roleFlags and C.ROLE_FLAG_COMMENTARY)!=0->"解说";else->null}
-   val detail=listOfNotNull(language?.takeIf{it.isNotBlank()&&it!=f.language},f.channelCount.takeIf{it>0}?.let{com.nexttv.audioChannelLabel(it)},role,if(!g.isTrackSupported(i))"当前设备不支持"else null).joinToString(" · ")
+   val detail=listOfNotNull(language?.takeIf{it.isNotBlank()&&it!=f.language},f.channelCount.takeIf{it>0}?.let{com.nexttv.format.audioChannelLabel(it)},role,if(!g.isTrackSupported(i))"当前设备不支持"else null).joinToString(" · ")
    add(AudioChoice("$groupIndex:$i",label,detail,g.isTrackSelected(i),g.isTrackSupported(i),g,i))
   }}
  }

@@ -6,6 +6,9 @@ import com.nexttv.core.ui.ProgrammeTimeLabels
 import org.junit.Assert.*
 import org.junit.Test
 import java.util.*
+import com.nexttv.core.data.AddressInputKind
+import com.nexttv.core.data.addressInputLabels
+import com.nexttv.core.data.normalizeAddressInput
 
 class CompatibilityRefactorTest {
  @Test fun inputAliasesKeepNativeTextAndTabOutsideSemanticRouting(){

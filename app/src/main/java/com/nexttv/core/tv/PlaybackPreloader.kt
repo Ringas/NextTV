@@ -207,8 +207,8 @@ internal class PlaybackPreloader(
   for(index in attempts){
    if(!stillCurrent())return false
    if(GatewayCooldown.cooling())return false
-   if(!com.nexttv.supportsHttpPlayback(routes[index].url))continue
-   if(com.nexttv.StreamFormatGuard.isSuspect(routes[index].url))continue
+   if(!com.nexttv.net.supportsHttpPlayback(routes[index].url))continue
+   if(com.nexttv.net.StreamFormatGuard.isSuspect(routes[index].url))continue
    if(!budget.acquire(channel.id,SystemClock.elapsedRealtime()))return false
    val startedAt=SystemClock.elapsedRealtime()
    var entry:DataPreloadPool.Entry?=null
@@ -271,10 +271,10 @@ internal class PlaybackPreloader(
   for(index in attempts){
    if(!stillCurrent())return false
    if(GatewayCooldown.cooling())return false
-   if(!com.nexttv.supportsHttpPlayback(routes[index].url))continue
+   if(!com.nexttv.net.supportsHttpPlayback(routes[index].url))continue
    // 已知坏线路（换台时验到正文不是清单）不再为它花一次接触：预热出来的源
    // 到换台那一刻照样会失败，等于白花配额还多等一次兜底。
-   if(com.nexttv.StreamFormatGuard.isSuspect(routes[index].url))continue
+   if(com.nexttv.net.StreamFormatGuard.isSuspect(routes[index].url))continue
    // 缓存里已经就绪且没过期：直接命中，不再打上游、不再记一次接触。
    preloadPool.existing(channel.id)?.let{existing->
     // 已就绪就不再重建，哪怕线路号不同：重建要再打一次上游、再记一次接触，
@@ -332,9 +332,9 @@ internal class PlaybackPreloader(
   for(index in attempts){
    if(!stillCurrent())return false
    if(GatewayCooldown.cooling())return false
-   if(!com.nexttv.supportsHttpPlayback(routes[index].url))continue
+   if(!com.nexttv.net.supportsHttpPlayback(routes[index].url))continue
    // 已判死的线路不测首帧：账本记一个必然失败的耗时没有意义，还占一次接触。
-   if(com.nexttv.StreamFormatGuard.isSuspect(routes[index].url))continue
+   if(com.nexttv.net.StreamFormatGuard.isSuspect(routes[index].url))continue
    if(!budget.acquire(channel.id,SystemClock.elapsedRealtime()))return false
    val started=SystemClock.elapsedRealtime()
    var player:ExoPlayer?=null
@@ -409,7 +409,7 @@ internal class PlaybackPreloader(
   val status=generateSequence(error){it.cause}.take(12).mapNotNull{it->
    when(it){
     is androidx.media3.datasource.HttpDataSource.InvalidResponseCodeException->it.responseCode
-    is com.nexttv.StreamHttpStatusException->it.status
+    is com.nexttv.net.StreamHttpStatusException->it.status
     else->null
    }
   }.firstOrNull()
