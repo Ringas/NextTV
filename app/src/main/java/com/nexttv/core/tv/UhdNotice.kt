@@ -52,7 +52,7 @@ internal object UhdNotice {
         val name8k = name.contains("8K", ignoreCase = true)
         return when {
             routePixels >= 7680L * 4320L || name8k || width >= 7680 || height >= 4000 -> 4000
-            routePixels >= 3840L * 2160L || width >= 3840 || height >= 2160 || knownUhd -> 2160
+            routePixels >= 3840L * 2160L || isUhdVideo(width, height) || knownUhd -> 2160
             else -> 0
         }
     }

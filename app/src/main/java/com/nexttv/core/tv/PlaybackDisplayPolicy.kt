@@ -51,9 +51,7 @@ internal fun currentDisplayModeLabel(context: Context): String {
     return displayModeText(mode.physicalWidth, mode.physicalHeight, mode.refreshRate)
 }
 
-/** 4K and above. Keep this definition in one place so probes/preload/surface agree. */
-internal fun isUhdVideo(width: Int, height: Int): Boolean =
-    height >= 2160 || width >= 3840
+/** 4K 及以上的判据在 [isUhdVideo]（Uhd.kt），探针/预热/视频层共用同一个定义。 */
 
 /**
  * Matches the host actually chosen in [PlaybackVideoSurface] / [AspectRatioVideoLayout]:

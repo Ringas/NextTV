@@ -10,6 +10,7 @@ import androidx.media3.decoder.DecoderInputBuffer
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.exoplayer.mediacodec.MediaCodecAdapter
 import androidx.media3.exoplayer.mediacodec.MediaCodecInfo
+import com.nexttv.core.tv.isUhdVideo
 import androidx.media3.exoplayer.mediacodec.MediaCodecSelector
 import androidx.media3.exoplayer.video.MediaCodecVideoRenderer
 import androidx.media3.exoplayer.video.VideoRendererEventListener
@@ -58,8 +59,7 @@ internal class NextTvVideoRenderer(
         return infos.filterNot(::isSoftware)
     }
 
-    private fun isUhd(format: Format): Boolean =
-        format.height >= 2160 || format.width >= 3840
+    private fun isUhd(format: Format): Boolean = isUhdVideo(format.width, format.height)
 
     /** Vendor names are more reliable than the hardware flag on several TV SoCs. */
     private fun isSoftware(info: MediaCodecInfo): Boolean =

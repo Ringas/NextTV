@@ -43,7 +43,7 @@ internal object UhdPinHint {
             val width = match.groupValues[1].toIntOrNull() ?: 0
             val height = match.groupValues[2].toIntOrNull() ?: 0
             if (width >= 7680 || height >= 4320) return UHD_8K
-            if (width >= 3840 || height >= 2160) return UHD_4K
+            if (isUhdVideo(width, height)) return UHD_4K
             return null
         }
         if ("8k" in text || "4320p" in text) return UHD_8K

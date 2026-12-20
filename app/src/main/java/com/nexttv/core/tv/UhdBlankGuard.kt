@@ -32,8 +32,8 @@ internal object UhdBlankGuard {
      */
     const val WINDOW_MS = 15_000L
 
-    /** 与渲染器、[UhdNotice] 同一口径的超高清判定。 */
-    fun isUhd(height: Int, width: Int): Boolean = height >= 2160 || width >= 3840
+    /** 与渲染器、[UhdNotice] 同一口径：判据只有 [isUhdVideo] 一处。 */
+    fun isUhd(height: Int, width: Int): Boolean = isUhdVideo(width, height)
 
     fun eligible(height: Int, width: Int, softwareDecoder: Boolean): Boolean =
         isUhd(height, width) && !softwareDecoder

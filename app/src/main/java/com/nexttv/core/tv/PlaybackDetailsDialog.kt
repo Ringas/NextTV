@@ -57,6 +57,9 @@ import androidx.media3.common.Format
 import androidx.media3.common.MediaLibraryInfo
 import androidx.media3.common.Player
 import com.nexttv.format.audioChannelLabel
+import com.nexttv.format.levelValue
+import com.nexttv.format.mbpsValue
+import com.nexttv.format.percentValue
 import com.nexttv.format.audioCodecLabel
 import com.nexttv.core.ui.Ui
 import com.nexttv.format.resolutionLabel
@@ -610,11 +613,11 @@ private fun PlaybackSession.detailSnapshot(displayLabel: String): DetailSnapshot
     )
     val bitrateCard = MetricCard(
         "码率",
-        if (uhdBlocked) "—" else if (bitrate > 0) String.format(Locale.ROOT, "%.1f", bitrate / 1_000_000.0) else "—",
+        if (uhdBlocked) "—" else if (bitrate > 0) mbpsValue(bitrate) else "—",
         when {
             uhdBlocked -> "未出画"
             bitrate <= 0 -> "未出画"
-            peak != null -> "Mbps · 峰值 ${String.format(Locale.ROOT, "%.1f", peak / 1_000_000.0)}"
+            peak != null -> "Mbps · 峰值 ${mbpsValue(peak)}"
             else -> "Mbps · 当前轨道"
         },
         NextTvStyle.AccentText,
@@ -836,7 +839,7 @@ private fun stallLabel(count: Int, timeMs: Long): String =
     if (count <= 0 || timeMs < 50) "$count 次" else "$count 次 · ${secondsValue(timeMs)}"
 
 private fun percentLabel(pct: Double): String =
-    if (pct < 0) "—" else String.format(Locale.ROOT, "%.1f%%", pct)
+    if (pct < 0) "—" else percentValue(pct)
 
 private fun agoLabel(at: Long): String {
     if (at <= 0L) return "—"
@@ -879,7 +882,7 @@ private fun avcProfileLevel(codecs: String?): String? {
         244 -> "High 4:4:4"
         else -> null
     } ?: return null
-    return if (level != null) "$profileName @ L${String.format(Locale.ROOT, "%.1f", level)}" else profileName
+    return if (level != null) "$profileName @ L${levelValue(level)}" else profileName
 }
 
 private fun liveOffsetLabel(player: Player, replay: Boolean): String {
