@@ -45,6 +45,15 @@ class PlaybackSession(private val context:Context,initial:Channel,private val sc
   internal const val MSG_SOURCE_BUSY="源站繁忙，请稍后重试"
   /** 正在按上游给的秒数等：这不是失败结论，别用「请稍后重试」把观众推去手按。 */
   internal const val MSG_SOURCE_HOLD="源站限流，正在等待恢复"
+  /**
+   * 播放器读到「正文不是清单」时给这条线路记多少可疑。
+   *
+   * 这类正文几乎都是网关的负缓存（「…链接请求失败…30 秒内暂停向官方请求」），
+   * 属于「这会儿没源」，不是「这条线路坏了」。旧值沿用 10 分钟，等于把上游说的
+   * 30 秒升级成 10 分钟：同族另一档还活着的线路随后排不上，整台被判死、自动跳到
+   * 别的簇，而观众手动点回来又能播。可疑只该覆盖一个负缓存周期。
+   */
+  private const val PLAYER_BODY_SUSPECT_MS=60_000L
   /** 同一个族在一次自救链里最多用几次；总量仍受 AutoRecoveryPolicy 的硬额度约束。 */
   private const val HOP_PER_FAMILY=1
   /** 多久之内被拒的族算「刚拒过我们」，挑台时必须避开。 */
@@ -352,6 +361,9 @@ class PlaybackSession(private val context:Context,initial:Channel,private val sc
  // 暂不可用」，而不是把最后一条的异常类名（例如「播放时发生未知错误」）
  // 当成结论丢给观众。
  private val triedRoutes=mutableSetOf<Int>()
+ // 这一轮换台有没有用过「兜底再试一条」。缓存里的「可疑/已判死」只用来排先后，
+ // 不用来决定「还有没有下一条」——否则一次偶发 403 就能让整台被判死。
+ private var lastResortUsed=false
  // 观众是不是明确点了一个台（列表/侧栏），而不是在上下键连按翻台。
  // 明确点台时允许「所有线路都失败就跳下一台」，连按翻台时不允许，否则一秒
  // 内按过的三台会被自动跳成一串。
@@ -860,8 +872,13 @@ class PlaybackSession(private val context:Context,initial:Channel,private val sc
    // 先落 suspect 标记，再判 knownTextError：顺序反了的话第一次报错永远读不到
    // 刚写的那条，观众看到的是通用文案，第二次重试才变成「线路返回内容异常」。
    val malformed=e.errorCode==PlaybackException.ERROR_CODE_PARSING_MANIFEST_MALFORMED||e.errorCode==PlaybackException.ERROR_CODE_PARSING_CONTAINER_MALFORMED
-   if(malformed){routeUrl?.let{route->com.nexttv.net.StreamFormatGuard.mark(route);runCatching{android.util.Log.i(LogTags.RESOLVE,"ch=${current.number} ${current.name} route=${routeIndex+1} marked suspect: body was not a playlist")}}}
-   val knownTextError=malformed&&routeUrl!=null&&com.nexttv.net.StreamFormatGuard.isSuspect(routeUrl)
+   // 网关回的中文正文（「…链接请求失败，30 秒内暂停向官方请求」）不是「格式坏」，
+   // 是这个台此刻上游没源。把这种正文记成「可疑 10 分钟」，等于把上游说的「等 30 秒」
+   // 升级成「这条线死了」——同族另一档还活着的线路（4K 版）随后就再也排不上，
+   // 整台被判死、自动跳到别的簇。这类只认冷却，不记可疑、不判死。
+   val upstreamSaidWait=routeUrl?.let{FamilyCooldown.lineCooling(it)}==true
+   if(malformed&&!upstreamSaidWait){routeUrl?.let{route->com.nexttv.net.StreamFormatGuard.mark(route,PLAYER_BODY_SUSPECT_MS);runCatching{android.util.Log.i(LogTags.RESOLVE,"ch=${current.number} ${current.name} route=${routeIndex+1} marked suspect(${PLAYER_BODY_SUSPECT_MS}ms): body was not a playlist")}}}
+   val knownTextError=malformed&&(upstreamSaidWait||(routeUrl!=null&&com.nexttv.net.StreamFormatGuard.isSuspect(routeUrl)))
    val message=if(knownTextError)"线路返回内容异常，正在切换" else playbackFailureMessage(e,e.errorCode)
    // 网关忙 → 立刻给预热/竞速踩刹车，否则重试和预热会一起把它继续打满。
    if(GatewayCooldown.isGatewayBusyCode(http)){
@@ -1050,7 +1067,7 @@ class PlaybackSession(private val context:Context,initial:Channel,private val sc
   if(intentionalPick){sweepDir=0;sweepStreak=0}
   else if(direction==sweepDir)sweepStreak++ else{sweepDir=direction;sweepStreak=1}
   sweepAt=android.os.SystemClock.elapsedRealtime()
-  tuneContacts=0;fallbackUsed=false;roundIndex=0;firstByteAt=0L;manualPick=false;sameRouteRetries=0;frameLossRetries=0;uhdStallRestarts=0;uhdStallGuardAt=0L;uhdCollapseDowngraded=false;dropSeenFrames=-1;dropSeenAtMs=0L;triedRoutes.clear();sameRouteJob?.cancel();uhdBlankJob?.cancel();softNotice=null;uhdNote=null;autoHopNote=null;recoveryBudget.reset();videoFailedRoutes.clear();resetAutoHopWindow();error="";recovering=false;quietRecovery=false;if(channel.id!=current.id){manualDecoderMode="auto";manualDecoderMime=null;lastVideoFormat=null;deepWarmBlockedUntil=0L;uhdPin=null};recentFailures.clear();if(channel.id!=current.id){softwareAttempts.clear();audioRecoveryAttempts.clear()};replay=null;pendingPosition=null;resumePosition=0;exhausted.clear()
+  tuneContacts=0;fallbackUsed=false;roundIndex=0;firstByteAt=0L;manualPick=false;sameRouteRetries=0;frameLossRetries=0;uhdStallRestarts=0;uhdStallGuardAt=0L;uhdCollapseDowngraded=false;dropSeenFrames=-1;dropSeenAtMs=0L;lastResortUsed=false;triedRoutes.clear();sameRouteJob?.cancel();uhdBlankJob?.cancel();softNotice=null;uhdNote=null;autoHopNote=null;recoveryBudget.reset();videoFailedRoutes.clear();resetAutoHopWindow();error="";recovering=false;quietRecovery=false;if(channel.id!=current.id){manualDecoderMode="auto";manualDecoderMime=null;lastVideoFormat=null;deepWarmBlockedUntil=0L;uhdPin=null};recentFailures.clear();if(channel.id!=current.id){softwareAttempts.clear();audioRecoveryAttempts.clear()};replay=null;pendingPosition=null;resumePosition=0;exhausted.clear()
   yieldWarm("tune")
   // 记录最近十次换台方向（只统计上下键翻台），第 3 层真播主方向按它统计。
   if(!intentionalPick)zapDirections.record(direction)
@@ -1736,6 +1753,30 @@ class PlaybackSession(private val context:Context,initial:Channel,private val sc
     }
     // 等不起：这一家还要很久。别让观众对着黑屏等，往下走跳台路径。
     runCatching{android.util.Log.w(LogTags.NOTICE,"skip-hold ch=${current.number} ${current.name} family=$family remain=${remain}ms route=${cooling+1}/${current.playbackRoutes.size}")}
+   }
+  }
+  // 兜底再试一条：判死整台之前，必须保证「这几条线本轮真的都打过」。
+  // RouteHealth / StreamFormatGuard 记的是某一刻的结论（403、正文不是清单、竞速探针
+  // 拿到错误页），有效期 10 分钟，分不清「上游让我们等一会儿」和「这条线坏了」。
+  // 这种缓存适合用来排先后，不适合用来回答「还有没有下一条可试」——一次偶发 403
+  // 就足以让整台在这里被判死、跳到别的簇，而观众手动点回来又能播（实测 CCTV16 就是）。
+  // 所以还有没试过的线路时，挑最像的一条硬试一次；试完仍失败，照旧走跳台。
+  if(!lastResortUsed){
+   val untried=failRoutes.indices.filter{it!=routeIndex&&it !in triedRoutes}
+   if(untried.isNotEmpty()){
+    // 排序：不在冷却的优先，其次「只是可疑」优先，再按清晰度。宁可先试 4K 那条
+    // 活着的，也别拿同族的 1080p 再撞一次限流。
+    val pick=untried.sortedWith(
+     compareBy<Int>{if(FamilyCooldown.routeCooling(failRoutes[it].url))1 else 0}
+      .thenBy{if(com.nexttv.net.StreamFormatGuard.isSuspect(failRoutes[it].url))1 else 0}
+      .thenByDescending{failRoutes[it].routePixels}
+      .thenBy{it}
+    ).first()
+    lastResortUsed=true
+    runCatching{android.util.Log.w(LogTags.FAIL,"last-resort ch=${current.number} ${current.name} route=${pick+1}/${failRoutes.size} pixels=${failRoutes[pick].routePixels} health=${RouteHealth.status(failRoutes[pick])} suspect=${com.nexttv.net.StreamFormatGuard.isSuspect(failRoutes[pick].url)} cooling=${FamilyCooldown.routeRemainingMs(failRoutes[pick].url)}ms")}
+    retryJob?.cancel()
+    retryJob=scope.launch{delay(300);if(!closed&&foreground&&serial==tuneSerial)attempt(current,pick,forceReuse=true)}
+    return
    }
   }
   val channel=current
