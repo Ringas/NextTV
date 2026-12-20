@@ -23,6 +23,14 @@ class PlaybackSession(private val context:Context,initial:Channel,private val sc
   internal const val MSG_ROUTE_UNAVAILABLE="此线路暂不可用，请切换其他线路"
   internal const val MSG_ALL_ROUTES_DEAD="该频道所有线路均暂不可用"
   /**
+   * 上游自报的等待到了这个量级，就不要再「原地退避」跟它讨价还价。
+   *
+   * 3 s 是分界：实测网关 503 的恢复窗口 ≤1 s，那种抖动值得立刻重试；而 429 +
+   * `Retry-After: 12`、正文「冷却中 12 秒」是明确的点名，退避 1.5/2.5/4 s 只会在
+   * 窗口里再撞三次。低于这个值仍走原来的短退避，避免把一次抖动拖成一次等待。
+   */
+  internal const val UPSTREAM_SAYS_WAIT_MS=3_000L
+  /**
    * 整份订阅都试完了还是没台能播：这是「源」的问题，不是「这台」的问题。
    *
    * 以前这种情况也说「该频道所有线路均暂不可用」，观众会以为是自己运气差挑到了一个
@@ -352,6 +360,10 @@ class PlaybackSession(private val context:Context,initial:Channel,private val sc
  private var hopWaits=0
  // 正在等的原因；非空表示屏幕上挂的是倒计时而不是错误结论。
  private var waitReason:HopPlanner.Reason?=null
+ // 上一次「等一次」的日志指纹：同一原因、同一模式在 1.5 s 内重复打印只说明
+ // 一次失败被两条路径各报了一遍（定时器确实重排，但总等待时长不变），不必刷两行。
+ private var waitLogKey:String?=null
+ private var waitLogAt:Long=0L
  private var countdownJob:Job?=null
  // planHop 的结果按「这一次落台 + 方向 + 已试集合大小」缓存：一轮失败里会问它三遍
  // （候选、推迟、等待），每次都遍历整份频道表重复算族不划算。
@@ -1047,6 +1059,11 @@ class PlaybackSession(private val context:Context,initial:Channel,private val sc
   val candidates=preRaceCandidates(channel)
   // 三层分工：第 1 层事前竞速 + 第 2 层轻度预热 + 第 3 层深度预热。
   // 4K 只接入到第 2 层（1+2 层，不做第 3 层真播）；非 4K 三层全接入。
+  // 跳台来的这一跳不做事前竞速：救场的时机，多打两条探测不如尽快落到画面上；
+  // 目标台在 planHop 里已经按「近期播过 + 活线路数」排过序，首选就够用。
+  // 这件事在结构上已经成立——跳台链（hopChain=true 之后）走的是 attempt() 直达，
+  // 根本不进这个函数；这里不再补一次 `!hopChain` 判断，免得留下一条永远不会命中的
+  // 分支（实测日志里只会看到 `ZapRoute pick ... src=order`，没有 prerace 那几行）。
   val raceEligible=replay==null&&candidates.size>=2&&cached==null&&healthyIndex==null&&
    PreheatPolicy.raceAllowed(isUhdChannel(channel))&&
    !RouteRaceCache.isMuted(channel.id,now)&&!GatewayCooldown.cooling()
@@ -1472,6 +1489,14 @@ class PlaybackSession(private val context:Context,initial:Channel,private val sc
   // 这条线路已经被证实「回的不是播放列表」（比如网关那句「30 秒内暂停向官方
   // 请求」），原地再打一次只是读它的缓存，白白拖掉 1 秒起播预算。
   current.playbackRoutes.getOrNull(routeIndex)?.let{ if(com.nexttv.StreamFormatGuard.isSuspect(it.url))return false }
+  // 上游已经明确说了「等 N 秒再来」（429 + Retry-After，或正文里的「冷却中 N 秒」）。
+  // 这时候原地退避 1.5/2.5/4 秒连打三次，只是在上游刚点过名的窗口里再撞三次：一次
+  // 也成功不了，还多烧两格接触额度。交给 failed() 的「等冷却」分支按它给的秒数等，
+  // 等完再重试同一条线——那里本来就有 wait-same。
+  current.playbackRoutes.getOrNull(routeIndex)?.let{ route->
+   val family=LineFamily.of(route.url)
+   if(FamilyCooldown.remainingMs(family)>=UPSTREAM_SAYS_WAIT_MS)return false
+  }
   // 单线路频道没有备线可换，退避必须更耐心：第一次完全静默等 1.5 s（实测网关
   // 1 s 内就恢复），第二次才显示「线路无响应，正在重试」，第三次仍失败才把
   // 真实错误（例如 HTTP 503）交给界面。多线路频道有竞速/换线兜底，退避仍然用
@@ -1801,7 +1826,7 @@ class PlaybackSession(private val context:Context,initial:Channel,private val sc
      if(planFinal.reason==HopPlanner.Reason.ALL_COOLING)HOP_COOLING_TEXT else MSG_SOURCE_DEAD
     else->routeFailureMessage(routeCount,healthySibling,allProvenDead,allRoutesTried,browsing,searchPaused,reason)
    }
-   runCatching{android.util.Log.w("ZapStop","final ch=${current.number} ${current.name} reason=$reason text=${error.replace('\n',' ').take(60)} hops=${autoChannelHops}/${softChannelHops} canHop=${AutoRecoveryPolicy.canHop(autoChannelHops,softChannelHops,hopHard,failRoutes.size)} line=${AutoRecoveryPolicy.canHop(autoChannelHops,softChannelHops,hopHard,app.channels.displayChannels.size)} tier=${planFinal?.tier} cause=${planFinal?.reason} skipped=${planFinal?.skipped?.size?:0} avoid=${planFinal?.shortestWaitMs} waits=$hopWaits")}
+   runCatching{android.util.Log.w("ZapStop","final ch=${current.number} ${current.name} reason=${if(planFinal?.reason==HopPlanner.Reason.ALL_COOLING)"上游正在冷却，请稍后重试" else reason} text=${error.replace('\n',' ').take(60)} hops=${autoChannelHops}/${softChannelHops} canHop=${AutoRecoveryPolicy.canHop(autoChannelHops,softChannelHops,hopHard,failRoutes.size)} line=${AutoRecoveryPolicy.canHop(autoChannelHops,softChannelHops,hopHard,app.channels.displayChannels.size)} tier=${planFinal?.tier} cause=${planFinal?.reason} skipped=${planFinal?.skipped?.size?:0} avoid=${planFinal?.shortestWaitMs} waits=$hopWaits")}
    return
   }
   retryJob=scope.launch{
@@ -1845,6 +1870,11 @@ class PlaybackSession(private val context:Context,initial:Channel,private val sc
   * 不放当前台的全部族：多线路台（relay 坏、proxy 好）失败时把两族一起拉黑，第一轮
   * 就永远选不出来，只能一路退到「同族兜底」。
   */
+ /** 这个台近期真的出过画（会话内的 lastGood 记录还新）。 */
+ private fun playedRecently(channelId:String):Boolean{
+  val at=lastGoodAt[channelId]?:return false
+  return android.os.SystemClock.elapsedRealtime()-at<=HopQuality.PROVEN_WINDOW_MS
+ }
  private fun planHop(from:Channel,ordered:List<Channel>):HopPlanner.Plan{
   val nearby=fallbackCandidates(from,ordered)
   // 拉黑谁：这一跳真正试过的那一族，加上这个台身上「已经被判死」的线路所属族。
@@ -1875,8 +1905,14 @@ class PlaybackSession(private val context:Context,initial:Channel,private val sc
    familyHops={f->hopByFamily[f]?:0},
    perFamilyLimit=HOP_PER_FAMILY,
    // 同一方向上「最近但只剩一条活线」的台让位给稍远一点还稳的台：跳台额度比多走
-   // 两个台名贵。这里只看本地已有的线路健康，不发探针。
-   quality={ch->HopQuality.score(ch.playbackRoutes.count{com.nexttv.core.data.RouteHealth.isAvailable(it)})},
+   // 两个台名贵。这里只看本地已有的线路健康，不发探针。近期真出过画的台再加一档：
+   // 那等于「这条线路我们亲眼看它播过」，命中之后连竞速都省了。
+   quality={ch->HopQuality.score(
+    ch.playbackRoutes.count{com.nexttv.core.data.RouteHealth.isAvailable(it)},
+    playedRecently(ch.id))},
+   // 冷却的「证据强度」要带出去：Retry-After 说几秒就几秒，正文猜出来的秒数通常
+   // 偏保守，等待策略要分档（见 HopWaitPolicy）。
+   sourceOf={f->FamilyCooldown.sourceOf(f)},
   )
  }
 
@@ -1937,7 +1973,10 @@ class PlaybackSession(private val context:Context,initial:Channel,private val sc
   */
  private fun scheduleWaitRetry(channel:Channel,plan:HopPlanner.Plan,serial:Int,hard:Boolean):Boolean{
   if(plan.channel!=null)return false
-  val decision=HopWaitPolicy.decide(plan.reason,plan.shortestWaitMs,hopWaits)
+  // 同一次失败可能在两条路径上各报一遍（播放器 onPlayerError + 解析异常），实测
+  // 0.6 s 内排了两次一模一样的等待：日志里两条 wait、倒计时被重置重来、等待被白
+  // 拉长。同一个原因已经排上队就直接认，不再重复计时。
+  val decision=HopWaitPolicy.decide(plan.reason,plan.shortestWaitMs,hopWaits,plan.shortestWaitSource)
   if(!decision.scheduled)return false
   val ordered=app.channels.displayChannels
   // 等待不占跳台名额：冷却/族额度耗尽时我们并没有「一路往前试台」，而是停在原地
@@ -1950,7 +1989,12 @@ class PlaybackSession(private val context:Context,initial:Channel,private val sc
   hopWaits++
   waitReason=plan.reason
   countdownJob?.cancel()
-  runCatching{android.util.Log.w("ZapHop","wait ch=${channel.number} ${channel.name} mode=${decision.mode} wait=${decision.waitMs}ms reason=${plan.reason} tier=${plan.tier} retry=$hopWaits skipped=${plan.skipped.size}")}
+  val logKey="${plan.reason}/${decision.mode}/${decision.waitMs}"
+  val nowWait=android.os.SystemClock.elapsedRealtime()
+  if(logKey!=waitLogKey||nowWait-waitLogAt>1_500L){
+   waitLogKey=logKey;waitLogAt=nowWait
+   runCatching{android.util.Log.w("ZapHop","wait ch=${channel.number} ${channel.name} mode=${decision.mode} wait=${decision.waitMs}ms reason=${plan.reason} tier=${plan.tier} retry=$hopWaits skipped=${plan.skipped.size}")}
+  }
   if(decision.mode==HopWaitPolicy.Mode.QUICK){
    // 加载态而不是错误态：8 秒内的等待不该先给观众一个「坏了」的结论。
    error="";loading=true

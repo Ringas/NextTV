@@ -62,4 +62,29 @@ class HopQualityTest {
         val only = channel("only", 0)
         assertEquals(listOf(only), HopQuality.rank(listOf(only)) { 0 })
     }
+
+    @Test
+    fun `a channel that recently rendered beats a richer one`() {
+        // 线路多只是「可能通」；近期真出过画是「亲眼见它通」。后者更便宜也更可信。
+        assertEquals(
+            HopQuality.score(3, playedRecently = true),
+            HopQuality.score(3) + HopQuality.PROVEN_BONUS,
+        )
+        val proven = channel("proven", 1)
+        val rich = channel("rich", 3)
+        val ranked = HopQuality.rank(listOf(rich, proven)) { ch ->
+            HopQuality.score(ch.playbackRoutes.size, ch.id == "proven")
+        }
+        assertEquals(listOf(proven, rich), ranked)
+    }
+
+    @Test
+    fun `proven bonus still ranks by route count inside the proven bucket`() {
+        val a = channel("a", 1)
+        val b = channel("b", 2)
+        val ranked = HopQuality.rank(listOf(a, b)) { ch ->
+            HopQuality.score(ch.playbackRoutes.size, playedRecently = true)
+        }
+        assertEquals(listOf(b, a), ranked)
+    }
 }

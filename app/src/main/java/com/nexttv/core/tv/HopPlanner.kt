@@ -65,6 +65,8 @@ internal object HopPlanner {
         val reason: Reason = Reason.OK,
         /** 因为认不出族而排到末尾的候选数（诊断用）。 */
         val unknownFamily: Int = 0,
+        /** 提供 [shortestWaitMs] 的那一族是被什么证据拒的（`status`/`body`/空）。 */
+        val shortestWaitSource: String = "",
     )
 
     /**
@@ -93,6 +95,7 @@ internal object HopPlanner {
         familyHops: (String) -> Int = { 0 },
         perFamilyLimit: Int = Int.MAX_VALUE,
         quality: (Channel) -> Int = { 0 },
+        sourceOf: (String) -> String = { "" },
     ): Plan {
         // 族形状要看「整条方向上的候选」，不能只看还没试过的那些：全试完的那一刻
         // 剩下的候选是空的，如果这时才去数族，永远数出「一个族都没有」，于是单簇源
@@ -109,8 +112,8 @@ internal object HopPlanner {
                 reason = if (candidates.isEmpty()) Reason.NO_FAMILY else Reason.ALL_EXHAUSTED,
             )
         }
-        return if (tier == Tier.SEQUENTIAL) sequential(scanned, cooling, remaining, tier) else
-            familyAware(scanned, cooling, remaining, avoid, familyOf, familyHops, perFamilyLimit, tier, quality)
+        return if (tier == Tier.SEQUENTIAL) sequential(scanned, cooling, remaining, tier, sourceOf) else
+            familyAware(scanned, cooling, remaining, avoid, familyOf, familyHops, perFamilyLimit, tier, quality, sourceOf)
     }
 
     /**
@@ -125,23 +128,33 @@ internal object HopPlanner {
         cooling: (String) -> Boolean,
         remaining: (String) -> Long,
         tier: Tier,
+        sourceOf: (String) -> String,
     ): Plan {
         val skipped = mutableListOf<String>()
         var wait: Long? = null
+        var waitSource = ""
         for ((c, fams) in scanned) {
             val real = fams.filter { it != LineFamily.OTHER }
             if (real.size == 1 && cooling(real[0])) {
                 skipped += c.name
                 val w = remaining(real[0])
-                wait = if (wait == null) w else minOf(wait, w)
+                if (wait == null || w < wait!!) { wait = w; waitSource = sourceOf(real[0]) }
                 continue
             }
-            return Plan(c, skipped, wait, false, tier, Reason.OK)
+            return Plan(
+                channel = c,
+                skipped = skipped,
+                shortestWaitMs = wait,
+                tier = tier,
+                reason = Reason.OK,
+                shortestWaitSource = waitSource,
+            )
         }
         return Plan(
             channel = null,
             skipped = skipped,
             shortestWaitMs = wait,
+            shortestWaitSource = waitSource,
             tier = tier,
             reason = if (skipped.isNotEmpty()) Reason.ALL_COOLING else Reason.NO_FAMILY,
         )
@@ -167,9 +180,11 @@ internal object HopPlanner {
         perFamilyLimit: Int,
         tier: Tier,
         quality: (Channel) -> Int,
+        sourceOf: (String) -> String = { "" },
     ): Plan {
         val skipped = mutableListOf<String>()
         var wait: Long? = null
+        var waitSource = ""
         val pool = mutableListOf<Channel>()
         val unknownPool = mutableListOf<Channel>()
         var quotaBlocked = 0
@@ -183,7 +198,10 @@ internal object HopPlanner {
             if (open.isEmpty()) {
                 skipped += c.name
                 val w = real.minOf { remaining(it) }
-                wait = if (wait == null) w else minOf(wait, w)
+                if (wait == null || w < wait!!) {
+                    wait = w
+                    waitSource = real.minByOrNull { remaining(it) }?.let(sourceOf) ?: ""
+                }
                 continue
             }
             if (open.all { familyHops(it) >= perFamilyLimit }) {
@@ -200,9 +218,9 @@ internal object HopPlanner {
         // 反证）才是权威，这里自己重算会让两处慢慢分叉。
         ranked.firstOrNull { c ->
             familyOf(c).any { it != LineFamily.OTHER && it !in avoid && !cooling(it) }
-        }?.let { return Plan(it, skipped, wait, true, tier, Reason.OK, unknown) }
-        ranked.firstOrNull()?.let { return Plan(it, skipped, wait, false, tier, Reason.OK, unknown) }
-        unknownPool.firstOrNull()?.let { return Plan(it, skipped, wait, false, tier, Reason.OK, unknown) }
+        }?.let { return Plan(it, skipped, wait, true, tier, Reason.OK, unknown, waitSource) }
+        ranked.firstOrNull()?.let { return Plan(it, skipped, wait, false, tier, Reason.OK, unknown, waitSource) }
+        unknownPool.firstOrNull()?.let { return Plan(it, skipped, wait, false, tier, Reason.OK, unknown, waitSource) }
         return Plan(
             channel = null,
             skipped = skipped,
@@ -214,6 +232,7 @@ internal object HopPlanner {
                 else -> Reason.NO_FAMILY
             },
             unknownFamily = unknown,
+            shortestWaitSource = waitSource,
         )
     }
 }

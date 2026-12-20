@@ -54,6 +54,22 @@ class HopPlannerTest {
         assertEquals(2, p.skipped.size)
     }
 
+    @Test fun shortestWaitCarriesTheEvidenceThatCausedIt() {
+        // 「等多久」和「凭什么等」要一起交出去：Retry-After 说 12 秒就等 12 秒，
+        // 正文猜出来的 12 秒通常偏保守，等待策略会按来源分档（见 HopWaitPolicy）。
+        val a = ch("a", "A台", "ca")
+        val p = HopPlanner.plan(
+            candidates = listOf(a),
+            excluded = emptySet(),
+            familyOf = { c -> c.routes.map { it.url } },
+            cooling = { it == "ca" },
+            remaining = { 12_000L },
+            sourceOf = { "status" },
+        )
+        assertNull(p.channel)
+        assertEquals("status", p.shortestWaitSource)
+    }
+
     @Test fun channelWithOneOpenRouteIsStillUsable() {
         // 同一个台里既有 A 簇也有 B 簇：可以用，换线会自己挑没冷却的那条
         val mixed = ch("m", "混合台", "ca", "cb")

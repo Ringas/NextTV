@@ -13,8 +13,8 @@ import org.junit.Test
  */
 class HopWaitPolicyTest {
 
-    private fun decide(reason: HopPlanner.Reason, wait: Long?, retries: Int = 0) =
-        HopWaitPolicy.decide(reason, wait, retries)
+    private fun decide(reason: HopPlanner.Reason, wait: Long?, retries: Int = 0, source: String? = null) =
+        HopWaitPolicy.decide(reason, wait, retries, source)
 
     @Test fun shortCooldownStaysInLoadingState() {
         // 5 s：观众眼里还是「正在加载」，先给一句「坏了」就是自己制造故障
@@ -24,8 +24,8 @@ class HopWaitPolicyTest {
     }
 
     @Test fun midCooldownGetsACountdown() {
-        // 15 s：超过加载区，改成倒计时 + 后台重挑
-        val d = decide(HopPlanner.Reason.ALL_COOLING, 15_000L)
+        // 15 s、上游用 Retry-After 明说：超过加载区，改成倒计时 + 后台重挑
+        val d = decide(HopPlanner.Reason.ALL_COOLING, 15_000L, source = HopWaitPolicy.SOURCE_STATUS)
         assertEquals(HopWaitPolicy.Mode.COUNTDOWN, d.mode)
         assertEquals(15_300L, d.waitMs)
     }
@@ -64,5 +64,40 @@ class HopWaitPolicyTest {
         assertTrue(HopWaitPolicy.countdownText(HopPlanner.Reason.ALL_EXHAUSTED, 30).contains("额度"))
         // 0 秒不该出现在屏幕上
         assertTrue(HopWaitPolicy.countdownText(HopPlanner.Reason.ALL_COOLING, 0).contains("1 秒"))
+    }
+
+    @Test
+    fun `body hinted cooldown is retried inside the loading window`() {
+        // 正文猜出来的 12 秒通常偏保守：压到加载区（8 s）先试一次，而不是干等 12 秒。
+        val d = decide(HopPlanner.Reason.ALL_COOLING, 12_000L, source = "body")
+        assertEquals(HopWaitPolicy.Mode.QUICK, d.mode)
+        assertEquals(HopWaitPolicy.QUICK_MAX_MS + 150L, d.waitMs)
+    }
+
+    @Test
+    fun `retry after header is honoured as given`() {
+        val d = decide(HopPlanner.Reason.ALL_COOLING, 12_000L, source = HopWaitPolicy.SOURCE_STATUS)
+        assertEquals(HopWaitPolicy.Mode.COUNTDOWN, d.mode)
+        assertEquals(12_300L, d.waitMs)
+    }
+
+    @Test
+    fun `a retry after that asks for ages is not waited for`() {
+        // 上游说 40 秒后再来：这不是「稍等」，挂着定时器就是骗人。
+        val d = decide(HopPlanner.Reason.ALL_COOLING, 40_000L, source = HopWaitPolicy.SOURCE_STATUS)
+        assertEquals(HopWaitPolicy.Mode.NONE, d.mode)
+        assertFalse(d.scheduled)
+    }
+
+    @Test
+    fun `countdown never exceeds twenty seconds`() {
+        assertEquals(20_000L, HopWaitPolicy.COUNTDOWN_MAX_MS)
+        assertEquals(15_000L, HopWaitPolicy.QUOTA_RETRY_MS)
+        assertEquals(
+            HopWaitPolicy.Mode.NONE,
+            decide(HopPlanner.Reason.ALL_COOLING, 21_000L, source = HopWaitPolicy.SOURCE_STATUS).mode,
+        )
+        // 认不出来源时按正文证据处理：压进加载区，而不是按 21 s 干等。
+        assertEquals(HopWaitPolicy.Mode.QUICK, decide(HopPlanner.Reason.ALL_COOLING, 21_000L).mode)
     }
 }

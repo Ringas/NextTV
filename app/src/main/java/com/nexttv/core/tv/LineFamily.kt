@@ -160,13 +160,26 @@ internal class FamilyCooldowns(private val clock: () -> Long = DefaultClock) {
      */
     private val since = ConcurrentHashMap<String, Long>()
 
-    fun mute(family: String, ms: Long) {
+    /**
+     * 这一族是「怎么被拒的」。
+     *
+     * 两种证据的价值差一个量级，等待策略要据此分档：`status` 是上游自己回的
+     * `Retry-After`，说几秒就几秒；`body` 是从中文正文里猜出来的秒数，通常偏保守
+     * （写 12 秒，实际两三秒就通了）。等的时候不能一视同仁。
+     */
+    private val src = ConcurrentHashMap<String, String>()
+
+    fun mute(family: String, ms: Long, source: String = "") {
         if (family.isBlank() || ms <= 0L) return
         val now = clock()
         val target = now + ms
         until.merge(family, target) { a, b -> maxOf(a, b) }
         since[family] = now
+        if (source.isNotEmpty()) src[family] = source
     }
+
+    /** 冷却来源：`status`（429/5xx + Retry-After）或 `body`（正文自报）；空=未知。 */
+    fun sourceOf(family: String): String = src[family].orEmpty()
 
     fun remainingMs(family: String): Long =
         ((until[family] ?: 0L) - clock()).coerceAtLeast(0L)
@@ -189,6 +202,7 @@ internal class FamilyCooldowns(private val clock: () -> Long = DefaultClock) {
     fun reset() {
         until.clear()
         since.clear()
+        src.clear()
     }
 }
 
@@ -264,7 +278,7 @@ internal object UpstreamGate {
             return null
         }
         val family = LineFamily.of(url)
-        FamilyCooldown.mute(family, ms)
+        FamilyCooldown.mute(family, ms, source)
         // 必须用 w：release 里 v/d/i 会被 proguard 剥掉，i 打的日志在电视上看不见。
         runCatching { android.util.Log.w("ZapNotice", "family=$family cooling=${ms}ms src=$source url=$url detail=$detail") }
         return ms
