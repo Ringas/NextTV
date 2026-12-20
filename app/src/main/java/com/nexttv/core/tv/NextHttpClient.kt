@@ -111,6 +111,31 @@ internal object NextHttpClient {
         .readTimeout(readTimeoutMs.toLong(), TimeUnit.MILLISECONDS)
         .build()
 
+    /** 403 之后把空闲连接全踢掉：池里那条 IPv4 连接不踢，下一次请求还会复用它。 */
+    fun evictIdle() {
+        runCatching { lax?.connectionPool?.evictAll() }
+        runCatching { strict?.connectionPool?.evictAll() }
+    }
+
+    /**
+     * 强制 IPv6 的连接：只给「同一 URL 的 IPv4 边缘回了 403」那一次重试用。
+     *
+     * 必须是**独立连接池**：OkHttp 的连接池按地址复用，池里那条坏掉的 IPv4 连接
+     * 不会因为换了 DNS 就消失，复用上去还是 403。所以这里 `ConnectionPool(0, …)`
+     * 即「不缓存」，保证新连接走 [V6FirstDns] 解析出来的地址。
+     */
+    fun clientPreferV6(
+        connectTimeoutMs: Int = MAX_CONNECT_TIMEOUT_MS,
+        readTimeoutMs: Int = 15_000,
+    ): OkHttpClient = OkHttpClient.Builder()
+        .dns(V6FirstDns)
+        .connectionPool(ConnectionPool(0, 1, TimeUnit.SECONDS))
+        .followSslRedirects(true)
+        .retryOnConnectionFailure(true)
+        .connectTimeout(connectTimeoutMs.coerceAtMost(MAX_CONNECT_TIMEOUT_MS).toLong(), TimeUnit.MILLISECONDS)
+        .readTimeout(readTimeoutMs.toLong(), TimeUnit.MILLISECONDS)
+        .build()
+
     /**
      * 建连超时封顶 3 秒。
      *
@@ -133,7 +158,7 @@ internal object NextHttpClient {
 
     private fun build(followSslRedirects: Boolean): OkHttpClient =
         OkHttpClient.Builder()
-            .dns(Ipv4FirstDns)
+            .dns(AdaptiveDns)
             .connectionPool(ConnectionPool(MAX_IDLE_CONNECTIONS, KEEP_ALIVE_SECONDS, TimeUnit.SECONDS))
             .followSslRedirects(followSslRedirects)
             .retryOnConnectionFailure(true)
@@ -206,6 +231,59 @@ internal object NextHttpClient {
 internal object Ipv4FirstDns : Dns {
     override fun lookup(hostname: String): List<InetAddress> =
         orderByFamily(Dns.SYSTEM.lookup(hostname))
+}
+
+/**
+ * 默认 IPv4 优先，但**某个 host 的 IPv4 边缘回过 403 之后，10 分钟内改走 IPv6**。
+ *
+ * 现场取证（2026-12-20，TCL Q10K，CCTV5 1080p）：同一个分片 URL
+ * `https://live-dtocnc-cdn.ysp.cctv.cn/<token>`
+ * - `curl -4` → **403**（2819 字节错误页）
+ * - `curl -6` → **200**（1.79 MB，电视 ping6 到该边缘 4.4 ms）
+ *
+ * 也就是说 CDN 只有部分 IPv4 边缘认这个 token，IPv6 边缘全认。而
+ * [Ipv4FirstDns] 是我们自己定的顺序（当初为躲 TVB 的 IPv6 黑洞），于是每次
+ * OkHttp 新建连接都可能抽到坏的 IPv4 边缘：播 8~16 秒 → 一个分片 403 →
+ * 会话层当成「播出当中掉了一下」重连 → 再抽一次签。观众看到的就是画面闪一下、
+ * 信息栏重来、连错三次之后被判死跳台。
+ *
+ * 只在**真的吃到 403 之后**才翻转，所以「IPv4 黑洞」那种 host（建连超时，不是 403）
+ * 不受影响，不会把 8 秒黑洞换回来。
+ */
+internal object AdaptiveDns : Dns {
+    private const val PREFER_V6_TTL_MS = 10 * 60_000L
+
+    private val preferUntil = java.util.concurrent.ConcurrentHashMap<String, Long>()
+
+    /** 记下「这个 host 走 IPv6」，返回是否真有 IPv6 地址可试（没有就不值得重试）。 */
+    fun preferV6For(host: String): Boolean {
+        val addrs = runCatching { Dns.SYSTEM.lookup(host) }.getOrNull() ?: return false
+        if (addrs.none { it is Inet6Address }) return false
+        preferUntil[host] = SystemClock.elapsedRealtime() + PREFER_V6_TTL_MS
+        runCatching { Log.w(LogTags.CONN, "dns prefer v6 host=$host (v4 answered 403)") }
+        return true
+    }
+
+    fun isV6Preferred(host: String): Boolean =
+        preferUntil[host]?.let { SystemClock.elapsedRealtime() < it } == true
+
+    override fun lookup(hostname: String): List<InetAddress> {
+        val all = Dns.SYSTEM.lookup(hostname)
+        return if (isV6Preferred(hostname)) orderV6First(all) else orderByFamily(all)
+    }
+}
+
+/** 强制 IPv6 优先，只给「403 重试」那一次请求用。 */
+internal object V6FirstDns : Dns {
+    override fun lookup(hostname: String): List<InetAddress> = orderV6First(Dns.SYSTEM.lookup(hostname))
+}
+
+/** 有 IPv6 就排最前；纯 IPv4 的域名原样返回。 */
+internal fun orderV6First(all: List<InetAddress>): List<InetAddress> {
+    if (all.isEmpty()) return all
+    val v6 = all.filterIsInstance<Inet6Address>()
+    if (v6.isEmpty()) return all
+    return v6 + all.filterIsInstance<Inet4Address>()
 }
 
 /** 抽成纯函数是为了能在 JVM 单测里验排序，不依赖真实网络。 */

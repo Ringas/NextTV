@@ -3,6 +3,7 @@
 package com.nexttv.core.tv
 
 import android.net.Uri
+import com.nexttv.core.log.LogTags
 import androidx.media3.datasource.DataSpec
 import androidx.media3.datasource.DefaultHttpDataSource
 import androidx.media3.datasource.HttpDataSource
@@ -49,7 +50,8 @@ internal class NextHttpDataSourceFactory : HttpDataSource.Factory {
         val plain = plain().createDataSource()
         if (!NextHttpClient.enabled()) return plain
         val ok = ok().createDataSource()
-        return SplittingDataSource(ok, plain)
+        val okV6 = ok(preferV6 = true).createDataSource()
+        return SplittingDataSource(ok, plain, okV6)
     }
 
     private fun plain(): DefaultHttpDataSource.Factory =
@@ -61,9 +63,10 @@ internal class NextHttpDataSourceFactory : HttpDataSource.Factory {
             .setReadTimeoutMs(readTimeoutMs)
             .setTransferListener(transferListener)
 
-    private fun ok(): OkHttpDataSource.Factory =
+    private fun ok(preferV6: Boolean = false): OkHttpDataSource.Factory =
         OkHttpDataSource.Factory(
-            NextHttpClient.client(
+            if (preferV6) NextHttpClient.clientPreferV6(connectTimeoutMs, readTimeoutMs)
+            else NextHttpClient.client(
                 followSslRedirects = allowCrossProtocolRedirects,
                 connectTimeoutMs = connectTimeoutMs,
                 readTimeoutMs = readTimeoutMs,
@@ -81,6 +84,7 @@ internal class NextHttpDataSourceFactory : HttpDataSource.Factory {
     private class SplittingDataSource(
         private val ok: HttpDataSource,
         private val plain: HttpDataSource,
+        private val okV6: HttpDataSource,
     ) : HttpDataSource {
 
         private var target: HttpDataSource = plain
@@ -88,9 +92,28 @@ internal class NextHttpDataSourceFactory : HttpDataSource.Factory {
 
         override fun open(dataSpec: DataSpec): Long {
             target = if (canUseOkHttp(dataSpec.uri)) ok else plain
+            replay()
+            return try {
+                target.open(dataSpec)
+            } catch (e: HttpDataSource.InvalidResponseCodeException) {
+                // 403 只在「同一个 URL 走 IPv4 边缘被拒」时才值得再试一次 IPv6：
+                // 实测 CCTV 系 CDN 同一 token，v4 返回 403、v6 返回 200（见 AdaptiveDns）。
+                // 重试成功后这个 host 会记住走 IPv6，后续分片不再抽签。
+                if (e.responseCode != 403 || target !== ok) throw e
+                val host = dataSpec.uri.host ?: throw e
+                if (!AdaptiveDns.preferV6For(host)) throw e
+                runCatching { android.util.Log.w(LogTags.CONN, "403-v6-retry host=$host") }
+                NextHttpClient.evictIdle()
+                runCatching { target.close() }
+                target = okV6
+                replay()
+                target.open(dataSpec)
+            }
+        }
+
+        private fun replay() {
             target.clearAllRequestProperties()
             properties.forEach { (name, value) -> target.setRequestProperty(name, value) }
-            return target.open(dataSpec)
         }
 
         override fun read(buffer: ByteArray, offset: Int, length: Int): Int =
