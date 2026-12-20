@@ -375,7 +375,19 @@ import com.nexttv.observeGridDraws
  if(playing==null&&!sources&&dialog.isBlank()&&menuChannel==null&&tab in 0..1&&digit!=null){if(key.down&&!key.repeated)channelDigits=appendChannelDigit(channelDigits,digit,digitCapacity);return@onPreviewKeyEvent true}
  if(key.down&&key.action==InputAction.LEFT&&playing==null&&restoringHome){runCatching{nav[0].requestFocus()};true}else if(key.down&&key.action==InputAction.DOWN&&navFocused&&playing==null&&!sources&&dialog.isBlank()){enterContent();true}else false}.onGloballyPositioned{firstFrameReady=true}.focusRequester(returnAnchor).focusProperties{canFocus=returningToTop}.focusable().background(NextTvStyle.Home)){
 
-  if(playing!=null){PlayerScreen(playing!!,onLaunchReady=onLaunchReady,onHome={resetCategory();channelRestore.value="";channelGrid.requestScrollToItem(0);playing=null;tab=0;restoringHome=true;revision++},onClose={_->if(app.prefs.startLive){onExit();return@PlayerScreen};resetCategory();channelRestore.value="";favoriteRestore.value="";channelGrid.requestScrollToItem(0);tab=0;restoringHome=true;playing=null;revision++});return@Box}
+  // 从播放页回来时把焦点放回刚看过的那个台：观众回到首页通常是想接着看
+  // 同一台，或者往它旁边挪，而不是从第一行重新找。跳台后 engine.current 才是
+  // 实际出画的频道，所以用回调带来的 Channel，而不是点击时的那一个。
+  fun backToHomeFrom(channel:Channel){
+   tab=0;resetCategory()
+   val list=app.channels.channelsIn(null,false,"")
+   val index=list.indexOfFirst{it.id==channel.id}
+   channelRestore.value=channel.id
+   favoriteRestore.value=""
+   if(index>=0)channelGrid.requestScrollToItem(index)else channelGrid.requestScrollToItem(0)
+   playing=null;restoringHome=true;revision++
+  }
+  if(playing!=null){PlayerScreen(playing!!,onLaunchReady=onLaunchReady,onHome={backToHomeFrom(it)},onClose={channel->if(app.prefs.startLive){onExit();return@PlayerScreen};backToHomeFrom(channel)});return@Box}
   if(channelDigits.isNotBlank())AppText(channelDigits,Modifier.align(Alignment.TopEnd).padding(20.dp),fontSize=InteractionStyle.display,color=NextTvStyle.Text)
   val currentViewport=tvViewportScale(androidx.compose.ui.platform.LocalConfiguration.current.screenHeightDp)
   val homeTopPadding=safeInsets.vertical+58f

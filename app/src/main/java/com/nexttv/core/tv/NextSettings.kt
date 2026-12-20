@@ -72,6 +72,23 @@ private typealias SettingsEntry = SettingsRowData
   }.getOrNull()?.trim()?.takeIf { it.isNotEmpty() } ?: android.os.Build.MODEL
  }
  val resolution = rememberWindowResolution()
+ // 面板能播什么，比窗口尺寸更常被问到（HLG/HDR10 黑屏、色彩发灰都先看这里）。
+ // 手机面板的 mode 是竖屏原生尺寸，按当前窗口方向摆正，免得写成 1080 × 1920。
+ val modeConfig = LocalConfiguration.current
+ val modeLandscape = modeConfig.screenWidthDp >= modeConfig.screenHeightDp
+ val displayMode = remember(view.context, modeConfig.screenWidthDp, modeConfig.screenHeightDp) {
+  val mode = runCatching {
+   (view.context.getSystemService(android.content.Context.DISPLAY_SERVICE) as? android.hardware.display.DisplayManager)
+    ?.getDisplay(android.view.Display.DEFAULT_DISPLAY)?.mode
+  }.getOrNull()
+  val hdr = displayHdrLabel(view.context)
+  val dims = mode?.let{
+   val long=maxOf(it.physicalWidth,it.physicalHeight);val short=minOf(it.physicalWidth,it.physicalHeight)
+   "${if(modeLandscape)long else short} × ${if(modeLandscape)short else long}"
+  } ?: resolution
+  val base = if(mode==null)resolution else "$dims @ ${mode.refreshRate.toInt()} Hz"
+  dims to (if(hdr=="none")base else "$base · HDR ${hdr.uppercase().replace("/", " / ")}")
+ }
  val hardware = listOf(android.os.Build.MANUFACTURER, android.os.Build.MODEL)
   .map(String::trim)
   .filter { it.isNotEmpty() && !it.equals("unknown", ignoreCase = true) }
@@ -104,13 +121,19 @@ private typealias SettingsEntry = SettingsRowData
    SettingsEntry(REQUEST_PARAMETERS,if(p.defaultReferer.isBlank()&&p.defaultUserAgent==com.nexttv.core.data.Prefs.DEFAULT_UA)"默认"else"自定义","统一设置 User-Agent 与 Referer；源或线路自带时优先使用。",{edit=REQUEST_PARAMETERS}),
    SettingsEntry("仅 HTTPS",if(p.httpsOnly)"开启"else"关闭","仅允许 HTTPS 地址；使用局域网明文源时请关闭。",{p.httpsOnly=!p.httpsOnly;changed()},false),
    SettingsEntry("清除缓存",CacheStore.format(cacheBytes),"清除频道、节目单与台标缓存，不影响订阅和设置。",{edit="清除缓存"}))
-  else -> listOf(
-   SettingsEntry("应用版本", BuildConfig.VERSION_NAME),
-   SettingsEntry("设备名称", deviceName),
-   SettingsEntry("设备型号", hardware.ifBlank { "未知" }),
-   SettingsEntry("系统版本", "Android ${android.os.Build.VERSION.RELEASE}（API ${android.os.Build.VERSION.SDK_INT}）"),
-   SettingsEntry("设备架构", android.os.Build.SUPPORTED_ABIS.firstOrNull() ?: "未知"),
-   SettingsEntry("设备分辨率", resolution, "当前渲染窗口的物理像素尺寸。")
+  else -> listOfNotNull(
+   SettingsEntry("应用版本",BuildConfig.VERSION_NAME+(if(BuildConfig.DEBUG)"（调试版）"else"")),
+   // 设备名称多数机器等于型号，重复时只留一行；两者不同时（比如用户改过名）才补一行。
+   SettingsEntry("设备型号",hardware.ifBlank{"未知"}),
+   SettingsEntry("设备名称",deviceName).takeIf{deviceName.isNotBlank()&&!hardware.contains(deviceName,true)&&!deviceName.equals(android.os.Build.MODEL,true)},
+   // 架构并进系统版本：排查安装/解码问题时要的是"哪一个 ABI"，不需要单独一行。
+   SettingsEntry("系统版本","Android ${android.os.Build.VERSION.RELEASE}（API ${android.os.Build.VERSION.SDK_INT}）· ${android.os.Build.SUPPORTED_ABIS.firstOrNull()?:"未知"}"),
+   // 面板能播什么，比窗口尺寸更常被问到（HLG/HDR10 黑屏、色彩发灰都先看这里）。
+   SettingsEntry("显示模式",displayMode.second),
+   // 渲染尺寸与显示模式同值时没信息量，只在与面板模式不一致时补一行。
+   SettingsEntry("渲染尺寸",resolution).takeIf{resolution.trim()!=displayMode.first},
+   SettingsEntry("订阅与频道","${app.channels.sources.count{it.enabled}} 个订阅 · ${app.channels.displayChannels.size} 个频道"),
+   SettingsEntry("开源许可","GPL-3.0")
   )
  }
  fun enterContent(){inContent=true;scope.launch{withFrameNanos{};entries.firstOrNull{it.action!=null||category=="关于"}?.let{contentRequests["$category/${it.title}"]?.requestFocus()}}}
@@ -146,7 +169,7 @@ private typealias SettingsEntry = SettingsRowData
    // Group hint shows once under the title. The bar at the bottom of the list is for the
    // focused row, so it must not repeat the same sentence when focus is still on the
    // category — that is what made every group read the same line twice.
-   val groupHint=when(category){"订阅"->"管理订阅、节目单与更新。";"频道"->"管理首页频道合并、排序与预览。";"外观"->"调整主题、字号、台标与动画。";"播放"->"设置启动方式、换台体验与播放信息。";"高级"->"配置网络请求、协议限制与缓存。";else->"应用版本与设备信息。"}
+   val groupHint=when(category){"订阅"->"管理订阅、节目单与更新。";"频道"->"管理首页频道合并、排序与预览。";"外观"->"调整主题、字号、台标与动画。";"播放"->"设置启动方式、换台体验与播放信息。";"高级"->"配置网络请求、协议限制与缓存。";else->"版本、设备与运行信息。"}
    AppText(groupHint,Modifier.padding(start=12.dp,bottom=16.dp),color=NextTvStyle.Muted,fontSize=InteractionStyle.caption,maxLines=2)
    BoxWithConstraints(Modifier.weight(1f).fillMaxWidth()){
    val availableHeight=maxHeight

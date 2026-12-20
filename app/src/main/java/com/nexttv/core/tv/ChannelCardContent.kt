@@ -100,13 +100,15 @@ internal fun channelCoverMark(name: String): String {
   Column {
     val artworkShape = RoundedCornerShape(InteractionStyle.cardRadius)
     Box(Modifier.fillMaxWidth().heightIn(min = 80.dp).aspectRatio(16f / 9f).clip(artworkShape)
-     .background(channelArtworkBrush(c))
      .border(if(focused) InteractionStyle.focusRing else .75.dp, if(focused) NextTvStyle.InteractionInk.copy(alpha=.92f) else NextTvStyle.PlayerInfoBorder, artworkShape), contentAlignment = Alignment.Center) {
-     ChannelLogo(c, Modifier.fillMaxSize(), showFallback = false)
-     CardText(c.groupName, 10, Color.White.copy(alpha=.55f), Modifier.align(Alignment.TopStart).padding(start = 14.dp, top = 11.dp), letterSpacing = .08.sp)
+     ChannelArtwork(c, Modifier.fillMaxSize())
+     // 台标铺满后画面可能很亮，分类与收藏标记需要自己的底片才读得出来。
+     CardText(c.groupName, 10, Color.White.copy(alpha=.78f), Modifier.align(Alignment.TopStart).padding(start = 9.dp, top = 8.dp)
+      .background(Color.Black.copy(alpha=.40f), RoundedCornerShape(4.dp)).padding(horizontal = 6.dp, vertical = 2.dp), letterSpacing = .08.sp)
      if (preview) ChannelPreview(c, previewRunning, previewSlot, Modifier.fillMaxSize())
      if (favorite && showFavorite) {
-      CardText("★", 13, Color(0xFFFFD469), Modifier.align(Alignment.TopEnd).padding(end = 8.dp, top = 6.dp))
+      CardText("★", 13, Color(0xFFFFD469), Modifier.align(Alignment.TopEnd).padding(end = 8.dp, top = 6.dp)
+       .background(Color.Black.copy(alpha=.40f), RoundedCornerShape(4.dp)).padding(horizontal = 5.dp, vertical = 1.dp))
      }
     }
     Row(

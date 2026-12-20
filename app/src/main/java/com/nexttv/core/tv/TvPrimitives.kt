@@ -47,6 +47,7 @@ import androidx.tv.material3.*
 object NextTvStyle {
  // Shared reactive semantic colours: the theme switches without recreating playback.
  private val light get()=com.nexttv.core.App.get().prefs.lightTheme
+ val IsLight get()=light
  private fun tone(dark:Long,pale:Long)=Color(if(light)pale else dark)
  // Nocturne: one near-black canvas, two graphite surface levels and an ivory interaction ink.
  // Channel cards carry artwork colour; page canvas and chrome stay monochrome.
