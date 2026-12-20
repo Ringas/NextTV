@@ -125,7 +125,7 @@ internal class PlaybackPreloader(
     lastNeighborActionAt=actionAt
     val channel=primary?.let{settledChannels[it.index]}
     if(channel!=null){
-     val manifestOnly=(shallowOnly||currentUhd)&&isUhd(channel)
+     val manifestOnly=shallowOnly||(currentUhd&&isUhd(channel))
      runCatching{android.util.Log.i(LogTags.PREHEAT,"layer=manifest-light dwell=${actionAt-tunedAt}ms ch=${channel.name} manifestOnly=$manifestOnly used=${budget.contactsLastMinute(actionAt)}")}
      if(warmOne(channel,deep=false,stillCurrent,manifestOnly))warmFailStreak=0 else warmFailStreak++
      if(warmFailStreak>0)warmQuietUntil=SystemClock.elapsedRealtime()+PreheatPolicy.failureBackoffMs(warmFailStreak)

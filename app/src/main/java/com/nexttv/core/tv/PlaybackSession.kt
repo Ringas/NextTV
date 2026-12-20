@@ -2318,7 +2318,11 @@ class PlaybackSession(private val context:Context,initial:Channel,private val sc
   // 再真播邻居等于跟自己抢。普通分辨率走完整三层。
   val serial=tuneSerial
   val direction=zapDirections.dominantDirection(direction)
-  preloader.warm(current.id,direction,shallowOnly=uhd){
+  // 已经在出画、就在观众眼前播着的时候，邻台只取清单、不抓开头分片：
+  // 抓分片要和这一路直播抢带宽和 CPU（实测 1080p 在播时 NextTV-media 线程吃到 36%，
+  // ExoPlayer 的 Loader 只有 52%，直接表现为掉帧）。清单层已经省掉 DNS/TLS/解析，
+  // 起播加速的大部分还在，抢带宽的那部分去掉。
+  preloader.warm(current.id,direction,shallowOnly=uhd||rendered){
    // warmSlotCount 也进条件：4K 一旦确认（uhdSettling=true）循环必须当场退出，
    // 否则它会带着普通分辨率的节奏继续给邻台发预热。
    warmSlotCount>0&&serial==tuneSerial&&!closed&&foreground&&replay==null&&!offline()&&!loading&&!recovering
