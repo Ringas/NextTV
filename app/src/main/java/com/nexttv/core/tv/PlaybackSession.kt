@@ -1126,8 +1126,11 @@ class PlaybackSession(private val context:Context,initial:Channel,private val sc
   raceJob=scope.launch{
    val outcome=RouteRacer.race(app,channel.playbackRoutes,candidates,concurrency,raceWindow)
    if(closed||serial!=tuneSerial||!foreground||replay!=null)return@launch
-   // 探测和起播都算一次上游接触（每台 3 次封顶）。
-   tuneContacts+=outcome.raced
+   // 一次竞速算一次「挑线路」的接触，而不是按探了几条算几次。
+   // 按 raced 记的旧写法让双线路台在起播前就吃掉 2/3 预算（日志：CCTV5 prerace
+   // raced=2 → 第一次起播 contacts=3 已到顶），于是一轮「暂无响应」就直接落到
+   // 「源站繁忙」兜底、同一地址重试、然后跳台，而第二条线路一次都没播过。
+   tuneContacts+=if(outcome.raced>0)1 else 0
    if(outcome.throttled)RouteRaceCache.mute(channel.id)
    val winner=outcome.winner
    if(winner!=null){
@@ -1605,7 +1608,15 @@ class PlaybackSession(private val context:Context,initial:Channel,private val sc
   // 旧逻辑当场 definitive=true → 换线/判死 → 自动跳台，观众看到信息栏的台名自己
   // 往上跳、过一会儿又跳回来，而这台其实等一轮就能播。改成先等再试：同一地址在
   // 一轮里等满两次仍 403，才交回判死流程去跳台。
-  if(!hadFrame&&message.contains("403")){
+  // 还有一条一次都没播过的线路时，403 不该拿去换 5 s + 15 s 的等待：同台的另一条
+  // 地址是比「等这一家恢复」更快的出路（CCTV5 两条线路，403 那条等了 20 s 才跳台，
+  // 另一条从头到尾没播过）。等一等只留给「换无可换」的台。
+  val otherRouteFree=current.playbackRoutes.indices.any{idx->
+   idx!=routeIndex&&idx !in triedRoutes&&
+    RouteHealth.isAvailable(current.playbackRoutes[idx])&&
+    !FamilyCooldown.routeCooling(current.playbackRoutes[idx].url)
+  }
+  if(!hadFrame&&message.contains("403")&&!otherRouteFree){
    val forbiddenUrl=current.playbackRoutes.getOrNull(routeIndex)?.url
    val now=android.os.SystemClock.elapsedRealtime()
    val hold=forbiddenUrl?.let{ForbiddenGuard.noteForbidden(it,now)}
@@ -1659,7 +1670,15 @@ class PlaybackSession(private val context:Context,initial:Channel,private val sc
    return
   }
   // 规则 3：每台 3 次上游接触封顶，兜底另给 1 次。到顶之后不再换线、不再跳台。
-  if(replay==null&&!hadFrame&&!uhdUnsupported&&!StartupBudget.canSwitch(tuneContacts)){
+  // 但「预算到顶」不能压过「这个台还有一条线路一次都没播过」：预算的用途是别把
+  // 一次失败放大成一片失败，不是让第二条线路永远没机会（CCTV5/16 现场日志里
+  // 两条线路的台从头到尾只播过竞速赢家那一条，然后直接跳台）。
+  val untriedRouteNow=current.playbackRoutes.indices.any{idx->
+   idx!=routeIndex&&idx !in triedRoutes&&
+    RouteHealth.isAvailable(current.playbackRoutes[idx])&&
+    !FamilyCooldown.routeCooling(current.playbackRoutes[idx].url)
+  }
+  if(replay==null&&!hadFrame&&!uhdUnsupported&&!StartupBudget.canSwitch(tuneContacts)&&!untriedRouteNow){
    loadingJob?.cancel();timeoutJob?.cancel();sameRouteJob?.cancel();loading=false
    ready=false;quietRecovery=false;recovering=false
    if(StartupBudget.canFallback(fallbackUsed)){
