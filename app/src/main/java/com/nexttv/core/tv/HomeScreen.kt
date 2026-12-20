@@ -224,28 +224,7 @@ import com.nexttv.core.ui.observeGridDraws
    var focusQueued=false
    try{
     activeMotion?.join()
-    val layout=grid.layoutInfo
-    val rows=layout.visibleItemsInfo.distinctBy{it.row}.sortedBy{it.row}
-    val stride=if(rows.size>1)(rows[1].offset.y-rows[0].offset.y).toFloat()else(rows.firstOrNull()?.size?.height?:1).toFloat()
-    val distance=grid.firstVisibleItemIndex/columns*stride+grid.firstVisibleItemScrollOffset
-    if(distance>0&&app.prefs.reduceMotion)grid.scrollToItem(0)else if(distance>0)grid.scroll(MutatePriority.UserInput){
-     // A wall-clock tween catches up by multiple rows after a long frame,
-     // forcing their composition into that same frame. Bound work per frame
-     // instead; preserve continuous travel and cancellation by new input.
-     var remaining=distance;var velocity=0f;var previous=0L;var stalled=0
-     while(remaining>1f&&isActive){
-      val frame=withFrameNanos{it}
-      val dt=if(previous==0L).016f else(frame-previous)/1_000_000_000f
-      previous=frame
-      val scale=currentCoroutineContext()[androidx.compose.ui.MotionDurationScale]?.scaleFactor?:1f
-      val step=if(app.prefs.reduceMotion||scale<=0f)FocusScrollAdvance(-remaining,0f)else advanceReturnScroll(-remaining,velocity,dt/scale,(layout.viewportEndOffset-layout.viewportStartOffset).toFloat(),stride)
-      val moved=-scrollBy(step.delta)
-      if(moved<.1f){if(++stalled>=3)break}else stalled=0
-      remaining-=moved;velocity=step.velocity
-     }
-     // Only the subpixel remainder is snapped, never an off-screen row.
-     if(remaining in 0f..1f)scrollBy(-remaining)
-    }
+    scrollHomeGridToTop(grid,columns,app.prefs.reduceMotion)
     ensureActive()
     // Estimated distance can differ from the measured grid by a few pixels.
     if(generation==returnGeneration&&(grid.firstVisibleItemIndex!=0||grid.firstVisibleItemScrollOffset!=0))grid.scrollToItem(0)
