@@ -137,13 +137,7 @@ private typealias SettingsEntry = SettingsRowData
    SettingsEntry("显示模式",displayMode.second),
    SettingsEntry("HDR 支持",hdrSupport),
    // 渲染尺寸与显示模式同值时没信息量，只在与面板模式不一致时补一行。
-   SettingsEntry("渲染尺寸",resolution).takeIf{resolution.trim()!=displayMode.first},
-   // 订阅总数与启用数一起给：只写启用数会让人以为订阅丢了。
-   SettingsEntry("订阅与频道",run{
-    val all=app.channels.sources.size;val on=app.channels.sources.count{it.enabled}
-    val sources=if(on==all) "$all 个订阅" else "$on/$all 个订阅启用"
-    "$sources · ${app.channels.displayChannels.size} 个频道"
-   })
+   SettingsEntry("渲染尺寸",resolution).takeIf{resolution.trim()!=displayMode.first}
   )
  }
  fun enterContent(){inContent=true;scope.launch{withFrameNanos{};entries.firstOrNull{it.action!=null||category=="关于"}?.let{contentRequests["$category/${it.title}"]?.requestFocus()}}}
