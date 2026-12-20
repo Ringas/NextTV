@@ -115,8 +115,25 @@ internal object UhdCollapsePolicy {
     const val MIN_BUFFERED_MS = 3_000L
     const val MAX_PLANE_RECOVERIES = 3
 
+    /**
+     * 起播头几秒的成批丢帧不算塌陷。
+     *
+     * 4K 起播必过 `pinned=none → 首帧 → pin learned → configure`，外加 HDR 通路
+     * 切换，厂商视频层会把已经排队的帧丢掉——实测约 50 帧/1–2 秒（50fps 的整整一秒），
+     * 之后长时间为 0。按「累计丢帧数」判塌陷时，每次 4K 起播都会在第 2 秒触发一次
+     * 视频层重建：画面花一下、声音断一下，观众看到的就是「一开播就卡、就花」。
+     *
+     * 所以判据改成两条同时成立：越过本宽限期、且看的是这一段增量。真塌陷（解码输出
+     * 只剩 9–10fps）在 6 秒后依旧每两三秒丢 40 帧以上，照样命中。
+     */
+    const val STARTUP_GRACE_MS = 6_000L
+
     fun isCollapseBurst(droppedFrames: Int, elapsedMs: Long): Boolean =
-        droppedFrames >= BURST_FRAMES && elapsedMs <= BURST_WINDOW_MS
+        droppedFrames >= BURST_FRAMES && elapsedMs in 1..BURST_WINDOW_MS
+
+    /** 起播宽限期之后仍在成批丢帧，才算解码输出塌陷。 */
+    fun isSustainedCollapse(sinceStartMs: Long, deltaFrames: Int, deltaMs: Long): Boolean =
+        sinceStartMs >= STARTUP_GRACE_MS && isCollapseBurst(deltaFrames, deltaMs)
 
     fun decide(
         uhd: Boolean,

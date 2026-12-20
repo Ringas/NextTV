@@ -43,6 +43,8 @@ class PlaybackSession(private val context:Context,initial:Channel,private val sc
   internal const val MSG_SOURCE_DEAD="该源当前没有可播放的频道，请刷新订阅或切换源"
   /** 上游额满（429/5xx）或接触预算用尽时的终态：只让人等，不让人换个台继续撞。 */
   internal const val MSG_SOURCE_BUSY="源站繁忙，请稍后重试"
+  /** 正在按上游给的秒数等：这不是失败结论，别用「请稍后重试」把观众推去手按。 */
+  internal const val MSG_SOURCE_HOLD="源站限流，正在等待恢复"
   /** 同一个族在一次自救链里最多用几次；总量仍受 AutoRecoveryPolicy 的硬额度约束。 */
   private const val HOP_PER_FAMILY=1
   /** 多久之内被拒的族算「刚拒过我们」，挑台时必须避开。 */
@@ -293,6 +295,13 @@ class PlaybackSession(private val context:Context,initial:Channel,private val sc
  /** A100：4K 解码输出塌陷的自愈计数，见 guardUhdVideoStall()。 */
  private var uhdStallGuardAt=0L
  private var uhdStallRestarts=0
+ /**
+  * 掉帧计数器的上一次读数。`onDroppedVideoFrames` 给的是**累计**帧数与累计时长，
+  * 直接拿累计值判塌陷，等于把「起播时 pin/configure 丢掉的那一整秒」当成了塌陷
+  * （见 UhdCollapsePolicy.STARTUP_GRACE_MS）。所以这里记上一次读数，只判增量。
+  */
+ private var dropSeenFrames=-1
+ private var dropSeenAtMs=0L
  /** 本次换台是否已经因为 4K 解码塌陷降过档，避免反复切换。 */
  private var uhdCollapseDowngraded=false
  /** A103：已确认的超高清尺寸。换线路不清，只有换台或新线路自己报出 <1440p 才清。 */
@@ -1041,7 +1050,7 @@ class PlaybackSession(private val context:Context,initial:Channel,private val sc
   if(intentionalPick){sweepDir=0;sweepStreak=0}
   else if(direction==sweepDir)sweepStreak++ else{sweepDir=direction;sweepStreak=1}
   sweepAt=android.os.SystemClock.elapsedRealtime()
-  tuneContacts=0;fallbackUsed=false;roundIndex=0;firstByteAt=0L;manualPick=false;sameRouteRetries=0;frameLossRetries=0;uhdStallRestarts=0;uhdStallGuardAt=0L;uhdCollapseDowngraded=false;triedRoutes.clear();sameRouteJob?.cancel();uhdBlankJob?.cancel();softNotice=null;uhdNote=null;autoHopNote=null;recoveryBudget.reset();videoFailedRoutes.clear();resetAutoHopWindow();error="";recovering=false;quietRecovery=false;if(channel.id!=current.id){manualDecoderMode="auto";manualDecoderMime=null;lastVideoFormat=null;deepWarmBlockedUntil=0L;uhdPin=null};recentFailures.clear();if(channel.id!=current.id){softwareAttempts.clear();audioRecoveryAttempts.clear()};replay=null;pendingPosition=null;resumePosition=0;exhausted.clear()
+  tuneContacts=0;fallbackUsed=false;roundIndex=0;firstByteAt=0L;manualPick=false;sameRouteRetries=0;frameLossRetries=0;uhdStallRestarts=0;uhdStallGuardAt=0L;uhdCollapseDowngraded=false;dropSeenFrames=-1;dropSeenAtMs=0L;triedRoutes.clear();sameRouteJob?.cancel();uhdBlankJob?.cancel();softNotice=null;uhdNote=null;autoHopNote=null;recoveryBudget.reset();videoFailedRoutes.clear();resetAutoHopWindow();error="";recovering=false;quietRecovery=false;if(channel.id!=current.id){manualDecoderMode="auto";manualDecoderMime=null;lastVideoFormat=null;deepWarmBlockedUntil=0L;uhdPin=null};recentFailures.clear();if(channel.id!=current.id){softwareAttempts.clear();audioRecoveryAttempts.clear()};replay=null;pendingPosition=null;resumePosition=0;exhausted.clear()
   yieldWarm("tune")
   // 记录最近十次换台方向（只统计上下键翻台），第 3 层真播主方向按它统计。
   if(!intentionalPick)zapDirections.record(direction)
@@ -1133,7 +1142,7 @@ class PlaybackSession(private val context:Context,initial:Channel,private val sc
   raceCandidates(channel.playbackRoutes,preferredRoute(channel))
    // 线族正在冷却的不要进竞速：网关已经说过这一家还要等，再并发打一次只是
    // 白占一格接触预算，还会把「赢家」判给一条注定失败的线。
-   .filterNot{FamilyCooldown.cooling(LineFamily.of(channel.playbackRoutes[it].url))}
+   .filterNot{FamilyCooldown.routeCooling(channel.playbackRoutes[it].url)}
  /** 避开已被判死/被标坏的线路，按画质优先挑第一条还能试的。 */
  private fun firstNonDeadRoute(channel:Channel):Int? {
   val routes=channel.playbackRoutes
@@ -1148,7 +1157,7 @@ class PlaybackSession(private val context:Context,initial:Channel,private val sc
   if(all.isEmpty())return 0
   // 线族正在冷却的线路不选：选它只会撞一次再换，白烧一格接触预算。全都冷却时
   // 退回原样，交给 failed() 的「等冷却」分支处理，而不是在这里假装没有线路。
-  val fresh=all.filterNot{FamilyCooldown.cooling(LineFamily.of(channel.playbackRoutes[it].url))}
+  val fresh=all.filterNot{FamilyCooldown.routeCooling(channel.playbackRoutes[it].url)}
   val available=if(fresh.isEmpty())all else fresh
   // 多线路里常混着 2160p/1080p/720p：先把范围收在最高清晰度那一档，
   // 再在档内用预热/历史/竞速结果挑最快的，不能用画质换速度。
@@ -1281,7 +1290,7 @@ class PlaybackSession(private val context:Context,initial:Channel,private val sc
   val slowDecoder=softwareDecoder||manualDecoderMode=="software"||onEmulator
   firstFrameBudgetMs=FirstFrameWatchdogPolicy.budgetMillis(retained,slowDecoder,stallTimeoutMillis)
   current=channel;routeIndex=index;triedRoutes.add(index);aspect=app.prefs.routeAspect(aspectKey(channel,index));uhdSettleJob?.cancel();uhdSettled=false;noHopThisTune=false
-  if(routeChanged){ready=false;rendered=false;videoWidth=0;videoHeight=0;videoAspect=0f;uhd=false;uhdStallRestarts=0;uhdStallGuardAt=0L;uhdCollapseDowngraded=false}
+  if(routeChanged){ready=false;rendered=false;videoWidth=0;videoHeight=0;videoAspect=0f;uhd=false;uhdStallRestarts=0;uhdStallGuardAt=0L;uhdCollapseDowngraded=false;dropSeenFrames=-1;dropSeenAtMs=0L}
   // A227：换台/换线都在这里过一遍——首帧之前就把"这条线是不是超高清"定下来，
   // 供视频层在 attach 之前钉 Surface。
   val pinRoute=channel.playbackRoutes.getOrNull(index)
@@ -1407,7 +1416,13 @@ class PlaybackSession(private val context:Context,initial:Channel,private val sc
    }
    override fun onDroppedVideoFrames(eventTime:androidx.media3.exoplayer.analytics.AnalyticsListener.EventTime,droppedFrames:Int,elapsedMs:Long){
     runCatching{android.util.Log.w(LogTags.FPS,"dropped=$droppedFrames in ${elapsedMs}ms")}
-    if(UhdCollapsePolicy.isCollapseBurst(droppedFrames,elapsedMs))guardUhdVideoStall(droppedFrames,elapsedMs)
+    // 这两个数是「自本次播放开始」的累计值：只判增量，且起播宽限期内一律不动手。
+    val prevFrames=dropSeenFrames;val prevAt=dropSeenAtMs
+    dropSeenFrames=droppedFrames;dropSeenAtMs=elapsedMs
+    if(prevFrames<0||elapsedMs<prevAt)return
+    val delta=droppedFrames-prevFrames
+    val window=elapsedMs-prevAt
+    if(UhdCollapsePolicy.isSustainedCollapse(elapsedMs,delta,window))guardUhdVideoStall(delta,window)
    }
   }
   target.addAnalyticsListener(tuneAnalytics);attachedAnalytics=tuneAnalytics
@@ -1497,7 +1512,7 @@ class PlaybackSession(private val context:Context,initial:Channel,private val sc
   // 等完再重试同一条线——那里本来就有 wait-same。
   current.playbackRoutes.getOrNull(routeIndex)?.let{ route->
    val family=LineFamily.of(route.url)
-   if(FamilyCooldown.remainingMs(family)>=UPSTREAM_SAYS_WAIT_MS)return false
+   if(FamilyCooldown.routeRemainingMs(route.url)>=UPSTREAM_SAYS_WAIT_MS)return false
   }
   // 单线路频道没有备线可换，退避必须更耐心：第一次完全静默等 1.5 s（实测网关
   // 1 s 内就恢复），第二次才显示「线路无响应，正在重试」，第三次仍失败才把
@@ -1598,7 +1613,7 @@ class PlaybackSession(private val context:Context,initial:Channel,private val sc
    val wait=GatewayCooldown.remainingMs()
    recovering=false;quietRecovery=false;ready=false
    loadingJob?.cancel();timeoutJob?.cancel();sameRouteJob?.cancel();loading=false
-   error=MSG_SOURCE_BUSY
+   error=MSG_SOURCE_HOLD
    runCatching{android.util.Log.i(LogTags.COOL,"hold ch=${current.number} ${current.name} wait=${wait}ms route=${routeIndex+1}/${current.playbackRoutes.size}")}
    sameRouteJob=scope.launch{delay(wait+150L);if(!closed&&serial==tuneSerial&&foreground)attempt(current,routeIndex,forceReuse=true)}
    return
@@ -1679,7 +1694,7 @@ class PlaybackSession(private val context:Context,initial:Channel,private val sc
   fun unusableRoute(i:Int)=!RouteHealth.isAvailable(failRoutes[i])||com.nexttv.net.StreamFormatGuard.isSuspect(failRoutes[i].url)
   // 「这一家上游刚说过让我们等」不等于「这条线坏了」：不选它，但也不据此判死，
   // 否则 relay 冷却期间整个台会被当成全死、直接跳台。
-  fun coolingRoute(i:Int)=FamilyCooldown.cooling(LineFamily.of(failRoutes[i].url))
+  fun coolingRoute(i:Int)=FamilyCooldown.routeCooling(failRoutes[i].url)
   while(nextRoute!=null&&(unusableRoute(nextRoute)||coolingRoute(nextRoute)))nextRoute=recovery.nextPreferSameTier(failRoutes,nextRoute)
   // 换线换无可换，但主出口可能只是被上游拒了：同一份内容在别的目录下往往还活着。
   // 兄弟出口由 SiblingMounts 按地址形状给（源里写明的优先），只试一次、
@@ -1706,15 +1721,15 @@ class PlaybackSession(private val context:Context,initial:Channel,private val sc
   if(nextRoute==null&&!rendered){
    val cooling=current.playbackRoutes.indices
     .filter{coolingRoute(it)}
-    .minByOrNull{FamilyCooldown.remainingMs(LineFamily.of(failRoutes[it].url))}
+    .minByOrNull{FamilyCooldown.routeRemainingMs(failRoutes[it].url)}
    if(cooling!=null){
     val family=LineFamily.of(failRoutes[cooling].url)
-    val remain=FamilyCooldown.remainingMs(family)
+    val remain=FamilyCooldown.routeRemainingMs(failRoutes[cooling].url)
     val wait=HoldPolicy.familyWaitMs(remain)
     if(wait!=null){
      quietRecovery=false;recovering=false;ready=false;loading=false
      loadingJob?.cancel();timeoutJob?.cancel();sameRouteJob?.cancel()
-     error=MSG_SOURCE_BUSY
+     error=MSG_SOURCE_HOLD
      runCatching{android.util.Log.w(LogTags.NOTICE,"hold ch=${current.number} ${current.name} family=$family wait=${wait}ms route=${cooling+1}/${current.playbackRoutes.size}")}
      sameRouteJob=scope.launch{delay(wait+150L);if(!closed&&serial==tuneSerial&&foreground)attempt(current,cooling,forceReuse=true)}
      return

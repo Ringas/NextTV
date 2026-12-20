@@ -180,6 +180,42 @@ internal class FamilyCooldowns(private val clock: () -> Long = DefaultClock) {
         if (source.isNotEmpty()) src[family] = source
     }
 
+    /**
+     * 线路级冷却：上游只说了「这一条不行」的时候，只停这一条。
+     *
+     * 网关型的源很常见——它把上百个频道全挂在同一个前缀下，可它对某一条频道的上游
+     * 抓取失败时，只在**那一条**的正文里说「主备 CDN 均 403，30 秒内不再向官方请求」。
+     * 以前这句话被记成整族冷却：同一个台里另一档还活着的线路（4K 版）跟着被跳过，
+     * 界面直接落到「源站繁忙」。实测 1905 源的 CCTV16 就是这样：1080p 线被源端
+     * 403 限流，4K 线完全正常，却一起陪跑了 30 秒。
+     *
+     * 所以正文级证据先记本条线路；同一个族里被拒的**不同线路**攒够几条
+     * （见 [com.nexttv.core.tv.UpstreamGate] 的 burst 规则），才升级成整族冷却——
+     * 那时才真的是「这一家挂了」，也正是「跳过已满额度的簇」要的效果。
+     */
+    private val lineUntil = ConcurrentHashMap<String, Long>()
+    private val lineSrc = ConcurrentHashMap<String, String>()
+
+    fun muteLine(url: String, ms: Long, source: String = "") {
+        val key = url.trim()
+        if (key.isEmpty() || ms <= 0L) return
+        val target = clock() + ms
+        lineUntil.merge(key, target) { a, b -> maxOf(a, b) }
+        if (source.isNotEmpty()) lineSrc[key] = source
+    }
+
+    fun lineRemainingMs(url: String): Long =
+        ((lineUntil[url.trim()] ?: 0L) - clock()).coerceAtLeast(0L)
+
+    fun lineCooling(url: String): Boolean = lineRemainingMs(url) > 0L
+
+    fun lineSourceOf(url: String): String = lineSrc[url.trim()].orEmpty()
+
+    /** 这一条线路此刻该不该等：本条线路自己，或它所在的整族。 */
+    fun routeRemainingMs(url: String): Long = maxOf(lineRemainingMs(url), remainingMs(LineFamily.of(url)))
+
+    fun routeCooling(url: String): Boolean = routeRemainingMs(url) > 0L
+
     /** 冷却来源：`status`（429/5xx + Retry-After）或 `body`（正文自报）；空=未知。 */
     fun sourceOf(family: String): String = src[family].orEmpty()
 
@@ -205,6 +241,8 @@ internal class FamilyCooldowns(private val clock: () -> Long = DefaultClock) {
         until.clear()
         since.clear()
         src.clear()
+        lineUntil.clear()
+        lineSrc.clear()
     }
 }
 
@@ -250,7 +288,15 @@ internal object UpstreamGate {
         // 正文里有没有明确写「N 秒」是两种证据：写了就照它的点等，只写了「现在不给」
         // 就只能先压进加载区试一次。日志里用 body-n / body 区分，排查时一眼看得出。
         val source = if (GatewayCooldown.explicitSecondsMs(body) != null) "body-n" else "body"
-        return muteFamily(url, ms, source = source, detail = body.take(60).replace('\n', ' '))
+        val detail = body.take(60).replace('\n', ' ')
+        // 正文是「这一次请求」的回执：先只停这一条线路，不连累同族里还活着的另一档
+        // （同一台的 4K 版往往就是另一条线路）。
+        FamilyCooldown.muteLine(url, ms, source)
+        runCatching { android.util.Log.w(LogTags.NOTICE, "line=$url cooling=${ms}ms src=$source detail=$detail") }
+        // 不升级成整族冷却：同一个网关下不同频道的限流是各自的事，一族里还活着的
+        // 线路（同一台的 4K 版就是）必须继续可试。真要停整族只有一种证据——上游用
+        // 429/Retry-After 明说「别再来」，那条走 noteStatus。
+        return ms
     }
 
     /**

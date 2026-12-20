@@ -156,21 +156,26 @@ class LineFamilySourceAdaptTest {
         assertTrue("应学到终点主机：$learned", learned.startsWith("up:"))
         assertEquals("同一终点应并成一族", learned, LineFamily.of(numB))
 
-        // 上游自报「冷却中 9 秒」：只停 relay 族，proxy 不受连坐，且尊重 9 秒。
+        // 上游自报「冷却中 9 秒」：这是**那一次请求**的回执，只停这一条线路。
+        // 同族另一条线（同一台的 4K 版就是这种）不该陪跑，否则明明有活线路也会报没源。
         resolve(relayDead)
-        assertTrue("relay 族应冷却", FamilyCooldown.cooling(LineFamily.of(relayDead)))
+        assertTrue("这条线路应冷却", FamilyCooldown.lineCooling(relayDead))
+        assertTrue("同族另一条线路不该被连坐", !FamilyCooldown.lineCooling("$gw/relay/a.m3u8"))
+        assertTrue("一族还没被证实全挂", !FamilyCooldown.cooling(LineFamily.of(relayDead)))
         assertTrue("proxy 族不该被连坐", !FamilyCooldown.cooling(LineFamily.of(proxyB)))
-        val remain = FamilyCooldown.remainingMs(LineFamily.of(relayDead))
+        val remain = FamilyCooldown.lineRemainingMs(relayDead)
         assertTrue("应尊重上游给的 9 秒：$remain", remain in 8_000L..9_500L)
 
-        // 冷却中的族有线路出画 → 拆成独立族。
+        // 一整族被确认挂掉（升级成族冷却）后，同族有线路出画 → 拆成独立族。
+        FamilyCooldown.mute(LineFamily.of(relayDead), 9_000L)
         assertTrue("冷却期出画应学出拆分", LineFamily.notePlayed(relayA))
         assertTrue("应拆成 sp: 族：${LineFamily.of(relayA)}", LineFamily.of(relayA).startsWith("sp:"))
         assertEquals("同前缀一起拆", LineFamily.of(relayA), LineFamily.of(relayDead))
 
-        // 认不出的措辞（502）也要保守冷却这一族。
+        // 认不出的措辞（502）同样先只停这一条线路。
         resolve(proxyDead)
-        assertTrue("502 应让 proxy 族冷却", FamilyCooldown.cooling(LineFamily.of(proxyB)))
+        assertTrue("502 应让这条线路冷却", FamilyCooldown.lineCooling(proxyDead))
+        assertTrue("proxy 族不该被一条线路连坐", !FamilyCooldown.cooling(LineFamily.of(proxyB)))
 
         assertTrue("302 应跟到终点：$requests", requests.any { it.contains("/cdnA/index.m3u8") })
     }
