@@ -61,6 +61,20 @@ internal object PreloadPolicy {
  }
  fun refreshIntervalMillis(heapMb:Int,lowRam:Boolean):Long =
   if(bufferMillis(heapMb,lowRam)==0L)24_000L else 8_000L
+
+ /**
+  * 播放中用的巡检周期。
+  *
+  * 主方向与反方向各错开 2 s，所以「每 8 s 一轮」实际是每 4 s 打一次上游。
+  * 当当前台是 4K 且已经出画时，链路和解码器都在满负荷，这一次接触只是为了让
+  * 邻台清单不过期（浅条目 TTL 30 s，12 s 足够），把周期放大到 1.5 倍
+  * （4 s → 6 s）能直接砍掉三分之一的预热 CPU，而换台那一刻手里仍是新鲜清单。
+  * 4K 在播实测 `NextTV-media` 占 35.8%，这是唯一不损失起播速度的减法。
+  */
+ fun playbackRefreshMillis(heapMb:Int,lowRam:Boolean,uhdPlaying:Boolean):Long {
+  val base=refreshIntervalMillis(heapMb,lowRam)
+  return if(uhdPlaying)base+base/2 else base
+ }
  fun deepTtlMillis(heapMb:Int,lowRam:Boolean):Long = refreshIntervalMillis(heapMb,lowRam)
  fun shallowTtlMillis(heapMb:Int,lowRam:Boolean):Long =
   if(bufferMillis(heapMb,lowRam)==0L)60_000L else 30_000L

@@ -121,10 +121,16 @@ internal class PlaybackPreloader(
     PreloadPolicy.deepTtlMillis(resources.memoryClass,resources.isLowRamDevice),
     PreloadPolicy.shallowTtlMillis(resources.memoryClass,resources.isLowRamDevice),
    )
-   val refreshMs=PreloadPolicy.refreshIntervalMillis(resources.memoryClass,resources.isLowRamDevice)
    val currentUhd=isUhd(settledChannels[settledIndex])
    // 在播时降级为清单层（含出画后才开始的这一轮，所以每 tick 现算）。
    val liveManifestOnly=shallowOnly||isPlaying()
+   // 4K 已在观众眼前播着时，邻台清单巡检放慢到 6 s 一次：解码器和链路都满了，
+   // 清单 30 s 才过期，没必要每 4 s 打一次上游（4K 在播时预热线程 35.8%）。
+   // 判 4K 不能只看频道元数据：CCTV16 这类台的 resolution/routePixels 上游没给，
+   // 只有播放器真拿到 3840x2160 才确定，所以会话传进来的 shallowOnly(=uhd) 也算。
+   val uhdPlaying=shallowOnly||(currentUhd&&liveManifestOnly)
+   val refreshMs=PreloadPolicy.playbackRefreshMillis(
+    resources.memoryClass,resources.isLowRamDevice,uhdPlaying)
    // 第 2 层（主方向）：清单 + 开头分片，不建会话、不占解码器。
    if(manifestPrimaryAt==0L||SystemClock.elapsedRealtime()-manifestPrimaryAt>=refreshMs){
     if(!awaitNeighborGap(lastNeighborActionAt,stillCurrent))return

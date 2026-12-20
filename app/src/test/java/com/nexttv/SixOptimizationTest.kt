@@ -27,6 +27,16 @@ class SixOptimizationTest {
   assertEquals(0L,PreloadPolicy.lightBufferMillis(256,lowRam=true))
  }
 
+ @Test fun uhdPlaybackStretchesNeighborRefreshToOneContactPerSixSeconds() {
+  // 主/反方向各错开 2s，所以巡检周期 / 2 = 实际上游接触间隔。
+  assertEquals(8_000L,PreloadPolicy.playbackRefreshMillis(256,lowRam=false,uhdPlaying=false))
+  assertEquals(12_000L,PreloadPolicy.playbackRefreshMillis(256,lowRam=false,uhdPlaying=true))
+  assertEquals(24_000L,PreloadPolicy.playbackRefreshMillis(256,lowRam=true,uhdPlaying=false))
+  assertEquals(36_000L,PreloadPolicy.playbackRefreshMillis(256,lowRam=true,uhdPlaying=true))
+  // 放慢后仍然小于浅条目 TTL，邻台清单不会在换台前过期。
+  assertTrue(PreloadPolicy.playbackRefreshMillis(256,lowRam=false,uhdPlaying=true)<=PreloadPolicy.shallowTtlMillis(256,false))
+ }
+
  @Test fun preloadPlanDeepensOnlyFirstCandidate() {
   assertEquals(
    listOf(
