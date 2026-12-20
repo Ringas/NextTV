@@ -60,6 +60,9 @@ internal class PlaybackPreloader(
   var deepPrimaryAt=0L
   var deepSecondaryAt=0L
   var lastNeighborActionAt=0L
+  // 预热连续失败后静默到这里：失败还在每 2–4 秒重打一遍，等于自己把上游额度打满。
+  var warmQuietUntil=0L
+  var warmFailStreak=0
   // 扫台跳过反方向只记一次：每个 tick 都打会把 logcat 刷满。
   var sweepNoted=false
   while(currentCoroutineContext().isActive&&stillCurrent()&&app.prefs.preloadMode==mode){
@@ -77,6 +80,7 @@ internal class PlaybackPreloader(
    val settledIndex=settledChannels.indexOfFirst{it.id==channelId}
    if(settledChannels.size<2||settledIndex<0)return
    val now=SystemClock.elapsedRealtime()
+   if(now<warmQuietUntil){delay(minOf(warmQuietUntil-now,PreheatPolicy.TICK_MS*4));continue}
    val dwell=now-tunedAt
    // 停不满触发时长：什么都不做，只等下一个边界（不忙等）。
    if(!PreheatPolicy.manifestDue(dwell)){delay(PreheatPolicy.untilNextBoundary(dwell));continue}
@@ -123,7 +127,8 @@ internal class PlaybackPreloader(
     if(channel!=null){
      val manifestOnly=(shallowOnly||currentUhd)&&isUhd(channel)
      runCatching{android.util.Log.i(LogTags.PREHEAT,"layer=manifest-light dwell=${actionAt-tunedAt}ms ch=${channel.name} manifestOnly=$manifestOnly used=${budget.contactsLastMinute(actionAt)}")}
-     warmOne(channel,deep=false,stillCurrent,manifestOnly)
+     if(warmOne(channel,deep=false,stillCurrent,manifestOnly))warmFailStreak=0 else warmFailStreak++
+     if(warmFailStreak>0)warmQuietUntil=SystemClock.elapsedRealtime()+PreheatPolicy.failureBackoffMs(warmFailStreak)
     }
    }
    // 第 2 层（反方向）：与主方向至少错开 2 秒，串行不并发。
@@ -143,7 +148,8 @@ internal class PlaybackPreloader(
     val channel=settledChannels[manifestOpposite]
     val manifestOnly=(shallowOnly||currentUhd)&&isUhd(channel)
     runCatching{android.util.Log.i(LogTags.PREHEAT,"layer=manifest-light-opposite dwell=${actionAt-tunedAt}ms ch=${channel.name} manifestOnly=$manifestOnly used=${budget.contactsLastMinute(actionAt)}")}
-    warmOne(channel,deep=false,stillCurrent,manifestOnly)
+    if(warmOne(channel,deep=false,stillCurrent,manifestOnly))warmFailStreak=0 else warmFailStreak++
+    if(warmFailStreak>0)warmQuietUntil=SystemClock.elapsedRealtime()+PreheatPolicy.failureBackoffMs(warmFailStreak)
    }
    // 第 3 层：真播到首帧。4K 当前台/4K 邻居都只留清单层，永不进这里。
    // deepQuiet：连按浏览期间不启动——探针只写耗时账本，对下一次换台没有加速，
@@ -274,6 +280,9 @@ internal class PlaybackPreloader(
    if(!stillCurrent())return false
    if(GatewayCooldown.cooling())return false
    if(!com.nexttv.net.supportsHttpPlayback(routes[index].url))continue
+   // 上游刚说过「别再来」的线路不再花一次接触：403 冷却期内再打一次，只是把额度
+   // 继续打满（现场日志里正是每 4 秒一次、一次都没成功、池子永远是空的）。
+   if(FamilyCooldown.routeRemainingMs(routes[index].url)>0L)continue
    // 已知坏线路（换台时验到正文不是清单）不再为它花一次接触：预热出来的源
    // 到换台那一刻照样会失败，等于白花配额还多等一次兜底。
    if(com.nexttv.net.StreamFormatGuard.isSuspect(routes[index].url))continue

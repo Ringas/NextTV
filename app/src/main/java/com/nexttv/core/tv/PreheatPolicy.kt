@@ -85,6 +85,21 @@ internal object PreheatPolicy {
  /** 反方向清单层到期：与主方向错开至少 2 秒，不并发。 */
  fun manifestOppositeDue(dwellMs:Long)=dwellMs>=MANIFEST_OPPOSITE_AT_MS
 
+ /**
+  * 预热连续失败后的静默时长。
+  *
+  * 现场日志里出现过「每 4 秒打一次、一次都没成功、池子永远是空的」——每次都
+  * 403，条目随即被丢弃，下一轮再来一遍，等于我们自己把上游额度打满，然后真换台
+  * 时吃到 403、被当成坏线跳走。失败就退避：4 s 起翻倍，封顶 30 s（覆盖上游
+  * 正文里「30 秒内暂停」那个周期）。成功一次立刻清零。
+  */
+ fun failureBackoffMs(streak: Int): Long {
+  if (streak <= 0) return 0L
+  var ms = NEIGHBOR_GAP_MS * 2L
+  repeat((streak - 1).coerceAtMost(4)) { ms *= 2 }
+  return ms.coerceAtMost(30_000L)
+ }
+
  /** 距离上一次邻居预热还差多久才够错开间隔；已经够久返回 0。 */
  fun staggerRemaining(lastAtMs:Long,nowMs:Long):Long=
   if(lastAtMs<=0L)0L else (NEIGHBOR_GAP_MS-(nowMs-lastAtMs)).coerceAtLeast(0L)

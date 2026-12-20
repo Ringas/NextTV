@@ -791,7 +791,7 @@ class PlaybackSession(private val context:Context,initial:Channel,private val sc
   runCatching{probe{done->if(!result.isCompleted)result.complete(done)}}
   return withTimeoutOrNull(UhdBlankGuard.PROBE_TIMEOUT_MS){result.await()}?:false
  }
- private fun markFirstFrame(target:ExoPlayer,serial:Int){if(closed||serial!=tuneSerial||rendered)return;current.playbackRoutes.getOrNull(routeIndex)?.let{LineFamily.notePlayed(it.url)};manualPick=false;rendered=true;failureInfo=null;surfaceHasFrame=true;error="";uhdNote=null;autoHopNote=null;softNotice=null;recovering=false;quietRecovery=false;recordVideoAspect(target.videoSize.width,target.videoSize.height,target.videoSize.pixelWidthHeightRatio);quietRecovery=false;currentRoute?.let(RouteHealth::markPlaybackSuccess);RouteFailureJournal.clear(routeKey(current,routeIndex));recentFailures.clear();recoveryBudget.pause();lastVideoFormat=target.videoFormat;target.videoFormat?.let{decoderHistory.success(routeKey(current,routeIndex),it.sampleMimeType.orEmpty(),decoderName)};lastGoodRoutes[current.id]=routeKey(current,routeIndex);lastGoodAt[current.id]=android.os.SystemClock.elapsedRealtime();preloadPool.releaseBorrowed();val frameNow=android.os.SystemClock.elapsedRealtime();firstFrameAt=frameNow;firstFrameMs=frameNow-tuneStarted;RouteTiming.record(routeKey(current,routeIndex),(firstByteAt-tuneStarted).coerceAtLeast(0),firstFrameMs,true)
+ private fun markFirstFrame(target:ExoPlayer,serial:Int){if(closed||serial!=tuneSerial||rendered)return;current.playbackRoutes.getOrNull(routeIndex)?.let{LineFamily.notePlayed(it.url);ForbiddenGuard.forget(it.url)};manualPick=false;rendered=true;failureInfo=null;surfaceHasFrame=true;error="";uhdNote=null;autoHopNote=null;softNotice=null;recovering=false;quietRecovery=false;recordVideoAspect(target.videoSize.width,target.videoSize.height,target.videoSize.pixelWidthHeightRatio);quietRecovery=false;currentRoute?.let(RouteHealth::markPlaybackSuccess);RouteFailureJournal.clear(routeKey(current,routeIndex));recentFailures.clear();recoveryBudget.pause();lastVideoFormat=target.videoFormat;target.videoFormat?.let{decoderHistory.success(routeKey(current,routeIndex),it.sampleMimeType.orEmpty(),decoderName)};lastGoodRoutes[current.id]=routeKey(current,routeIndex);lastGoodAt[current.id]=android.os.SystemClock.elapsedRealtime();preloadPool.releaseBorrowed();val frameNow=android.os.SystemClock.elapsedRealtime();firstFrameAt=frameNow;firstFrameMs=frameNow-tuneStarted;RouteTiming.record(routeKey(current,routeIndex),(firstByteAt-tuneStarted).coerceAtLeast(0),firstFrameMs,true)
    // 「READY 已到、首帧未到」这段以前还被 loading 覆盖着，现在直接让画面接上。
    // 打点记下到底让出了多少毫秒，防止我凭感觉说"提前了"。
    // ZapLoading hold=（「READY 早于出画多久」）已删：readyAt 在本函数之前一定是 0
@@ -1067,7 +1067,7 @@ class PlaybackSession(private val context:Context,initial:Channel,private val sc
   if(intentionalPick){sweepDir=0;sweepStreak=0}
   else if(direction==sweepDir)sweepStreak++ else{sweepDir=direction;sweepStreak=1}
   sweepAt=android.os.SystemClock.elapsedRealtime()
-  tuneContacts=0;fallbackUsed=false;roundIndex=0;firstByteAt=0L;manualPick=false;sameRouteRetries=0;frameLossRetries=0;uhdStallRestarts=0;uhdStallGuardAt=0L;uhdCollapseDowngraded=false;dropSeenFrames=-1;dropSeenAtMs=0L;lastResortUsed=false;triedRoutes.clear();sameRouteJob?.cancel();uhdBlankJob?.cancel();softNotice=null;uhdNote=null;autoHopNote=null;recoveryBudget.reset();videoFailedRoutes.clear();resetAutoHopWindow();error="";recovering=false;quietRecovery=false;if(channel.id!=current.id){manualDecoderMode="auto";manualDecoderMime=null;lastVideoFormat=null;deepWarmBlockedUntil=0L;uhdPin=null};recentFailures.clear();if(channel.id!=current.id){softwareAttempts.clear();audioRecoveryAttempts.clear()};replay=null;pendingPosition=null;resumePosition=0;exhausted.clear()
+  tuneContacts=0;fallbackUsed=false;roundIndex=0;firstByteAt=0L;manualPick=false;sameRouteRetries=0;frameLossRetries=0;uhdStallRestarts=0;uhdStallGuardAt=0L;uhdCollapseDowngraded=false;dropSeenFrames=-1;dropSeenAtMs=0L;lastResortUsed=false;ForbiddenGuard.reset();triedRoutes.clear();sameRouteJob?.cancel();uhdBlankJob?.cancel();softNotice=null;uhdNote=null;autoHopNote=null;recoveryBudget.reset();videoFailedRoutes.clear();resetAutoHopWindow();error="";recovering=false;quietRecovery=false;if(channel.id!=current.id){manualDecoderMode="auto";manualDecoderMime=null;lastVideoFormat=null;deepWarmBlockedUntil=0L;uhdPin=null};recentFailures.clear();if(channel.id!=current.id){softwareAttempts.clear();audioRecoveryAttempts.clear()};replay=null;pendingPosition=null;resumePosition=0;exhausted.clear()
   yieldWarm("tune")
   // 记录最近十次换台方向（只统计上下键翻台），第 3 层真播主方向按它统计。
   if(!intentionalPick)zapDirections.record(direction)
@@ -1387,7 +1387,9 @@ class PlaybackSession(private val context:Context,initial:Channel,private val sc
   resetFrameRateEstimate()
   if(cached!=null){warmHits++;if(cached.ready)warmReadyHits++}else warmMisses++
   tuneWarmHit=cached!=null;tuneWarmReady=cached?.ready==true
-  clearWarm()
+  // 这里不再 clearWarm()：清空整池等于「换一次台就把刚预热好的另一个邻居扔掉」，
+  // 现场日志里 pool=absent 有一半是这么来的。该收的由预热的 retain(keepIds) 和
+  // pruneStale 负责，只把借出去的那份还回去。
   preloadPool.releaseBorrowed();decoderName="";softwareDecoder=false;audioDecoderName="";audioSoftwareDecoder=false
   // 保留画面的双层交接：旧播放器一旦 release 就会从旧 SurfaceView 上解绑，
   // 部分电视（TCL/海信）解绑后那一层直接刷成黑底——这就是换台仍会闪黑的根因。
@@ -1598,6 +1600,27 @@ class PlaybackSession(private val context:Context,initial:Channel,private val sc
   // 一下接着自动跳台。重连次数仍由 frameLossRetries 封顶，真坏掉的线路照样会走到
   // 换线/跳台。
   val renderedForbidden=hadFrame&&message.contains("403")
+  // 403 且一次画都没出过：现场日志里这是「我方把上游额度打满」的典型形态——
+  // 事前竞速探到 200，起播几秒后抛 403，网关正文写的是「30 秒内暂停向官方请求」。
+  // 旧逻辑当场 definitive=true → 换线/判死 → 自动跳台，观众看到信息栏的台名自己
+  // 往上跳、过一会儿又跳回来，而这台其实等一轮就能播。改成先等再试：同一地址在
+  // 一轮里等满两次仍 403，才交回判死流程去跳台。
+  if(!hadFrame&&message.contains("403")){
+   val forbiddenUrl=current.playbackRoutes.getOrNull(routeIndex)?.url
+   val now=android.os.SystemClock.elapsedRealtime()
+   val hold=forbiddenUrl?.let{ForbiddenGuard.noteForbidden(it,now)}
+   if(forbiddenUrl!=null&&hold!=null){
+    val wait=maxOf(hold,FamilyCooldown.routeRemainingMs(forbiddenUrl))
+    FamilyCooldown.muteLine(forbiddenUrl,wait,"status403")
+    timeoutJob?.cancel();loadingJob?.cancel();retryJob?.cancel();loading=false
+    ready=false;quietRecovery=false;recovering=false
+    softNotice=MSG_SOURCE_HOLD;error=MSG_SOURCE_HOLD
+    runCatching{android.util.Log.w(LogTags.COOL,"forbidden-hold ch=${current.number} ${current.name} route=${routeIndex+1}/${current.playbackRoutes.size} wait=${wait}ms")}
+    sameRouteJob?.cancel()
+    sameRouteJob=scope.launch{delay(wait+150L);if(!closed&&serial==tuneSerial&&foreground)attempt(current,routeIndex,forceReuse=true)}
+    return
+   }
+  }
   val fatal=definitive&&!renderedForbidden
   if(hadFrame&&(!definitive||renderedForbidden)&&frameLossRetries<3){
    frameLossRetries++
