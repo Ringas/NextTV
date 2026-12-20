@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-only
 package com.nexttv.core.tv
 
+import com.nexttv.core.log.LogTags
+
 import android.os.SystemClock
 
 /** 一次探活的结果，喂给 [SerialShape] 用。 */
@@ -62,7 +64,7 @@ internal object SerialChannels {
     ) {
         val learned = shape.observeBatch(prefix, probes, now)
         if (learned) runCatching {
-            android.util.Log.i("ZapShape", "serial prefix=$prefix ${shape.describe(prefix)}")
+            android.util.Log.i(LogTags.SHAPE, "serial prefix=$prefix ${shape.describe(prefix)}")
         }
     }
 

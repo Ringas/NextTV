@@ -2,6 +2,8 @@
 @file:androidx.annotation.OptIn(androidx.media3.common.util.UnstableApi::class)
 package com.nexttv.core.tv
 
+import com.nexttv.core.log.LogTags
+
 import android.content.Context
 import android.os.HandlerThread
 import android.os.SystemClock
@@ -87,7 +89,7 @@ internal class DataPreloadPool(private val context:Context) {
   .build()
  // 起播前打一行"这次实际跑什么参数"，调参时不用猜有没有生效。
  init {
-  runCatching{android.util.Log.i("PerfTune",
+  runCatching{android.util.Log.i(LogTags.PERF,
    "playback min=${playbackMinBufferMs} max=${playbackMaxBufferMs} overrides=[${PerfTuning.overrides().joinToString(" ")}]")}
  }
  private val bufferMillis=PreloadPolicy.bufferMillis(memoryClass,lowRam)

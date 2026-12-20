@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-only
 package com.nexttv.core.tv
 
+import com.nexttv.core.log.LogTags
+
 import android.content.Context
 import java.io.File
 import java.util.concurrent.Executors
@@ -35,7 +37,7 @@ internal object LineFamilyStore {
         val (learned, splits) = runCatching { read(file) }.getOrDefault(emptyMap<String, String>() to emptySet<String>())
         LineFamily.restore(learned, splits)
         runCatching {
-            android.util.Log.w("ZapFamily", "restore learned=${learned.size} split=${splits.size}（TTL 7d）")
+            android.util.Log.w(LogTags.FAMILY, "restore learned=${learned.size} split=${splits.size}（TTL 7d）")
         }
         LineFamily.persist = { snapshot -> runCatching { io.execute { runCatching { write(file, snapshot) } } } }
     }

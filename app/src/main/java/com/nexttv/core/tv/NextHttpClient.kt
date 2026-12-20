@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-only
 package com.nexttv.core.tv
 
+import com.nexttv.core.log.LogTags
+
 import android.os.SystemClock
 import android.util.Log
 import okhttp3.Call
@@ -37,7 +39,7 @@ import java.util.concurrent.TimeUnit
  * 开关：`adb shell settings put global nexttv_http_pool 1`（默认关，先做对照）。
  */
 internal object NextHttpClient {
-    private const val TAG = "ZapConn"
+    private const val TAG = LogTags.CONN
 
     /**
      * 保活时长。扫台间隔 6–7 秒，慢一点十几秒，CloudFront 侧的空闲踢连接大约

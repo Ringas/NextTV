@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-only
 package com.nexttv.player
 
+import com.nexttv.core.log.LogTags
+
 import android.content.Context
 import android.os.Handler
 import android.util.Log
@@ -211,7 +213,7 @@ internal class AudioGapFillerSink(private val delegate: AudioSink) : AudioSink b
 }
 
 internal object AudioGapLog {
-    var logger: (String) -> Unit = { message -> Log.i("ZapAudioGap", message) }
+    var logger: (String) -> Unit = { message -> Log.i(LogTags.AUDIO_GAP, message) }
 }
 
 internal fun alignedGapBytes(driftUs: Long, bytesPerSecond: Long, bytesPerFrame: Int): Int {

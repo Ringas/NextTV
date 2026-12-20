@@ -2,6 +2,8 @@
 @file:androidx.annotation.OptIn(androidx.media3.common.util.UnstableApi::class)
 package com.nexttv.core.tv
 
+import com.nexttv.core.log.LogTags
+
 import androidx.media3.common.C
 import androidx.media3.common.MediaItem
 import androidx.media3.datasource.TransferListener
@@ -68,7 +70,7 @@ internal class PlaybackSourceFactory(
   val knownExt=listOf(".m3u8",".mp4",".ts",".mkv",".mp3",".aac").any{plainPath.endsWith(it)}
   val resolved=if(!knownExt) ResolvedStream(rawUrl,com.nexttv.net.HLS_MIME)
    else resolveStream(rawUrl,headers,app.prefs.httpsOnly,probe=mustProbe)
-  runCatching{android.util.Log.i("ZapResolve","ch=${channel.number} ${channel.name} route=${index+1} probe=$mustProbe mime=${resolved.mime} from=$rawUrl to=${resolved.url}")}
+  runCatching{android.util.Log.i(LogTags.RESOLVE,"ch=${channel.number} ${channel.name} route=${index+1} probe=$mustProbe mime=${resolved.mime} from=$rawUrl to=${resolved.url}")}
   if(mustProbe&&resolved.mime==null)throw SourceTextError()
   // playbackRoutes 里存的永远是 m3u 给的原地址（relay），cast 替换只发生在这一次
   // 解析里，不会回写。所以在这里记：解析出真清单就说明这条 cast 通道是通的，

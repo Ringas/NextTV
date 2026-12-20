@@ -2,6 +2,8 @@
 @file:androidx.annotation.OptIn(androidx.media3.common.util.UnstableApi::class)
 package com.nexttv.core.tv
 
+import com.nexttv.core.log.LogTags
+
 import android.app.ActivityManager
 import android.os.SystemClock
 import androidx.media3.common.PlaybackException
@@ -120,7 +122,7 @@ internal class PlaybackPreloader(
     val channel=primary?.let{settledChannels[it.index]}
     if(channel!=null){
      val manifestOnly=(shallowOnly||currentUhd)&&isUhd(channel)
-     runCatching{android.util.Log.i("ZapPreheat","layer=manifest-light dwell=${actionAt-tunedAt}ms ch=${channel.name} manifestOnly=$manifestOnly used=${budget.contactsLastMinute(actionAt)}")}
+     runCatching{android.util.Log.i(LogTags.PREHEAT,"layer=manifest-light dwell=${actionAt-tunedAt}ms ch=${channel.name} manifestOnly=$manifestOnly used=${budget.contactsLastMinute(actionAt)}")}
      warmOne(channel,deep=false,stillCurrent,manifestOnly)
     }
    }
@@ -131,7 +133,7 @@ internal class PlaybackPreloader(
    // 只留主方向同样的配额能覆盖 12 台，正好跟上扫台速度。停手 15 s 后自动恢复双向。
    val sweepSkipOpposite=sweep
    if(sweepSkipOpposite&&!sweepNoted&&manifestOpposite!=null){sweepNoted=true
-    runCatching{android.util.Log.i("ZapPreheat","layer=skip-opposite reason=sweep ch=${settledChannels[manifestOpposite].name} used=${budget.contactsLastMinute()}")}}
+    runCatching{android.util.Log.i(LogTags.PREHEAT,"layer=skip-opposite reason=sweep ch=${settledChannels[manifestOpposite].name} used=${budget.contactsLastMinute()}")}}
    if(!sweepSkipOpposite&&manifestOpposite!=null&&PreheatPolicy.manifestOppositeDue(SystemClock.elapsedRealtime()-tunedAt)&&
     (manifestOppositeAt==0L||SystemClock.elapsedRealtime()-manifestOppositeAt>=refreshMs)){
     if(!awaitNeighborGap(lastNeighborActionAt,stillCurrent))return
@@ -140,7 +142,7 @@ internal class PlaybackPreloader(
     lastNeighborActionAt=actionAt
     val channel=settledChannels[manifestOpposite]
     val manifestOnly=(shallowOnly||currentUhd)&&isUhd(channel)
-    runCatching{android.util.Log.i("ZapPreheat","layer=manifest-light-opposite dwell=${actionAt-tunedAt}ms ch=${channel.name} manifestOnly=$manifestOnly used=${budget.contactsLastMinute(actionAt)}")}
+    runCatching{android.util.Log.i(LogTags.PREHEAT,"layer=manifest-light-opposite dwell=${actionAt-tunedAt}ms ch=${channel.name} manifestOnly=$manifestOnly used=${budget.contactsLastMinute(actionAt)}")}
     warmOne(channel,deep=false,stillCurrent,manifestOnly)
    }
    // 第 3 层：真播到首帧。4K 当前台/4K 邻居都只留清单层，永不进这里。
@@ -154,7 +156,7 @@ internal class PlaybackPreloader(
      val actionAt=SystemClock.elapsedRealtime()
      deepPrimaryAt=actionAt
      lastNeighborActionAt=actionAt
-     runCatching{android.util.Log.i("ZapPreheat","layer=deep-primary dwell=${actionAt-tunedAt}ms ch=${primaryChannel.name} deep=${budget.deepLimit}")}
+     runCatching{android.util.Log.i(LogTags.PREHEAT,"layer=deep-primary dwell=${actionAt-tunedAt}ms ch=${primaryChannel.name} deep=${budget.deepLimit}")}
      if(warmOne(primaryChannel,deep=true,stillCurrent))budget.noteDeepSuccess()
     }
     // 次方向 = 清单层里那个反方向邻居，停满 20 秒才补真播。
@@ -165,7 +167,7 @@ internal class PlaybackPreloader(
      val actionAt=SystemClock.elapsedRealtime()
      deepSecondaryAt=actionAt
      lastNeighborActionAt=actionAt
-     runCatching{android.util.Log.i("ZapPreheat","layer=deep-secondary dwell=${actionAt-tunedAt}ms ch=${secondaryChannel.name} deep=${budget.deepLimit}")}
+     runCatching{android.util.Log.i(LogTags.PREHEAT,"layer=deep-secondary dwell=${actionAt-tunedAt}ms ch=${secondaryChannel.name} deep=${budget.deepLimit}")}
      if(warmOne(secondaryChannel,deep=true,stillCurrent))budget.noteDeepSuccess()
     }
    }
@@ -225,10 +227,10 @@ internal class PlaybackPreloader(
      ready
     }
     if(ready){
-     runCatching{android.util.Log.i("ZapDeep","ok ch=${channel.name} route=${index+1} ms=${SystemClock.elapsedRealtime()-startedAt}")}
+     runCatching{android.util.Log.i(LogTags.DEEP,"ok ch=${channel.name} route=${index+1} ms=${SystemClock.elapsedRealtime()-startedAt}")}
      return true
     }
-    if(finished==null)runCatching{android.util.Log.i("ZapDeep","timeout ch=${channel.name} route=${index+1} elapsed=${SystemClock.elapsedRealtime()-startedAt}")}
+    if(finished==null)runCatching{android.util.Log.i(LogTags.DEEP,"timeout ch=${channel.name} route=${index+1} elapsed=${SystemClock.elapsedRealtime()-startedAt}")}
    }catch(e:CancellationException){
     throw e
    }catch(e:Exception){
@@ -281,7 +283,7 @@ internal class PlaybackPreloader(
     // 而实测 10 秒一换时每分钟 12 次配额正好被这种重建吃满，导致反向换台全冷启。
     // 线路号不一致由换台侧 adopt-alt 兜住——就绪的源总比冷启快。
     if(!existing.failed&&existing.ready)return true
-    runCatching{android.util.Log.i("ZapPreheat","layer=rebuild ch=${channel.name} route=${index+1} pool=route=${existing.routeIndex} failed=${existing.failed} ready=${existing.ready}")}
+    runCatching{android.util.Log.i(LogTags.PREHEAT,"layer=rebuild ch=${channel.name} route=${index+1} pool=route=${existing.routeIndex} failed=${existing.failed} ready=${existing.ready}")}
    }
    if(!budget.acquire(channel.id,SystemClock.elapsedRealtime()))return false
    var entry:DataPreloadPool.Entry?=null
@@ -381,19 +383,19 @@ internal class PlaybackPreloader(
     }?:-1L
     if(firstFrameMs>0L){
      RouteTiming.record(routes[index].healthKey,0L,firstFrameMs,true)
-     runCatching{android.util.Log.i("ZapPreheat","layer=deep-true-play ch=${channel.name} route=${index+1}/${routes.size} ff=${firstFrameMs}ms")}
+     runCatching{android.util.Log.i(LogTags.PREHEAT,"layer=deep-true-play ch=${channel.name} route=${index+1}/${routes.size} ff=${firstFrameMs}ms")}
      return true
     }
     if(firstFrameMs==-3L){
-     runCatching{android.util.Log.w("ZapPreheat","layer=deep-true-play ch=${channel.name} route=${index+1}/${routes.size} gateway-busy -> stop")}
+     runCatching{android.util.Log.w(LogTags.PREHEAT,"layer=deep-true-play ch=${channel.name} route=${index+1}/${routes.size} gateway-busy -> stop")}
      return false
     }
-    if(firstFrameMs==-2L)runCatching{android.util.Log.w("ZapPreheat","layer=deep-true-play ch=${channel.name} route=${index+1}/${routes.size} failed")}
+    if(firstFrameMs==-2L)runCatching{android.util.Log.w(LogTags.PREHEAT,"layer=deep-true-play ch=${channel.name} route=${index+1}/${routes.size} failed")}
    } catch(e:CancellationException){
     throw e
    } catch(e:Exception){
     if(isGatewayBusy(e)){GatewayCooldown.mute();budget.noteThrottle();return false}
-    runCatching{android.util.Log.w("ZapPreheat","layer=deep-true-play ch=${channel.name} route=${index+1}/${routes.size} threw ${e.javaClass.simpleName}")}
+    runCatching{android.util.Log.w(LogTags.PREHEAT,"layer=deep-true-play ch=${channel.name} route=${index+1}/${routes.size} threw ${e.javaClass.simpleName}")}
    } finally {
     withContext(NonCancellable+Dispatchers.Main.immediate){
      runCatching{player?.release()}

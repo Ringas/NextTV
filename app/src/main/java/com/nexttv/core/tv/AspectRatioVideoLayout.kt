@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-only
 package com.nexttv.core.tv
 
+import com.nexttv.core.log.LogTags
+
 import android.content.Context
 import android.graphics.Bitmap
 import android.graphics.Color
@@ -69,8 +71,6 @@ internal class AspectRatioVideoLayout(context: Context) : FrameLayout(context) {
          * 只记日志，不参与判定。
          */
         private fun probeStats(bitmap: Bitmap): String {
-            val cols = 8
-            val rows = 6
             var alphaMin = 255
             var alphaMax = 0
             var lumaMin = 255
@@ -78,19 +78,14 @@ internal class AspectRatioVideoLayout(context: Context) : FrameLayout(context) {
             var lumaSum = 0L
             var first = 0
             var n = 0
-            for (r in 0 until rows) {
-                val y = ((r + 0.5f) / rows * bitmap.height).toInt().coerceIn(0, bitmap.height - 1)
-                for (c in 0 until cols) {
-                    val x = ((c + 0.5f) / cols * bitmap.width).toInt().coerceIn(0, bitmap.width - 1)
-                    val p = bitmap.getPixel(x, y)
-                    if (n == 0) first = p
-                    val a = Color.alpha(p)
-                    val luma = (Color.red(p) * 299 + Color.green(p) * 587 + Color.blue(p) * 114) / 1000
-                    alphaMin = minOf(alphaMin, a); alphaMax = maxOf(alphaMax, a)
-                    lumaMin = minOf(lumaMin, luma); lumaMax = maxOf(lumaMax, luma)
-                    lumaSum += luma
-                    n++
-                }
+            FrameSamples.forEachPixel(bitmap, cols = 8, rows = 6) { pixel ->
+                if (n == 0) first = pixel
+                val a = Color.alpha(pixel)
+                val luma = FrameSamples.luma(pixel)
+                alphaMin = minOf(alphaMin, a); alphaMax = maxOf(alphaMax, a)
+                lumaMin = minOf(lumaMin, luma); lumaMax = maxOf(lumaMax, luma)
+                lumaSum += luma
+                n++
             }
             val avg = if (n > 0) lumaSum / n else 0L
             return "a=$alphaMin..$alphaMax luma=$lumaMin..$lumaMax avg=$avg first=#${Integer.toHexString(first)}"
@@ -102,34 +97,19 @@ internal class AspectRatioVideoLayout(context: Context) : FrameLayout(context) {
          * 不会一路 0 到底。
          */
         private fun allZero(bitmap: Bitmap): Boolean {
-            val cols = 8
-            val rows = 6
-            for (r in 0 until rows) {
-                val y = ((r + 0.5f) / rows * bitmap.height).toInt().coerceIn(0, bitmap.height - 1)
-                for (c in 0 until cols) {
-                    val x = ((c + 0.5f) / cols * bitmap.width).toInt().coerceIn(0, bitmap.width - 1)
-                    val p = bitmap.getPixel(x, y)
-                    val luma = (Color.red(p) * 299 + Color.green(p) * 587 + Color.blue(p) * 114) / 1000
-                    if (luma != 0) return false
-                }
+            var zero = true
+            FrameSamples.forEachPixel(bitmap, cols = 8, rows = 6) { pixel ->
+                if (FrameSamples.luma(pixel) != 0) zero = false
             }
-            return true
+            return zero
         }
 
         private fun mostlyBlack(bitmap: Bitmap): Boolean {
-            val cols = 24
-            val rows = 14
             var lit = 0
             var total = 0
-            for (r in 0 until rows) {
-                val y = ((r + 0.5f) / rows * bitmap.height).toInt().coerceIn(0, bitmap.height - 1)
-                for (c in 0 until cols) {
-                    val x = ((c + 0.5f) / cols * bitmap.width).toInt().coerceIn(0, bitmap.width - 1)
-                    val p = bitmap.getPixel(x, y)
-                    val luma = (Color.red(p) * 299 + Color.green(p) * 587 + Color.blue(p) * 114) / 1000
-                    if (luma > 24) lit++
-                    total++
-                }
+            FrameSamples.forEachPixel(bitmap, cols = 24, rows = 14) { pixel ->
+                if (FrameSamples.luma(pixel) > 24) lit++
+                total++
             }
             return total > 0 && lit * 100 / total < 2
         }
@@ -142,7 +122,7 @@ internal class AspectRatioVideoLayout(context: Context) : FrameLayout(context) {
             // attached before recreation would otherwise never get a frame.
             // A229：SurfaceView 自己会沿用 requested size 创建新 Surface，
             // 这里不再重复 setFixedSize（同尺寸几何请求会打断厂商视频层）。
-            android.util.Log.w("NextTvPlane", "surfaceCreated pinned=${pinnedSize?.let { "${it.first}x${it.second}" } ?: "none"} applied=${appliedPin?.let { "${it.first}x${it.second}" } ?: "none"}")
+            android.util.Log.w(LogTags.PLANE, "surfaceCreated pinned=${pinnedSize?.let { "${it.first}x${it.second}" } ?: "none"} applied=${appliedPin?.let { "${it.first}x${it.second}" } ?: "none"}")
             if (hostMode == true) return
             hostMode = null
             syncHost()
@@ -150,7 +130,7 @@ internal class AspectRatioVideoLayout(context: Context) : FrameLayout(context) {
         }
         override fun surfaceChanged(holder: SurfaceHolder, format: Int, width: Int, height: Int) {}
         override fun surfaceDestroyed(holder: SurfaceHolder) {
-            android.util.Log.w("NextTvPlane", "surfaceDestroyed pinned=${pinnedSize?.let { "${it.first}x${it.second}" } ?: "none"}")
+            android.util.Log.w(LogTags.PLANE, "surfaceDestroyed pinned=${pinnedSize?.let { "${it.first}x${it.second}" } ?: "none"}")
         }
     }
 
@@ -235,13 +215,13 @@ internal class AspectRatioVideoLayout(context: Context) : FrameLayout(context) {
             if (appliedPin == null) return
             appliedPin = null
             runCatching { surface.holder.setSizeFromLayout() }
-            android.util.Log.w("NextTvPlane", "pin layout ← $reason")
+            android.util.Log.w(LogTags.PLANE, "pin layout ← $reason")
             return
         }
         if (appliedPin == size) return
         appliedPin = size
         runCatching { surface.holder.setFixedSize(size.first, size.second) }
-        android.util.Log.w("NextTvPlane", "pin ${size.first}x${size.second} → $reason")
+        android.util.Log.w(LogTags.PLANE, "pin ${size.first}x${size.second} → $reason")
     }
 
     init {
@@ -277,19 +257,19 @@ internal class AspectRatioVideoLayout(context: Context) : FrameLayout(context) {
         val next = if (rate.isFinite() && rate > 0f) rate else 0f
         if (frameRateHint == next) return
         frameRateHint = next
-        android.util.Log.i("ZapDisplay", "setFrameRateHint=$next")
+        android.util.Log.i(LogTags.DISPLAY, "setFrameRateHint=$next")
         applyFrameRateHint(force = true)
     }
 
     private fun applyFrameRateHint(force: Boolean = false) {
         if (hostMode == true) {
-            android.util.Log.i("ZapDisplay", "skip frameRate hint=$frameRateHint host=texture")
+            android.util.Log.i(LogTags.DISPLAY, "skip frameRate hint=$frameRateHint host=texture")
             return
         }
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.R) return
         val target = surface.holder.surface
         if (!target.isValid) {
-            android.util.Log.i("ZapDisplay", "defer frameRate hint=$frameRateHint invalid surface")
+            android.util.Log.i(LogTags.DISPLAY, "defer frameRate hint=$frameRateHint invalid surface")
             appliedFrameRate = null
             return
         }
@@ -304,9 +284,9 @@ internal class AspectRatioVideoLayout(context: Context) : FrameLayout(context) {
             }
         }.onSuccess {
             appliedFrameRate = frameRateHint
-            android.util.Log.i("ZapDisplay", "surface frameRate=${frameRateHint} host=surface")
+            android.util.Log.i(LogTags.DISPLAY, "surface frameRate=${frameRateHint} host=surface")
         }.onFailure {
-            android.util.Log.w("ZapDisplay", "surface frameRate=${frameRateHint} failed=${it.message}")
+            android.util.Log.w(LogTags.DISPLAY, "surface frameRate=${frameRateHint} failed=${it.message}")
         }
     }
 
@@ -457,7 +437,7 @@ internal class AspectRatioVideoLayout(context: Context) : FrameLayout(context) {
             if (zero) probeUnreadable = true
             val blank = !zero && mostlyBlack(bitmap)
             val stats = probeStats(bitmap)
-            runCatching { Log.w("ZapProbe", "host=texture blank=$blank zero=$zero $stats") }
+            runCatching { Log.w(LogTags.PROBE, "host=texture blank=$blank zero=$zero $stats") }
             bitmap.recycle()
             done(blank)
             return
@@ -489,11 +469,11 @@ internal class AspectRatioVideoLayout(context: Context) : FrameLayout(context) {
                         if (zero) probeUnreadable = true
                         val blank = !zero && mostlyBlack(bitmap)
                         val stats = probeStats(bitmap)
-                        runCatching { Log.w("ZapProbe", "host=surface result=$result blank=$blank zero=$zero $stats") }
+                        runCatching { Log.w(LogTags.PROBE, "host=surface result=$result blank=$blank zero=$zero $stats") }
                         bitmap.recycle()
                         done(blank)
                     } else {
-                        runCatching { Log.w("ZapProbe", "host=surface result=$result blank=false") }
+                        runCatching { Log.w(LogTags.PROBE, "host=surface result=$result blank=false") }
                         bitmap.recycle()
                         done(false)
                     }
@@ -604,7 +584,7 @@ internal class AspectRatioVideoLayout(context: Context) : FrameLayout(context) {
             // A229：尺寸已经由 configure()/reset 下发过时这里不再重复 setFixedSize。
             applyPin(pinnedSize, "syncHost")
         }
-        android.util.Log.w("NextTvPlane", "syncHost texture=$wantTexture pinned=${pinnedSize?.let { "${it.first}x${it.second}" } ?: "none"}")
+        android.util.Log.w(LogTags.PLANE, "syncHost texture=$wantTexture pinned=${pinnedSize?.let { "${it.first}x${it.second}" } ?: "none"}")
         if (hostMode == wantTexture) {
             applyHostVisibility()
             return
@@ -676,7 +656,7 @@ internal class AspectRatioVideoLayout(context: Context) : FrameLayout(context) {
         hostMode = null
         attachedPlayer = target
         syncHost()
-        android.util.Log.w("NextTvPlane", "rebuildSurface new view pinned=${pinnedSize?.let { "${it.first}x${it.second}" } ?: "none"}")
+        android.util.Log.w(LogTags.PLANE, "rebuildSurface new view pinned=${pinnedSize?.let { "${it.first}x${it.second}" } ?: "none"}")
         return true
     }
 

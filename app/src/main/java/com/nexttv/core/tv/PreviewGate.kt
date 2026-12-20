@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-only
 package com.nexttv.core.tv
 
+import com.nexttv.core.log.LogTags
+
 import android.os.SystemClock
 
 /**
@@ -82,7 +84,7 @@ internal object PreviewGate {
         val next = (limit - 1).coerceAtLeast(0)
         if (next != limit) {
             limit = next
-            runCatching { android.util.Log.w("ZapPreview", "preview limit=$limit（上游推回来了，降一档）") }
+            runCatching { android.util.Log.w(LogTags.PREVIEW, "preview limit=$limit（上游推回来了，降一档）") }
         }
     }
 
@@ -103,7 +105,7 @@ internal object PreviewGate {
         if (now < nextRecoveryAt) return
         if (limit < BASE_LIMIT) {
             limit++
-            runCatching { android.util.Log.i("ZapPreview", "preview limit=$limit（安静 ${RECOVER_AFTER_MS / 1000}s，加回一档）") }
+            runCatching { android.util.Log.i(LogTags.PREVIEW, "preview limit=$limit（安静 ${RECOVER_AFTER_MS / 1000}s，加回一档）") }
         }
         nextRecoveryAt = if (limit < BASE_LIMIT) now + RECOVER_AFTER_MS else Long.MAX_VALUE
     }

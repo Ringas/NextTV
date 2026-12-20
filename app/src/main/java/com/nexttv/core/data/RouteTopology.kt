@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-only
 package com.nexttv.core.data
 
+import com.nexttv.core.log.LogTags
+
 import java.util.concurrent.ConcurrentHashMap
 
 /**
@@ -76,7 +78,7 @@ object RouteTopology {
         // 一行诊断：真正在设备上跑起来时，「这份源被切成几族」不该只靠单测推断。
         runCatching {
             android.util.Log.w(
-                "ZapFamily",
+                LogTags.FAMILY,
                 "index routes=${urls.size} unique=${unique.size} prefixes=${shared.size}",
             )
         }

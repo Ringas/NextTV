@@ -2,6 +2,8 @@
 // Next TV — Compose for TV implementation.
 package com.nexttv.core.tv
 
+import com.nexttv.core.log.LogTags
+
 import android.app.Activity
 import android.os.Build
 import android.util.Log
@@ -30,7 +32,7 @@ internal data class DisplayModeOption(
  *  - TCL Android 11 的视频层对显示模式切换最敏感，直接不切，保持原生模式。
  */
 internal object DisplayModeAligner {
-    private const val TAG = "NextTvPlane"
+    private const val TAG = LogTags.PLANE
 
     /**
      * TCL Android 11（Q10K 等）的视频层在显示模式切换/几何变更时容易丢 overlay，

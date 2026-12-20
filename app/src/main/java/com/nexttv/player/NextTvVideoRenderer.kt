@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-only
 package com.nexttv.player
 
+import com.nexttv.core.log.LogTags
+
 import android.content.Context
 import android.os.Handler
 import android.os.SystemClock
@@ -143,7 +145,7 @@ internal class NextTvVideoRenderer(
         runCatching { getCodecInputFormat()?.sampleMimeType }.getOrNull()
 
     private companion object {
-        const val TAG = "NextTVGop"
+        const val TAG = LogTags.GOP
         // 只作日志/兜底判定；实际出画由上游 IDR 到点决定。
         const val MAX_OPEN_GOP_WAIT_MS = 5000L
         const val OPEN_GOP_GUARD = false

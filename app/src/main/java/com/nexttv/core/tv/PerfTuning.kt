@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-only
 package com.nexttv.core.tv
 
+import com.nexttv.core.log.LogTags
+
 import android.content.Context
 import android.os.SystemClock
 import android.provider.Settings
@@ -27,7 +29,7 @@ import android.util.Log
  *    不让一条写错的 adb 命令把播放器调成必崩。
  */
 internal object PerfTuning {
-    private const val TAG = "PerfTune"
+    private const val TAG = LogTags.PERF
     private const val PREFIX = "nexttv_"
     private const val TTL_MS = 3_000L
 

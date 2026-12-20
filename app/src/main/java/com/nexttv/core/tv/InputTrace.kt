@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-only
 package com.nexttv.core.tv
 
+import com.nexttv.core.log.LogTags
+
 import android.util.Log
 
 /**
@@ -9,5 +11,5 @@ import android.util.Log
  */
 internal object InputTrace {
     private val on = com.nexttv.BuildConfig.DEBUG
-    fun log(message: String) { if (on) Log.d("ZapKey", message) }
+    fun log(message: String) { if (on) Log.d(LogTags.KEY, message) }
 }

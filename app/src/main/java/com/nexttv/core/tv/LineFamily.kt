@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-only
 package com.nexttv.core.tv
 
+import com.nexttv.core.log.LogTags
+
 import android.os.SystemClock
 import com.nexttv.core.data.RouteTopology
 import java.util.concurrent.ConcurrentHashMap
@@ -62,7 +64,7 @@ internal object LineFamily {
         if (upstream.put(key, end) == null) {
             learns.incrementAndGet()
             // 必须用 w：release 里 d/i 会被剥掉，电视上的 logcat 只剩 w 以上。
-            runCatching { android.util.Log.w("ZapFamily", "upstream $start -> $end") }
+            runCatching { android.util.Log.w(LogTags.FAMILY, "upstream $start -> $end") }
             persist?.let { it(snapshot()) }
         }
     }
@@ -85,7 +87,7 @@ internal object LineFamily {
         splits.incrementAndGet()
         runCatching {
             android.util.Log.w(
-                "ZapFamily",
+                LogTags.FAMILY,
                 "split $prefix（同族在冷却但它出了画，判定合得太粗）total=${splits.get()}",
             )
         }
@@ -234,7 +236,7 @@ internal object UpstreamGate {
         // 也不该顺带给这一族记冷却。
         if (GatewayCooldown.isThrottleBody(body)) {
             GatewayCooldown.mute(GatewayCooldown.THROTTLE_MUTE_MS)
-            runCatching { android.util.Log.w("ZapThrottle", "gateway throttle: ${body.take(40).replace('\n', ' ')}") }
+            runCatching { android.util.Log.w(LogTags.THROTTLE, "gateway throttle: ${body.take(40).replace('\n', ' ')}") }
             return null
         }
         // 行为判据：短时间内被连着拒了好几条不同地址。这仍然只算「顺手把全局闸门收紧
@@ -242,7 +244,7 @@ internal object UpstreamGate {
         // 猜「我们在撞额度」就把真正坏掉的那一族漏记。
         if (GatewayCooldown.noteRejection(url)) {
             GatewayCooldown.mute(GatewayCooldown.THROTTLE_MUTE_MS)
-            runCatching { android.util.Log.w("ZapThrottle", "rejection burst: ${body.take(40).replace('\n', ' ')}") }
+            runCatching { android.util.Log.w(LogTags.THROTTLE, "rejection burst: ${body.take(40).replace('\n', ' ')}") }
         }
         val ms = GatewayCooldown.upstreamCooldownMs(body) ?: return null
         // 正文里有没有明确写「N 秒」是两种证据：写了就照它的点等，只写了「现在不给」
@@ -277,13 +279,13 @@ internal object UpstreamGate {
         val breadth = RouteTopology.sizeOf(prefix)
         val total = RouteTopology.total()
         if (prefix != RouteTopology.OTHER && total >= BROAD_FAMILY_MIN_ROUTES && breadth * 100L >= total * BROAD_FAMILY_SHARE_PERCENT) {
-            runCatching { android.util.Log.w("ZapNotice", "family-too-broad prefix=$prefix size=$breadth total=$total cooling=${ms}ms（源没有可分的信息，不记冷却）") }
+            runCatching { android.util.Log.w(LogTags.NOTICE, "family-too-broad prefix=$prefix size=$breadth total=$total cooling=${ms}ms（源没有可分的信息，不记冷却）") }
             return null
         }
         val family = LineFamily.of(url)
         FamilyCooldown.mute(family, ms, source)
         // 必须用 w：release 里 v/d/i 会被 proguard 剥掉，i 打的日志在电视上看不见。
-        runCatching { android.util.Log.w("ZapNotice", "family=$family cooling=${ms}ms src=$source url=$url detail=$detail") }
+        runCatching { android.util.Log.w(LogTags.NOTICE, "family=$family cooling=${ms}ms src=$source url=$url detail=$detail") }
         return ms
     }
 }

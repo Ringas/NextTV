@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-only
 package com.nexttv.core.tv
 
+import com.nexttv.core.log.LogTags
+
 import android.os.SystemClock
 import com.nexttv.core.App
 import com.nexttv.core.data.Channel
@@ -163,7 +165,7 @@ internal object RouteRacer {
                         GatewayCooldown.mute()
                     }
                     if (probe.usable) timings += index to probe.latencyMs
-                    runCatching { android.util.Log.w("ZapRace", "probe idx=$index status=${probe.status} usable=${probe.usable} ms=${probe.latencyMs} url=${routes[index].url}") }
+                    runCatching { android.util.Log.w(LogTags.RACE, "probe idx=$index status=${probe.status} usable=${probe.usable} ms=${probe.latencyMs} url=${routes[index].url}") }
                     probe
                 }
             }
@@ -185,7 +187,7 @@ internal object RouteRacer {
             // 窗口到点或已出赢家：把本批落选/超时探测的阻塞连接直接断开，不留在上游。
             cancelActiveProbes(raceId)
             if (settled == null) runCatching {
-                android.util.Log.w("ZapRace", "window expired ${win}ms pending=${jobs.count { !it.second.isCompleted }}")
+                android.util.Log.w(LogTags.RACE, "window expired ${win}ms pending=${jobs.count { !it.second.isCompleted }}")
             }
             // 同前缀这一批的结果交给通道形状：单个能过、并发里超时（或明显变慢），
             // 就是那条通道在排队。不同前缀的探活不参与比较。
@@ -223,7 +225,7 @@ internal object RouteRacer {
         if (winner == null) {
             winner = probed.entries.filter { it.value.usable }.minByOrNull { it.value.latencyMs }?.key
             if (winner != null) runCatching {
-                android.util.Log.w("ZapRace", "late usable idx=$winner after window; using it anyway")
+                android.util.Log.w(LogTags.RACE, "late usable idx=$winner after window; using it anyway")
             }
         }
         Outcome(winner, racedCount, throttled, timings.toList(), probed.toMap())
@@ -429,7 +431,7 @@ internal object RouteRacer {
             // 耗时带进日志，下一轮才有证据可查。
             runCatching {
                 android.util.Log.w(
-                    "ZapRace",
+                    LogTags.RACE,
                     "probe threw ${e.javaClass.simpleName}: ${e.message} after " +
                         "${SystemClock.elapsedRealtime() - started}ms url=${route.url}",
                 )
