@@ -1310,7 +1310,7 @@ class PlaybackSession(private val context:Context,initial:Channel,private val sc
   // `uhd` cannot be used here because it is reset below per route change.
   val slowDecoder=softwareDecoder||manualDecoderMode=="software"||onEmulator
   firstFrameBudgetMs=FirstFrameWatchdogPolicy.budgetMillis(retained,slowDecoder,stallTimeoutMillis)
-  current=channel;routeIndex=index;triedRoutes.add(index);aspect=app.prefs.routeAspect(aspectKey(channel,index));uhdSettleJob?.cancel();uhdSettled=false;noHopThisTune=false
+  current=channel;routeIndex=index;triedRoutes.add(index);aspect=app.prefs.routeAspect(aspectKey(channel,index));uhdSettleJob?.cancel();uhdSettled=false;noHopThisTune=false;zapPreview=null
   if(routeChanged){ready=false;rendered=false;videoWidth=0;videoHeight=0;videoAspect=0f;uhd=false;uhdStallRestarts=0;uhdStallGuardAt=0L;uhdCollapseDowngraded=false;dropSeenFrames=-1;dropSeenAtMs=0L}
   // A227：换台/换线都在这里过一遍——首帧之前就把"这条线是不是超高清"定下来，
   // 供视频层在 attach 之前钉 Surface。
@@ -1333,7 +1333,7 @@ class PlaybackSession(private val context:Context,initial:Channel,private val sc
  }
  private fun attemptPrepared(channel:Channel,index:Int,autoplay:Boolean=true,keepOld:Boolean=false,reuseEligible:Boolean=false,forceReuse:Boolean=false){
   if(closed)return
-  if(!foreground){current=channel;routeIndex=index;return}
+  if(!foreground){current=channel;routeIndex=index;zapPreview=null;return}
   if(offline()||networkLost){
    if(activePlayer==null)activePlayer=makePlayer()
    if(replay!=null&&pendingPosition==null)pendingPosition=resumePosition
@@ -1346,7 +1346,7 @@ class PlaybackSession(private val context:Context,initial:Channel,private val sc
   if(nextDecoderContext!=decoderContext){decoderContext=nextDecoderContext;decoderPreferences=modePreferences()}
   stableJob?.cancel();retryJob?.cancel();prepareJob?.cancel();warmJob?.cancel();loadingJob?.cancel();timeoutJob?.cancel();recovering=false
   synchronized(this){byteCount=0;transferWindow.clear();rateSampleAt=android.os.SystemClock.elapsedRealtime()};bytesPerSecond=0
-  current=channel;routeIndex=index;app.prefs.lastChannelId=channel.playbackRoutes.getOrNull(index)?.originalId?:channel.id;error=softNotice.orEmpty();ready=false;rendered=false;loading=false
+  current=channel;routeIndex=index;app.prefs.lastChannelId=channel.playbackRoutes.getOrNull(index)?.originalId?:channel.id;error=softNotice.orEmpty();ready=false;rendered=false;loading=false;zapPreview=null
   val serial=tuneSerial
   tuneStarted=android.os.SystemClock.elapsedRealtime();tuneResolvedChannel=null;tuneResolvedUrl=null;firstFrameMs=0;failureInfo=null;firstByteAt=0;manifestAt=0;firstSegmentAt=0;tuneWarmHit=false;tuneWarmReady=false;readyAt=0;firstFrameAt=0;videoSampleAt=0;decoderInitAt=0;decoderInitMs=0;lastRebufferAt=0;peakVideoBitrate=0;lastLoadMs=0;statsListener=null;rebufferCount=0;downgradedThisTune=false
   val old=activePlayer
@@ -2264,19 +2264,25 @@ class PlaybackSession(private val context:Context,initial:Channel,private val sc
   val steps=burstSteps
   // burstTarget() 依赖 anchor/steps，必须在清空前先算好最终目标。
   val target=if(steps==0)anchor else burstTarget()
-  zapPreview=null
   // 落台后结束这一串：下一次按键从新落下的台重新起锚。
   burstAnchor=null;burstSteps=0;burstPresses=0
+  // 这里**不能**先 zapPreview=null 再换台。清掉那一刻信息栏读的是 engine.current，
+  // 而 current 要等到 attempt() 才换成新台——中间隔着 0.7 秒的事前竞速窗口
+  // （CCTV5 有两条线路，必然走竞速），观众看到的就是
+  // 「CCTV5+ → CCTV5 → CCTV5+」的横跳（2026-12-20 电视实测）。
+  // 改成把预览挂在目标台上，交给 attempt() 真正接管 current 时再清。
   // Net zero: the presses cancelled out. Tune back to the anchor instead of
   // leaving the picture on the last intermediate hop, which is what made an
   // even DOWN/UP sequence drift one channel away from where it started.
   if(steps==0){
-   if(current.id!=anchor.id){retargetInFlight=true;tuneChannel(anchor)}
+   if(current.id!=anchor.id){retargetInFlight=true;zapPreview=anchor;tuneChannel(anchor)}
+   else zapPreview=null
    return
   }
   target?:return
-  if(target.id==current.id)return
+  if(target.id==current.id){zapPreview=null;return}
   retargetInFlight=true
+  zapPreview=target
   tuneChannel(target)
  }
  private fun cancelZapBurst(){
