@@ -20,6 +20,11 @@ internal class GridInputBookkeeping {
  var serial=0
  var entering=false
  var entryGeneration=0
+ /** 上一次方向键到达的时间，用来识别长按连发。 */
+ var lastKeyAt=0L
+ /** 上一次方向键的时间：用来识别长按连发（遥控器 repeatCount 常常是 0）。 */
+ /** 连发期间直接贴到位，不再排队缓动。 */
+ var instant=false
 }
 
 internal fun moveHomeGrid(
@@ -33,6 +38,7 @@ internal fun moveHomeGrid(
  density: Float,
  scope: CoroutineScope,
  reduceMotion: () -> Boolean,
+ held: Boolean = false,
 ): Boolean {
   // 长按移动时每帧都要定位目标：先解析 key 的索引后缀，避免对几万条频道做线性扫描和字符串拼接。
   fun indexOfKey(key:String):Int {
@@ -52,6 +58,12 @@ internal fun moveHomeGrid(
   val target=gridFocusTarget(start,all.size,columns,action)?:return true
   val key=channelKey(all[target].id,target)
   gridInput.target=key
+  // 长按连发时（滚动还在途，或两个键间隔不到 220ms）直接贴到位，不排队缓动；
+  // 单次点按没有在途滚动，仍然走缓动，保留落焦质感。
+  val now=android.os.SystemClock.uptimeMillis()
+  val repeat=now-gridInput.lastKeyAt
+  gridInput.instant=held||gridInput.job?.isActive==true||(repeat in 1..220)
+  gridInput.lastKeyAt=now
   val margin=12*density
   val rowGap=(if(columns==1)6f else 16f)*density
   fun complete(item:LazyGridItemInfo,layout:LazyGridLayoutInfo):Boolean{
@@ -94,7 +106,7 @@ internal fun moveHomeGrid(
   }else if(gridInput.job?.isActive!=true)gridInput.job=scope.launch{
    // One scroll owner retains velocity while repeated keys only update its goal.
    // Never cancel/restart a tween for every remote repeat.
-   var velocity=0f;var previousFrame=0L;var stalled=0
+   var velocity=0f;var previousFrame=0L;var stalled=0;var lastFocus=-1;var spins=0
    grid.scroll(MutatePriority.UserInput){
     while(isActive&&!InteractionStyle.pointer){
      val frame=withFrameNanos{it}
@@ -103,29 +115,44 @@ internal fun moveHomeGrid(
      previousFrame=frame
      val goal=gridInput.target?:break
      val goalIndex=indexOfKey(goal);if(goalIndex<0)break
-     if(ready(goalIndex)){
-      runCatching{requester(goalIndex)?.requestFocus()}
+     // 一帧只读一次 layoutInfo：原来每帧读三次，每次都重建可见项快照。
+     val layout=grid.layoutInfo
+     val first=layout.visibleItemsInfo.firstOrNull()?:break
+     var goalItem:LazyGridItemInfo?=null
+     var secondRowTop=Float.NaN
+     for(item in layout.visibleItemsInfo){
+      if(item.index==goalIndex)goalItem=item
+      if(secondRowTop.isNaN()&&item.index/columns>first.index/columns)secondRowTop=item.offset.y.toFloat()
+     }
+     val strideY=if(secondRowTop.isNaN())first.size.height+rowGap else secondRowTop-first.offset.y
+     val top=goalItem?.offset?.y?.toFloat()?:first.offset.y+(goalIndex/columns-first.index/columns)*strideY
+     val height=(goalItem?.size?.height?:first.size.height).toFloat()
+     val dist=distance(top,height,layout)
+     if(goalItem!=null&&complete(goalItem,layout)&&dist==0f){
+      if(lastFocus!=goalIndex){lastFocus=goalIndex;runCatching{requester(goalIndex)?.requestFocus()}}
       if(isFocused(goalIndex))break
       if(++stalled>=30)break
       continue
      }
-     val layout=grid.layoutInfo
-     val firstItem=layout.visibleItemsInfo.firstOrNull()?:break
-     val actual=layout.visibleItemsInfo.firstOrNull{it.index==goalIndex}
-     val stride=(layout.visibleItemsInfo.firstOrNull{it.index/columns>firstItem.index/columns}?.let{it.offset.y-firstItem.offset.y}?:firstItem.size.height+rowGap).toFloat()
-     val top=actual?.offset?.y?.toFloat()?:firstItem.offset.y+(goalIndex/columns-firstItem.index/columns)*stride
-     val height=actual?.size?.height?:firstItem.size.height
-     val distance=distance(top,height.toFloat(),layout)
-     if(distance==0f){velocity=0f;if(++stalled>=30)break;continue}
+     if(dist==0f){velocity=0f;if(++stalled>=30)break;continue}
      val motionScale=currentCoroutineContext()[androidx.compose.ui.MotionDurationScale]?.scaleFactor?:1f
-     val step=if(reduceMotion()||motionScale<=0f)FocusScrollAdvance(distance,0f)else advanceFocusScroll(distance,velocity,elapsed/motionScale,layout.viewportEndOffset.toFloat()-layout.viewportStartOffset,height.toFloat())
+     // 长按连发时一帧贴到位：焦点立刻跟着键走，不再排队 140ms 的缓动。
+     // 单次点按仍走缓动，保留原有的落焦质感。
+     val instant=gridInput.instant||reduceMotion()||motionScale<=0f
+     val step=if(instant)FocusScrollAdvance(dist,0f)else advanceFocusScroll(dist,velocity,elapsed/motionScale,layout.viewportEndOffset.toFloat()-layout.viewportStartOffset,height)
      val moved=scrollBy(step.delta)
      velocity=step.velocity
      if(kotlin.math.abs(moved)<.1f){if(++stalled>=6)break}else stalled=0
+     val updated=grid.layoutInfo
+     val landed=updated.visibleItemsInfo.firstOrNull{it.index==goalIndex}
+     if(landed!=null&&complete(landed,updated)&&distance(landed.offset.y.toFloat(),landed.size.height.toFloat(),updated)==0f){
+      if(lastFocus!=goalIndex){lastFocus=goalIndex;runCatching{requester(goalIndex)?.requestFocus()}}
+      if(isFocused(goalIndex))break
+     }
+     if(instant){if(++spins>=16)break;continue}
      // Focus stays on complete same-column rows; this never pins an off-screen
      // old cell or requests a clipped target while the viewport catches up.
-     val updated=grid.layoutInfo
-     val currentIndex=indexOfKey(currentFocusId()).coerceAtLeast(0)
+     val currentIndex=lastFocus.takeIf{it>=0}?:indexOfKey(currentFocusId()).coerceAtLeast(0)
      val currentChannelId=all.getOrNull(currentIndex)?.id
      var candidate:LazyGridItemInfo?=null
      for(item in updated.visibleItemsInfo){
@@ -134,7 +161,10 @@ internal fun moveHomeGrid(
       }
      }
      val nextIndex=candidate?.index
-     if(nextIndex!=null&&all[nextIndex].id!=currentChannelId&&gridInput.target==goal&&!InteractionStyle.pointer)runCatching{requester(nextIndex)?.requestFocus()}
+     if(nextIndex!=null&&all[nextIndex].id!=currentChannelId&&gridInput.target==goal&&!InteractionStyle.pointer){
+      lastFocus=nextIndex
+      runCatching{requester(nextIndex)?.requestFocus()}
+     }
     }
    }
   }

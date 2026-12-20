@@ -2,7 +2,7 @@
 package com.nexttv.core.tv
 
 import android.graphics.Bitmap
-import androidx.compose.foundation.Image
+import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
@@ -14,6 +14,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.graphics.drawscope.translate
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
@@ -63,15 +64,27 @@ internal fun ChannelArtwork(channel: Channel, modifier: Modifier = Modifier) {
     }
     Box(modifier.then(backdrop), contentAlignment = Alignment.Center) {
         if (logoImage != null) {
-            Image(
-                logoImage!!,
-                null,
-                Modifier.fillMaxSize()
-                    .clipToBounds()
-                    .graphicsLayer(scaleX = zoom, scaleY = zoom)
-                    .padding(if (ownPlate != null) 4.dp else 0.dp),
-                contentScale = ContentScale.Fit
-            )
+            // 直接用一次 drawImage 完成「铺满 + 轻微裁边」：原来走 graphicsLayer 缩放 +
+            // clipToBounds，每张台标都会额外开一层离屏缓冲，滚动时每帧 7、8 个 saveLayer
+            // 是录制显示列表里最大的一块。这里退化成一次带目标尺寸的位图绘制。
+            Canvas(
+                Modifier.fillMaxSize().padding(if (ownPlate != null) 4.dp else 0.dp)
+            ) {
+                val bitmap = logoImage!!
+                if (size.width <= 0f || size.height <= 0f) return@Canvas
+                val fit = minOf(size.width / bitmap.width, size.height / bitmap.height)
+                val scale = fit * zoom
+                val w = (bitmap.width * scale).toInt()
+                val h = (bitmap.height * scale).toInt()
+                if (w <= 0 || h <= 0) return@Canvas
+                translate((size.width - w) / 2f, (size.height - h) / 2f) {
+                    drawImage(
+                        bitmap,
+                        dstSize = androidx.compose.ui.unit.IntSize(w, h),
+                        filterQuality = androidx.compose.ui.graphics.FilterQuality.Low
+                    )
+                }
+            }
         } else {
             AppText(
                 channelCoverMark(channel.name),
