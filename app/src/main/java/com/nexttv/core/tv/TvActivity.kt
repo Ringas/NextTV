@@ -93,6 +93,7 @@ class TvActivity:ComponentActivity(){
   }finally{pointerNavigation=previous}
  }
 
+
  private fun applyReplayDrag(x: Float, start: Boolean = false, finish: Boolean = false) {
   val stepPixels = 36f * resources.displayMetrics.density
   val steps = ((x - replayStepX) / stepPixels).toInt()
@@ -111,6 +112,7 @@ class TvActivity:ComponentActivity(){
   */
  @android.annotation.SuppressLint("RestrictedApi")
  override fun dispatchKeyEvent(event:android.view.KeyEvent):Boolean {
+  if(event.action==android.view.KeyEvent.ACTION_DOWN)KeyBurst.note()
   InteractionStyle.keyboard(event.keyCode,pointerNavigation)
   if(modalKeys?.invoke(event)==true)return true
   // Channel keys are handled before Compose focus dispatch. The first CH+/- after

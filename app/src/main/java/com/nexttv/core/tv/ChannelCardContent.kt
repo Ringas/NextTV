@@ -11,6 +11,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.ui.*
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.*
@@ -60,7 +61,6 @@ private fun ChannelNumberBadge(channel: Channel) {
  val scale = InteractionStyle.uiScale.coerceAtLeast(1f)
  Box(
   Modifier.widthIn(min = 25.dp * scale).height(19.dp * scale)
-   .semantics { contentDescription = "频道号 $number" }
    .background(NextTvStyle.ChannelNumber, RoundedCornerShape(InteractionStyle.badgeRadius))
    .border(.75.dp, NextTvStyle.PlayerInfoBorder, RoundedCornerShape(InteractionStyle.badgeRadius))
    .padding(horizontal = 5.dp),
@@ -99,7 +99,7 @@ internal fun channelCoverMark(name: String): String {
   val focused = LocalSurfaceFocused.current
   Column {
     val artworkShape = RoundedCornerShape(InteractionStyle.cardRadius)
-    Box(Modifier.fillMaxWidth().heightIn(min = 80.dp).aspectRatio(16f / 9f).clip(artworkShape)
+    Box(Modifier.fillMaxWidth().heightIn(min = 80.dp).aspectRatio(16f / 9f).graphicsLayer { shape = artworkShape; clip = true }
      .border(if(focused) InteractionStyle.focusRing else .75.dp, if(focused) NextTvStyle.InteractionInk.copy(alpha=.92f) else NextTvStyle.PlayerInfoBorder, artworkShape), contentAlignment = Alignment.Center) {
      ChannelArtwork(c, Modifier.fillMaxSize())
      // 台标铺满后画面可能很亮，分类与收藏标记需要自己的底片才读得出来。

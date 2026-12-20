@@ -41,6 +41,7 @@ internal fun ChannelArtwork(channel: Channel, modifier: Modifier = Modifier) {
     //     这块底板是品牌色，像一张有底色的台标图，不是「漏出来的边」；
     //  3. 其余情况 → 面板色，深浅主题都与卡片同色；没有台标才用频道色渐变 + 短台名兜底。
     val art = logo
+    val logoImage = remember(art) { art?.asImageBitmap() }
     val ownPlate = remember(channel.logo, art) { art?.artworkPlateColor() }
     val brightOnLight = art != null && NextTvStyle.IsLight && remember(channel.logo, art) { art.artworkNeedsPlate() }
     val backdrop = when {
@@ -61,10 +62,10 @@ internal fun ChannelArtwork(channel: Channel, modifier: Modifier = Modifier) {
         maxOf(fill, 1.12f).coerceIn(1f, 1.25f)
     }
     Box(modifier.then(backdrop), contentAlignment = Alignment.Center) {
-        if (logo != null) {
+        if (logoImage != null) {
             Image(
-                logo!!.asImageBitmap(),
-                "${channel.name} 台标",
+                logoImage!!,
+                null,
                 Modifier.fillMaxSize()
                     .clipToBounds()
                     .graphicsLayer(scaleX = zoom, scaleY = zoom)

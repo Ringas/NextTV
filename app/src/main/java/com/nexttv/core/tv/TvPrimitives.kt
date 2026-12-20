@@ -22,6 +22,10 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.Job
 import androidx.compose.foundation.interaction.*
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.clearAndSetSemantics
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.onClick as semanticsOnClick
+import androidx.compose.ui.semantics.role
 import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.heading
 import androidx.compose.foundation.layout.*
@@ -135,7 +139,7 @@ object NextTvStyle {
 internal val LocalSurfaceFocused=compositionLocalOf{false}
 
 /** Native Compose focus/click/long-click with the shared TV theme and input-mode visuals. */
-@Composable fun TvSurface(modifier:Modifier=Modifier,kind:String="button",selected:Boolean=false,onFocus:(()->Unit)?=null,onLongClick:(()->Unit)?=null,longClickLabel:String?=null,enabled:Boolean=true,focusReturn:FocusRequester?=null,focusRing:Boolean=true,onClick:()->Unit,content:@Composable BoxScope.()->Unit) {
+@Composable fun TvSurface(modifier:Modifier=Modifier,kind:String="button",selected:Boolean=false,onFocus:(()->Unit)?=null,onLongClick:(()->Unit)?=null,longClickLabel:String?=null,enabled:Boolean=true,focusReturn:FocusRequester?=null,focusRing:Boolean=true,describe:String?=null,onClick:()->Unit,content:@Composable BoxScope.()->Unit) {
  // A supplied return target is already attached by the caller; do not duplicate its node.
  val ownFocus=focusReturn?:remember{FocusRequester()}
  val modalController=LocalModalController.current
@@ -225,7 +229,7 @@ internal val LocalSurfaceFocused=compositionLocalOf{false}
   }.semantics{if(kind=="nav"||kind=="side"||kind=="playerRow"||kind=="channelRow"||kind=="category"||kind=="categoryRow"||selected)this.selected=selected}.then(if(focusReturn==null)Modifier.focusRequester(ownFocus)else Modifier).focusProperties{canFocus=enabled}.onFocusChanged{focused=it.isFocused;if(!it.hasFocus){holdJob?.cancel();holding=false};if(it.isFocused){rememberReturnTarget();if(FocusAudit.frame!=null)FocusAudit.generation++;onFocus?.invoke()}}
   .then(
    when{
-    liftable->Modifier.zIndex(if(visibleFocus)1f else 0f).graphicsLayer{scaleX=lift.value;scaleY=lift.value}
+    liftable->Modifier.graphicsLayer{scaleX=lift.value;scaleY=lift.value}
     kind=="card"||kind=="list"->Modifier
     else->Modifier.graphicsLayer()
    }
@@ -252,6 +256,7 @@ internal val LocalSurfaceFocused=compositionLocalOf{false}
     }
    }
   }
+  .then(if(describe!=null)Modifier.clearAndSetSemantics{contentDescription=describe;role=androidx.compose.ui.semantics.Role.Button;semanticsOnClick(label=describe){shortAction();true}} else Modifier)
   .hoverable(interactions,enabled=enabled)
   .combinedClickable(enabled=enabled,role=if(kind=="nav")androidx.compose.ui.semantics.Role.Tab else if(kind=="choice")null else androidx.compose.ui.semantics.Role.Button,interactionSource=interactions,indication=null,onClick={shortAction()},onLongClick=onLongClick?.let{{longAction?.invoke()}},onLongClickLabel=longClickLabel?:if(onLongClick!=null)"更多操作"else null)){
   CompositionLocalProvider(LocalContentColor provides foreground,LocalAppForeground provides foreground,LocalSurfaceFocused provides visibleFocus){content()}

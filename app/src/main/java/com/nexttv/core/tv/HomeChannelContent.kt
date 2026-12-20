@@ -16,6 +16,7 @@ import androidx.compose.ui.unit.dp
 import com.nexttv.core.App
 import com.nexttv.core.data.Channel
 import com.nexttv.core.data.ChannelRepository
+import com.nexttv.core.ui.Ui
 
 @Composable
 internal fun HomeChannelTile(
@@ -56,6 +57,12 @@ internal fun HomeChannelTile(
                 if (bottomEdge) down = FocusRequester.Cancel
             },
         kind = if (columns == 1) "list" else "card",
+        describe = buildString {
+            append(Ui.displayName(channel.name))
+            if (channel.number > 0) append(" 频道号 ${channel.number}")
+            if (caption.isNotBlank()) append(" 正在播 $caption")
+            if (favorite) append(" 已收藏")
+        },
         focusReturn = request, onFocus = onFocus, onLongClick = onLongClick,
         longClickLabel = "收藏操作", focusRing = false, onClick = onClick,
     ) {
