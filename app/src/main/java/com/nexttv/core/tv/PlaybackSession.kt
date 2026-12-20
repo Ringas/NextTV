@@ -190,6 +190,16 @@ class PlaybackSession(private val context:Context,initial:Channel,private val sc
  /** 当前这条线路这次起播的时刻，分轮窗口从这里算。 */
  private var routeAttemptAt=0L
  private var uhdSettleJob:Job?=null
+ /**
+  * 本次运行里已经放过 4K 的频道 id。
+  *
+  * CCTV16 这类台的线路元数据里 resolution/routePixels 是空的（上游不给），于是
+  * `uhdRoute` 判不出来，第一轮等待窗口就按普通台的自适应值（实测 1830ms）算——
+  * 而 4K 从我们的中继拿首包本来就要 1.5–2.2 秒，第一次必被判「线路暂无响应」，
+  * 观众看到的就是一次无谓的黑屏换线。放过一次 4K 就记住它，下一轮按 4K 的
+  * 2500ms 窗口等。
+  */
+ private val uhdChannelIds=mutableSetOf<String>()
  /** Remembers the chosen policy per line so other channels/routes keep their own. */
  fun chooseAspect(mode:Int){
   val value=mode.coerceIn(0,ASPECT_MAX)
@@ -792,7 +802,7 @@ class PlaybackSession(private val context:Context,initial:Channel,private val sc
   runCatching{probe{done->if(!result.isCompleted)result.complete(done)}}
   return withTimeoutOrNull(UhdBlankGuard.PROBE_TIMEOUT_MS){result.await()}?:false
  }
- private fun markFirstFrame(target:ExoPlayer,serial:Int){if(closed||serial!=tuneSerial||rendered)return;current.playbackRoutes.getOrNull(routeIndex)?.let{LineFamily.notePlayed(it.url);ForbiddenGuard.forget(it.url)};manualPick=false;rendered=true;failureInfo=null;surfaceHasFrame=true;error="";uhdNote=null;autoHopNote=null;softNotice=null;recovering=false;quietRecovery=false;recordVideoAspect(target.videoSize.width,target.videoSize.height,target.videoSize.pixelWidthHeightRatio);quietRecovery=false;currentRoute?.let(RouteHealth::markPlaybackSuccess);RouteFailureJournal.clear(routeKey(current,routeIndex));recentFailures.clear();recoveryBudget.pause();lastVideoFormat=target.videoFormat;target.videoFormat?.let{decoderHistory.success(routeKey(current,routeIndex),it.sampleMimeType.orEmpty(),decoderName)};lastGoodRoutes[current.id]=routeKey(current,routeIndex);lastGoodAt[current.id]=android.os.SystemClock.elapsedRealtime();preloadPool.releaseBorrowed();val frameNow=android.os.SystemClock.elapsedRealtime();firstFrameAt=frameNow;firstFrameMs=frameNow-tuneStarted;RouteTiming.record(routeKey(current,routeIndex),(firstByteAt-tuneStarted).coerceAtLeast(0),firstFrameMs,true)
+ private fun markFirstFrame(target:ExoPlayer,serial:Int){if(closed||serial!=tuneSerial||rendered)return;current.playbackRoutes.getOrNull(routeIndex)?.let{LineFamily.notePlayed(it.url);ForbiddenGuard.forget(it.url)};manualPick=false;rendered=true;failureInfo=null;surfaceHasFrame=true;error="";uhdNote=null;autoHopNote=null;softNotice=null;recovering=false;quietRecovery=false;recordVideoAspect(target.videoSize.width,target.videoSize.height,target.videoSize.pixelWidthHeightRatio);if(target.videoSize.height>=2160||target.videoSize.width>=3840)uhdChannelIds.add(current.id);quietRecovery=false;currentRoute?.let(RouteHealth::markPlaybackSuccess);RouteFailureJournal.clear(routeKey(current,routeIndex));recentFailures.clear();recoveryBudget.pause();lastVideoFormat=target.videoFormat;target.videoFormat?.let{decoderHistory.success(routeKey(current,routeIndex),it.sampleMimeType.orEmpty(),decoderName)};lastGoodRoutes[current.id]=routeKey(current,routeIndex);lastGoodAt[current.id]=android.os.SystemClock.elapsedRealtime();preloadPool.releaseBorrowed();val frameNow=android.os.SystemClock.elapsedRealtime();firstFrameAt=frameNow;firstFrameMs=frameNow-tuneStarted;RouteTiming.record(routeKey(current,routeIndex),(firstByteAt-tuneStarted).coerceAtLeast(0),firstFrameMs,true)
    // 「READY 已到、首帧未到」这段以前还被 loading 覆盖着，现在直接让画面接上。
    // 打点记下到底让出了多少毫秒，防止我凭感觉说"提前了"。
    // ZapLoading hold=（「READY 早于出画多久」）已删：readyAt 在本函数之前一定是 0
@@ -926,22 +936,37 @@ class PlaybackSession(private val context:Context,initial:Channel,private val sc
   val route=current.playbackRoutes.getOrNull(routeIndex)
   val channels=app.channels.channels
   fun routeIndexIn(channel:Channel)=channel.playbackRoutes.indexOfFirst { it.url==route?.url && it.sourceId==route?.sourceId }
+  // 同一条线在源刷新后常常只换了 URL 和序号：CCTV 系清单地址里的 token 是每次
+  // 重签的（1–2 分钟过期），线路表也会因某条线被标记而整体前移。用 originalId
+  // 把「还是那条线」认回来——只要线没变，就没有理由把正在播的画面推倒重来。
+  fun sameLineIndexIn(channel:Channel)=channel.playbackRoutes.indexOfFirst {
+   route!=null&&it.originalId==route.originalId&&it.sourceId==route.sourceId }
   val sameChannel=channels.firstOrNull{it.id==current.id}
-  val withCurrentRoute=sameChannel?.takeIf{routeIndexIn(it)>=0}
-   ?:channels.firstOrNull{channel->channel.playbackRoutes.any{it.originalId==route?.originalId}&&routeIndexIn(channel)>=0}
+  val withCurrentRoute=sameChannel?.takeIf{routeIndexIn(it)>=0||sameLineIndexIn(it)>=0}
+   ?:channels.firstOrNull{channel->channel.playbackRoutes.any{it.originalId==route?.originalId}&&
+    (routeIndexIn(channel)>=0||sameLineIndexIn(channel)>=0)}
   val previousIds=current.playbackRoutes.mapTo(hashSetOf()){it.originalId}
   val updated=sameChannel ?: channels.firstOrNull { channel ->
    channel.id in previousIds || channel.playbackRoutes.any { it.originalId in previousIds }
   }
   if(withCurrentRoute!=null){
-   val index=routeIndexIn(withCurrentRoute)
+   val exact=routeIndexIn(withCurrentRoute)
+   val index=if(exact>=0)exact else sameLineIndexIn(withCurrentRoute)
    val routesChanged=current.playbackRoutes!=withCurrentRoute.playbackRoutes
+   // 只换了 URL/序号、线还是那条线：这不是「当前线路没了」，是源刷新重签了 token。
+   val tokenOnly=exact<0&&index>=0
    val activeRouteChanged=current.id!=withCurrentRoute.id||index!=routeIndex||
     withCurrentRoute.playbackRoutes[index]!=route
    current=withCurrentRoute;routeIndex=index
    if(routesChanged){
     warmJob?.cancel();clearWarm()
-    if(activeRouteChanged||(recovering&&retryJob?.isActive==true)){
+    // 能走到这里就说明正在播的那条线（URL 相同，或 originalId 相同只换了 token）
+    // 在新表里还在。既然线还在，出画期间就没有理由重启播放器：重启就是一次可见的
+    // 黑屏重载——实测 CCTV16 播了 2.5 秒后撞上源刷新，解码器被整个重建、dropped=9、
+    // 信息栏重来一遍。只把新 URL 记进 current/routeIndex，下次重连自然用上新 token。
+    val liveHold=rendered&&foreground&&!recovering&&!loading&&player.playWhenReady
+    if(liveHold)runCatching{android.util.Log.w(LogTags.RESOLVE,"keep ch=${current.name} route=${index+1}/${current.playbackRoutes.size} tokenOnly=$tokenOnly moved=${activeRouteChanged}")}
+    if(!liveHold&&(activeRouteChanged||(recovering&&retryJob?.isActive==true))){
      val autoplay=if(waitingForNetwork)requestedAutoplay else if(foreground)player.playWhenReady else resumeMain
      if(replay!=null&&!waitingForNetwork)pendingPosition=player.currentPosition
      restartCurrentRoute(autoplay)
@@ -1010,7 +1035,7 @@ class PlaybackSession(private val context:Context,initial:Channel,private val sc
     // 数据说明上游就在正常输出，慢是解码/缓冲的事，换线只会更黑。
     val routeNow=current.playbackRoutes.getOrNull(routeIndex)
     val routePixels=routeNow?.routePixels?:0L
-    val uhdRoute=routePixels>=3840L*2160L
+    val uhdRoute=routePixels>=3840L*2160L||current.id in uhdChannelIds
     // 8K 台的线路清单里常声明成 4K（7680 只在解码后才知道），台名里写着 8K
     // 的就按 8K 说话，免得观众在黑屏上看到「4K 线路较慢」。
     val uhdLabel=UhdNotice.uhdHeight(routePixels,current.name,lastVideoFormat?.width?.takeIf{it>0}?:0,lastVideoFormat?.height?.takeIf{it>0}?:0,videoWidth,videoHeight,uhd)
