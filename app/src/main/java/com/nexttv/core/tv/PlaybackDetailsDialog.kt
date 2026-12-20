@@ -402,9 +402,12 @@ private fun StartupBlock(startup: Startup, scale: Float) {
                     maxLines = 1,
                 )
             }
+            // 预热命中时只有「准备」有真实耗时，拉流/首帧根本没单独计时。原先这里
+            // 落成 "—"，和"测出来是 0"难分，读起来像数据丢了；改为明确说"未采集"。
+            val untimed = startup.pullMs <= 0L && startup.frameMs <= 0L && startup.totalMs > 0L
             PhaseColumn("准备", millisValue(startup.prepareMs), Modifier.weight(.235f), scale)
-            PhaseColumn("拉流", millisValue(startup.pullMs), Modifier.weight(.235f), scale)
-            PhaseColumn("首帧", millisValue(startup.frameMs), Modifier.weight(.235f), scale)
+            PhaseColumn("拉流", if (untimed) "未采集" else millisValue(startup.pullMs), Modifier.weight(.235f), scale)
+            PhaseColumn("首帧", if (untimed) "未采集" else millisValue(startup.frameMs), Modifier.weight(.235f), scale)
         }
         Spacer(Modifier.height((7f * unit).dp))
         Row(

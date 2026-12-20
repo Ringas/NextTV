@@ -79,7 +79,10 @@ internal fun PlaybackSession.detailSnapshot(displayLabel: String): DetailSnapsho
     val softwareAttempts = softwareAttemptCount
     val bitrate = video?.bitrate?.takeIf { it > 0 } ?: 0
     val peak = peakVideoBitrateBps.takeIf { it > 0 }
-    val totalMs = firstFrameMillis
+    // 大字「首帧耗时」和下面三段必须同一个锚点（都从 tuneStarted 算），否则会出现
+    // 「1.9 秒」配「586 + 774 + 1271 ms」这种自相矛盾的读数：三段之和比总耗时还大。
+    // 分段不可用时（还没测出首帧）才退回 firstFrameMillis。
+    val totalMs = startupTotalMillis.takeIf { it > 0L } ?: firstFrameMillis
     // 一条没有理由的破折号会被读成“还在采样”，所以失败的映射只留在一个地方。
     val display = failureDisplay(
         failure = liveFailure,
