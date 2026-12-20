@@ -81,13 +81,17 @@ private typealias SettingsEntry = SettingsRowData
    (view.context.getSystemService(android.content.Context.DISPLAY_SERVICE) as? android.hardware.display.DisplayManager)
     ?.getDisplay(android.view.Display.DEFAULT_DISPLAY)?.mode
   }.getOrNull()
-  val hdr = displayHdrLabel(view.context)
   val dims = mode?.let{
    val long=maxOf(it.physicalWidth,it.physicalHeight);val short=minOf(it.physicalWidth,it.physicalHeight)
    "${if(modeLandscape)long else short} × ${if(modeLandscape)short else long}"
   } ?: resolution
   val base = if(mode==null)resolution else "$dims @ ${mode.refreshRate.toInt()} Hz"
-  dims to (if(hdr=="none")base else "$base · HDR ${hdr.uppercase().replace("/", " / ")}")
+  dims to base
+ }
+ // HDR 单独一行：并进显示模式会写成“HDR HDR10 / HLG…”，且在 1080p 电视上直接换行。
+ val hdrSupport = remember(view.context) {
+  val hdr = displayHdrLabel(view.context)
+  if(hdr=="none") "SDR" else hdr.uppercase().replace("/", " / ")
  }
  val hardware = listOf(android.os.Build.MANUFACTURER, android.os.Build.MODEL)
   .map(String::trim)
@@ -122,7 +126,8 @@ private typealias SettingsEntry = SettingsRowData
    SettingsEntry("仅 HTTPS",if(p.httpsOnly)"开启"else"关闭","仅允许 HTTPS 地址；使用局域网明文源时请关闭。",{p.httpsOnly=!p.httpsOnly;changed()},false),
    SettingsEntry("清除缓存",CacheStore.format(cacheBytes),"清除频道、节目单与台标缓存，不影响订阅和设置。",{edit="清除缓存"}))
   else -> listOfNotNull(
-   SettingsEntry("应用版本",BuildConfig.VERSION_NAME+(if(BuildConfig.DEBUG)"（调试版）"else"")),
+   // 许可证跟版本同一行：单开一行会把这页顶出屏幕，而它只要能被看到就够了。
+   SettingsEntry("应用版本",BuildConfig.VERSION_NAME+(if(BuildConfig.DEBUG)"（调试版）"else"")+" · GPL-3.0"),
    // 设备名称多数机器等于型号，重复时只留一行；两者不同时（比如用户改过名）才补一行。
    SettingsEntry("设备型号",hardware.ifBlank{"未知"}),
    SettingsEntry("设备名称",deviceName).takeIf{deviceName.isNotBlank()&&!hardware.contains(deviceName,true)&&!deviceName.equals(android.os.Build.MODEL,true)},
@@ -130,10 +135,15 @@ private typealias SettingsEntry = SettingsRowData
    SettingsEntry("系统版本","Android ${android.os.Build.VERSION.RELEASE}（API ${android.os.Build.VERSION.SDK_INT}）· ${android.os.Build.SUPPORTED_ABIS.firstOrNull()?:"未知"}"),
    // 面板能播什么，比窗口尺寸更常被问到（HLG/HDR10 黑屏、色彩发灰都先看这里）。
    SettingsEntry("显示模式",displayMode.second),
+   SettingsEntry("HDR 支持",hdrSupport),
    // 渲染尺寸与显示模式同值时没信息量，只在与面板模式不一致时补一行。
    SettingsEntry("渲染尺寸",resolution).takeIf{resolution.trim()!=displayMode.first},
-   SettingsEntry("订阅与频道","${app.channels.sources.count{it.enabled}} 个订阅 · ${app.channels.displayChannels.size} 个频道"),
-   SettingsEntry("开源许可","GPL-3.0")
+   // 订阅总数与启用数一起给：只写启用数会让人以为订阅丢了。
+   SettingsEntry("订阅与频道",run{
+    val all=app.channels.sources.size;val on=app.channels.sources.count{it.enabled}
+    val sources=if(on==all) "$all 个订阅" else "$on/$all 个订阅启用"
+    "$sources · ${app.channels.displayChannels.size} 个频道"
+   })
   )
  }
  fun enterContent(){inContent=true;scope.launch{withFrameNanos{};entries.firstOrNull{it.action!=null||category=="关于"}?.let{contentRequests["$category/${it.title}"]?.requestFocus()}}}
